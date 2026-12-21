@@ -32,3 +32,9 @@
 /work/test-project/target
 /work/test-project/target/**
 /work/*.txt
+
+# oracle workspace artifacts
+work/OracleSQL.g4
+work/llvm-project
+work/llvm-project/**
+work/llvm-core/

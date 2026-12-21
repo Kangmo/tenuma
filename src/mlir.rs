@@ -99,8 +99,9 @@ fn cmp_v(a: &Value, b: &Value) -> std::cmp::Ordering {
 
 pub fn execute_select(store: &mut Store, stmt: &Statement) -> String {
     let (table, cols, select_exprs, where_expr, order, limit) = match stmt {
-        Statement::Select { table, cols, select_exprs, where_expr, order, limit } => {
-            (table.clone(), cols.clone(), select_exprs.clone(), where_expr.clone(), order.clone(), limit.clone())
+        Statement::Select { tables, cols, select_exprs, where_expr, order, limit } => {
+            let primary = tables.get(0).cloned().unwrap_or_else(|| "DUAL".to_string());
+            (primary, cols.clone(), select_exprs.clone(), where_expr.clone(), order.clone(), limit.clone())
         }
         _ => return "Unexpected statement".to_string(),
     };

@@ -129,9 +129,19 @@ impl Parser {
                 if !self.eat_op(",") { break; }
             }
         }
-        let mut table = "DUAL".to_string();
+        let mut tables = vec!["DUAL".to_string()];
+        let mut joins: Vec<(String, String, String)> = Vec::new(); // (lhs_table, lhs_col, rhs_col)
         if self.eat_kw("FROM") {
-            table = self.ident();
+            tables.push(self.ident());
+            loop {
+                if self.eat_kw("JOIN") {
+                    let t = self.ident();
+                    if self.eat_kw("INNER") || self.eat_kw("LEFT") { let _ = self.next(); }
+                    if self.eat_kw("JOIN") { }
+                    let on_col = if self.eat_kw("ON") { self.ident() } else { "id".to_string() };
+                    joins.push((tables.last().unwrap().clone(), tables[0].clone(), on_col));
+                } else { break; }
+            }
         }
         let mut where_expr = None;
         let mut order: Option<(String, bool)> = None;
@@ -142,7 +152,7 @@ impl Parser {
             if self.eat_kw("LIMIT") { limit = Some(match self.next() { Tok::Number(v) => v, _ => 0 }); continue; }
             break;
         }
-        Statement::Select { table, cols, select_exprs, where_expr, order, limit }
+        Statement::Select { tables, cols, select_exprs, where_expr, order, limit }
     }
     fn opt_where(&mut self) -> Option<Expr> {
         if self.eat_kw("WHERE") { Some(self.comparison()) } else { None }

@@ -60,7 +60,7 @@ pub enum Statement {
     CreateIndex(String, String, String),
     AddColumn(String, String, ColTy),
     Insert(String, Vec<String>, Vec<Vec<Expr>>),
-    Select { table: String, cols: Vec<String>, select_exprs: Vec<Expr>, where_expr: Option<Expr>, order: Option<(String, bool)>, limit: Option<i64> },
+    Select { tables: Vec<String>, cols: Vec<String>, select_exprs: Vec<Expr>, where_expr: Option<Expr>, order: Option<(String, bool)>, limit: Option<i64> },
     Update(String, Vec<(String, Expr)>, Option<Expr>),
     Delete(String, Option<Expr>),
     Commit,
