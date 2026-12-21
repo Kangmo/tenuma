@@ -38,3 +38,5 @@ work/OracleSQL.g4
 work/llvm-project
 work/llvm-project/**
 work/llvm-core/
+work/generated
+work/generated/**
