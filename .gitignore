@@ -31,3 +31,4 @@
 /work/notes/*.log
 /work/test-project/target
 /work/test-project/target/**
+/work/*.txt

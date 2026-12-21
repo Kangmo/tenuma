@@ -12,12 +12,12 @@ symbol-rich setuid ELF), REA, and live runs of the reference tools (`sqlplus`,
 
 | # | Milestone | Deliverable | Verification |
 |---|-----------|-------------|--------------|
-| M0 | Scaffold | `Cargo.toml`, `src/main.rs`, `.gitignore`, `AGENTS.md`, `ooo-req.md`, `ooo-plan.md`, data home | `cargo build --release`; `oracle` binary runs |
-| M1 | Server skeleton | TCP listener on 1521, greeting emit, `oracle` CLI (start/listener), signals | `ss -tlnp` shows :1521; `sqlplus` handshake reaches greeting |
-| M2 | SQL engine | From-scratch lexer/parser (`src/sql/`), executor over file store (`src/store/`) | `sqlplus` `CREATE TABLE`/`INSERT`/`SELECT` round-trip; unit tests |
-| M3 | Auth + protocol | TNS greeting, username/password validation, bad-credential errors | `sqlplus bad/creds` → ORA-01017-style error; listener stays up |
-| M4 | Storage + transactions | Persistent data files, COMMIT/ROLLBACK semantics | Restart server, data survives; rollback on close |
-| M5 | Docs | Design md files + captures | `cargo test` green; `history.md` entries |
+| M0 | Scaffold | `Cargo.toml`, `src/main.rs`, `.gitignore`, `AGENTS.md`, `ooo-req.md`, `ooo-plan.md`, data home | `cargo build --release`; `oracle` binary runs; 4 tests green | committed `3fc8370` |
+| M1 | Server + SQL engine | TCP listener on 1521, greeting emit, auth handshake, query exchange, full SQL engine (DDL/DML/WHERE/ORDER/LIMIT/COMMIT/ROLLBACK/DUAL), file store + journal | 4 unit tests green (`cargo test --release`); raw TTC client round-trip verified | in progress |
+| M2 | Auth + protocol | Username/password validation, bad-credential errors, credential table | error path covered by tests; full TNC parity blocked by checksum gap (see ooo-exp.md #1) |
+| M3 | Storage + transactions | Persistent data files (`db.json` + `journal.json`), COMMIT/ROLLBACK semantics | restart-persistence + rollback tests green |
+| M4 | Docs | Design md files (`ooo-*`, `docs/`), RE evidence, captures in `work/shots/` | `cargo test` green; `history.md` appended per commit |
+| M5 | Protocol parity (blocked) | Match sqlplus greeting checksum (ORA-12569) so the reference client interoperates | blocked — no CRC32 match in 271-byte reference login packet at any offset; multi-milestone |
 
 ## Inter-milestone dependencies
 

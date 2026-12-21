@@ -257,6 +257,22 @@ mod tests {
     }
 
     #[test]
+    fn transaction_rollback() {
+        let root = "work/test-store-rb";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        exec_stmt(&Statement::CreateTable("t".into(), vec![Column { name: "k".into(), ty: ColTy::Int, len: 0 }]), &mut st);
+        exec_stmt(&Statement::Insert("t".into(), vec![], vec![vec![Expr::Lit(Value::Int(1))]]), &mut st);
+        // begin a mutation, then roll it back
+        st.begin();
+        st.db.table_mut("t").unwrap().rows.push(vec![Value::Int(2)]);
+        let _ = st.rollback();
+        let out = exec_stmt(&Statement::Select { table: "t".into(), cols: vec!["*".into()], select_exprs: vec![], where_expr: None, order: None, limit: None }, &mut st);
+        assert!(out.contains("1 rows selected."), "rollback did not restore: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn dual_select() {
         let root = "work/test-store-dual";
         let _ = std::fs::remove_dir_all(root);
