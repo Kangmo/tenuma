@@ -27,22 +27,7 @@ impl Server {
     }
     fn next_sid(&self) -> u32 { self.sid.fetch_add(1, Ordering::Relaxed) }
     fn init_users(&mut self) {
-        let _ = self.store.lock().unwrap().mutate(|db| {
-            if db.table("ORACLE_USERS").is_none() {
-                db.add_table(crate::sql::ast::Table {
-                    name: "ORACLE_USERS".into(),
-                    cols: vec![
-                        Column { name: "username".into(), ty: ColTy::Text, len: 0 },
-                        Column { name: "password".into(), ty: ColTy::Text, len: 0 },
-                    ],
-                    rows: vec![
-                        vec![Value::Text("SYS".into()), Value::Text("ORACLE".into())],
-                        vec![Value::Text("SYSTEM".into()), Value::Text("SYSTEM".into())],
-                    ],
-                });
-            }
-        });
-        let _ = self.store.lock().unwrap().commit();
+        let _ = self.store.lock().unwrap().seed_users();
     }
     pub fn run(&self) {
         let addr = format!("0.0.0.0:{}", self.port);
@@ -73,7 +58,7 @@ fn handle_conn(mut stream: TcpStream, sid: u32, store: std::sync::Arc<Mutex<Stor
         eprintln!("session {} got packet kind={} payload={:?}", sid, pkt.kind, String::from_utf8_lossy(&pkt.payload).chars().take(60).collect::<String>());
         if pkt.kind == 0x01 {
             let uid = auth::parse_login_packet(&pkt.payload).map(|u| u.0).unwrap_or_default();
-            let ok = auth::check(&uid, "ORACLE").is_ok();
+            let ok = { let st = store.lock().unwrap(); auth::check(&st, &uid, "ORACLE").is_ok() };
             let mut ack = Packet { sid, seq: pkt.seq.wrapping_add(1), kind: 0x00, payload: b"OK".to_vec() };
             let _ = stream.write_all(&ack.encode());
             let _ = stream.flush();

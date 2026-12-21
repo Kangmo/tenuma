@@ -316,3 +316,29 @@ mod store_tests {
         assert_eq!(parsed.tables[0].rows.len(), 1);
     }
 }
+
+impl Store {
+    /// Seed the ORACLE_USERS table (SYS/SYSTEM/SCOTT/OE/HR/APPS) on first run.
+    pub fn seed_users(&mut self) {
+        let _ = self.mutate(|db| {
+            if db.table("ORACLE_USERS").is_none() {
+                db.add_table(crate::sql::ast::Table {
+                    name: "ORACLE_USERS".into(),
+                    cols: vec![
+                        Column { name: "username".into(), ty: ColTy::Text, len: 0 },
+                        Column { name: "password".into(), ty: ColTy::Text, len: 0 },
+                    ],
+                    rows: vec![
+                        vec![Value::Text("SYS".into()), Value::Text("ORACLE".into())],
+                        vec![Value::Text("SYSTEM".into()), Value::Text("SYSTEM".into())],
+                        vec![Value::Text("SCOTT".into()), Value::Text("TIGER".into())],
+                        vec![Value::Text("OE".into()), Value::Text("OE".into())],
+                        vec![Value::Text("HR".into()), Value::Text("HR".into())],
+                        vec![Value::Text("APPS".into()), Value::Text("MANAGER".into())],
+                    ],
+                });
+            }
+        });
+        let _ = self.commit();
+    }
+}

@@ -4,6 +4,7 @@ pub mod parser;
 
 // sql/mod.rs — SQL execution over the from-scratch store.
 use crate::store::Store;
+use crate::mlir;
 use crate::sql::ast::{Expr, Statement, Table, Value, Column, ColTy};
 use crate::sql::parser::Parser;
 
@@ -42,7 +43,7 @@ fn cmp_val(a: &Value, b: &Value) -> std::cmp::Ordering {
     }
 }
 
-fn eval(expr: &Expr, row: &RowCtx) -> Value {
+pub fn eval(expr: &Expr, row: &RowCtx) -> Value {
     match expr {
         Expr::Lit(v) => v.clone(),
         Expr::Col(name) => row.lookup(name).unwrap_or(Value::Null),
@@ -95,6 +96,12 @@ fn matches_condition(cond: &Option<Expr>, r: &[Value], cols: &[Column]) -> bool 
     match cond { Some(c) => truthy(eval(c, &RowCtx { cols, vals: r })), None => true }
 }
 
+pub fn truthy_expr(expr: &Expr, row: &RowCtx) -> bool { truthy(eval(expr, row)) }
+
+pub fn eval_lit(expr: &Expr) -> Option<i64> {
+    match expr { Expr::Lit(Value::Int(n)) => Some(*n), _ => None }
+}
+
 pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
     match stmt {
         Statement::CreateDatabase(name) => { store.mutate(|db| { db.tables.retain(|t| t.name != *name); }); let _ = store.commit(); "Database created".to_string() }
@@ -142,45 +149,7 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
             let _ = store.commit();
             format!("{} row{} inserted", inserted, if inserted == 1 { "" } else { "s" })
         }
-        Statement::Select { table, cols, select_exprs, where_expr, order, limit } => {
-            let is_dual = table.eq_ignore_ascii_case("DUAL");
-            let t = if is_dual { None } else {
-                match store.db.table(table) {
-                    Some(t) => Some(t.clone()),
-                    None => return format!("ORA-00942: table or view does not exist"),
-                }
-            };
-            let mut rows = if is_dual {
-                let mut r = vec![];
-                for e in select_exprs { r.push(eval(e, &RowCtx { cols: &[], vals: &[] })); }
-                vec![r]
-            } else {
-                t.as_ref().unwrap().rows.clone()
-            };
-            if let Some(wexpr) = where_expr {
-                if let Some(t) = &t { rows.retain(|r| truthy(eval(wexpr, &RowCtx { cols: &t.cols, vals: r }))); }
-            }
-            if let Some((colname, asc)) = order {
-                if let Some(t) = &t {
-                    let ci = t.cols.iter().position(|c| c.name == *colname).map(|i| i as usize).unwrap_or(0);
-                    rows.sort_by(|a, b| { let ord = cmp_val(&a[ci], &b[ci]); if *asc { ord } else { ord.reverse() } });
-                }
-            }
-            if let Some(lim) = limit { rows.truncate(*lim as usize); }
-            let out_cols: Vec<String> = if cols.iter().any(|c| c == "*") {
-                t.map(|t| t.cols.iter().map(|c| c.name.clone()).collect()).unwrap_or_else(|| cols.clone())
-            } else { cols.clone() };
-            let mut out = String::new();
-            if !rows.is_empty() {
-                out.push_str(&out_cols.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(" | "));
-                out.push('\n');
-                for r in &rows {
-                    out.push_str(&r.iter().map(|v| v.to_text()).collect::<Vec<_>>().join(" | "));
-                    out.push('\n');
-                }
-            }
-            format!("{} rows selected.\n{}", rows.len(), out)
-        }
+        Statement::Select { .. } => mlir::execute_select(store, stmt),
         Statement::Update(table, assigns, cond) => {
             let mut n = 0;
             store.begin();
@@ -217,6 +186,7 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
 mod tests {
     use super::*;
     use crate::store::Store;
+use crate::mlir;
 
     fn store_at(root: &str) -> Store {
         let mut st = Store::new(root);
