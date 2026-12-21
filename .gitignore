@@ -1,0 +1,33 @@
+# Build artifacts
+/target
+/target/**
+/release
+/release/**
+/debug
+/debug/**
+
+# Downloaded reference artifacts (regenerable from the free RPM)
+/work/oracle-bin
+/work/oracle-bin/**
+/work/dbms-data
+/work/dbms-data/**
+/work/dbms-data/*
+/work/shots
+/work/shots/**
+
+# Scratch/tooling (never commit scripts, node installs, logs, captures)
+/work/node
+/work/node/**
+/work/*.py
+/work/*.sh
+/work/*.log
+/work/build.log
+/work/test-store
+/work/test-store/**
+/work/test-store-dual
+/work/test-store-dual/**
+/work/rea-evidence
+/work/lib-compat
+/work/notes/*.log
+/work/test-project/target
+/work/test-project/target/**

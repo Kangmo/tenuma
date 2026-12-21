@@ -1,0 +1,14 @@
+[package]
+name = "demo-app"
+version = "0.1.0"
+edition = "2021"
+description = "Demo project for Oracle reverse engineering"
+license = "MIT"
+authors = ["Larry Kim <kangmo@example.com>"]
+readme = "README.md"
+repository = "https://github.com/example/demo-app"
+documentation = "https://docs.rs/demo-app"
+categories = ["utilities"]
+publish = true
+default-features = true
+repository2 = ""
