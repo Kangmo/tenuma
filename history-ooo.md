@@ -24,3 +24,7 @@ Docs + review committed: `docs/DESIGN.md`, `ooo-exp.md` (experience + issues led
 and `encode_parse_roundtrip` tests. Review reproduced and fixed two real defects (inverted
 DELETE retain; `Bool(false)` treated as true) plus two decode bugs (table-name extraction,
 group splitter). Raw client round-trip re-verified.
+2026-12-22 — late milestones
+  * 99c1a35 — feat: multi-table JOIN select support (tables: Vec<String>, FROM a JOIN b ON)
+  * ae7d0b9 — chore: remove generated antlr files from tracking
+  * 9da3393 — chore: ignore generated antlr output dir (work/generated)

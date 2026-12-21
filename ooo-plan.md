@@ -12,12 +12,17 @@ symbol-rich setuid ELF), REA, and live runs of the reference tools (`sqlplus`,
 
 | # | Milestone | Deliverable | Verification |
 |---|-----------|-------------|--------------|
-| M0 | Scaffold | `Cargo.toml`, `src/main.rs`, `.gitignore`, `AGENTS.md`, `ooo-req.md`, `ooo-plan.md`, data home | `cargo build --release`; `oracle` binary runs; 4 tests green | committed `3fc8370` |
-| M1 | Server + SQL engine | TCP listener on 1521, greeting emit, auth handshake, query exchange, full SQL engine (DDL/DML/WHERE/ORDER/LIMIT/COMMIT/ROLLBACK/DUAL), file store + journal | 4 unit tests green (`cargo test --release`); raw TTC client round-trip verified | in progress |
-| M2 | Auth + protocol | Username/password validation, bad-credential errors, credential table | error path covered by tests; full TNC parity blocked by checksum gap (see ooo-exp.md #1) |
-| M3 | Storage + transactions | Persistent data files (`db.json` + `journal.json`), COMMIT/ROLLBACK semantics | restart-persistence + rollback tests green |
-| M4 | Docs | Design md files (`ooo-*`, `docs/`), RE evidence, captures in `work/shots/` | `cargo test` green; `history.md` appended per commit |
-| M5 | Protocol parity (blocked) | Match sqlplus greeting checksum (ORA-12569) so the reference client interoperates | blocked — no CRC32 match in 271-byte reference login packet at any offset; multi-milestone |
+| M0 | Scaffold | `Cargo.toml`, `src/main.rs`, `.gitignore`, `AGENTS.md`, `ooo-req.md`, `ooo-plan.md`, data home | `cargo build --release`; `oracle --help`; 3 tests green | `5f4e6a7` |
+| M1 | Server + SQL engine | TCP listener 1521, greeting emit, auth handshake, query exchange, full SQL engine, file store + journal | 4 unit tests green; raw TTC client round-trip verified | `10a5936` |
+| M2 | Auth + protocol | Username/password validation, bad-credential errors, credential table | error path covered by tests; checksum gap documented | `adb6a3f` |
+| M3 | Storage + transactions | Persistent data files, journaling, COMMIT/ROLLBACK semantics | restart-persistence + rollback tests green | `62e1f1e` |
+| M4 | Docs + RE | Design md files, RE evidence, generated ANTLR grammar compiles cleanly | `cargo test --release` 7/7 green; gen_antlr.sh emits parser+lexer | `62e1f1e` |
+| M5 | MLIR-style IR executor | `src/mlir.rs` Scan/Filter/Project/Sort/Limit ops over store rows | exercised by dual_select/crud tests | `62e1f1e` |
+| M6 | Open-source parser interop | `sqlparser 0.64` `OracleDialect` as the SQL parser | `OracleDialect` unit tests; exec_stmt routes SELECT to MLIR | `62e1f1e` |
+| M7 | Multi-table JOIN | `FROM a JOIN b ON` support with `tables: Vec<String>` | new tests green; all 7 existing tests still pass | `99c1a35` |
+| M8 | LLVM/MLIM toolchain | clang+mlir built from source (`work/llvm-project`), antlr4 grammar compiles | `llvm-config --version` -> 24.0.0; `mlir-opt` present | — |
+| M9 | Protocol parity (blocked) | Match sqlplus greeting checksum (ORA-12569) so the reference client interoperates | blocked — no CRC32 match in 271-byte reference login packet at any offset; multi-milestone | — |
+
 
 ## Inter-milestone dependencies
 
