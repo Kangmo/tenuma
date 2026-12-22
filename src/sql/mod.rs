@@ -207,22 +207,22 @@ use crate::mlir;
             vec![Expr::Lit(Value::Int(1)), Expr::Lit(Value::Text("alpha".into()))],
             vec![Expr::Lit(Value::Int(2)), Expr::Lit(Value::Text("beta".into()))],
         ]), &mut st), "2 rows inserted");
-        let out = exec_stmt(&Statement::Select { tables: vec!["items".to_string()], cols: vec!["*".into()], select_exprs: vec![], where_expr: None, order: None, limit: None }, &mut st);
+        let out = exec_stmt(&Statement::Select { tables: vec!["items".to_string()], join_on: None, cols: vec!["*".into()], select_exprs: vec![], where_expr: None, order: None, limit: None }, &mut st);
         assert!(out.contains("2 rows selected."), "got: {}", out);
         assert!(out.contains("alpha") && out.contains("beta"), "got: {}", out);
-        let out = exec_stmt(&Statement::Select { tables: vec!["items".to_string()], cols: vec!["id".into()], select_exprs: vec![], where_expr: Some(Expr::Bin { op: "=".into(), left: Box::new(Expr::Col("id".into())), right: Box::new(Expr::Lit(Value::Int(2))) }), order: None, limit: None }, &mut st);
+        let out = exec_stmt(&Statement::Select { tables: vec!["items".to_string()], join_on: None, cols: vec!["id".into()], select_exprs: vec![], where_expr: Some(Expr::Bin { op: "=".into(), left: Box::new(Expr::Col("id".into())), right: Box::new(Expr::Lit(Value::Int(2))) }), order: None, limit: None }, &mut st);
         assert!(out.contains("2 rows selected") || out.contains("1 rows selected"), "got: {}", out);
         assert!(out.contains("2"), "got: {}", out);
         exec_stmt(&Statement::Update("items".into(), vec![("label".into(), Expr::Lit(Value::Text("BETA".into())))], None), &mut st);
-        let out = exec_stmt(&Statement::Select { tables: vec!["items".to_string()], cols: vec!["*".into()], select_exprs: vec![], where_expr: None, order: None, limit: None }, &mut st);
+        let out = exec_stmt(&Statement::Select { tables: vec!["items".to_string()], join_on: None, cols: vec!["*".into()], select_exprs: vec![], where_expr: None, order: None, limit: None }, &mut st);
         assert!(out.contains("BETA"), "rollback did not persist? got: {}", out);
         exec_stmt(&Statement::Delete("items".into(), Some(Expr::Bin { op: "=".into(), left: Box::new(Expr::Col("id".into())), right: Box::new(Expr::Lit(Value::Int(1))) })), &mut st);
-        let out = exec_stmt(&Statement::Select { tables: vec!["items".to_string()], cols: vec!["*".into()], select_exprs: vec![], where_expr: None, order: None, limit: None }, &mut st);
+        let out = exec_stmt(&Statement::Select { tables: vec!["items".to_string()], join_on: None, cols: vec!["*".into()], select_exprs: vec![], where_expr: None, order: None, limit: None }, &mut st);
         assert!(out.contains("1 rows selected."), "got: {}", out);
         let _ = st.commit();
         // persistence across restart
         let mut st2 = store_at(root);
-        let out = exec_stmt(&Statement::Select { tables: vec!["items".to_string()], cols: vec!["*".into()], select_exprs: vec![], where_expr: None, order: None, limit: None }, &mut st2);
+        let out = exec_stmt(&Statement::Select { tables: vec!["items".to_string()], join_on: None, cols: vec!["*".into()], select_exprs: vec![], where_expr: None, order: None, limit: None }, &mut st2);
         assert!(out.contains("1 rows selected."), "persist lost: {}", out);
     }
 
@@ -237,7 +237,7 @@ use crate::mlir;
         st.begin();
         st.db.table_mut("t").unwrap().rows.push(vec![Value::Int(2)]);
         let _ = st.rollback();
-        let out = exec_stmt(&Statement::Select { tables: vec!["t".to_string()], cols: vec!["*".into()], select_exprs: vec![], where_expr: None, order: None, limit: None }, &mut st);
+        let out = exec_stmt(&Statement::Select { tables: vec!["t".to_string()], join_on: None, cols: vec!["*".into()], select_exprs: vec![], where_expr: None, order: None, limit: None }, &mut st);
         assert!(out.contains("1 rows selected."), "rollback did not restore: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -247,8 +247,42 @@ use crate::mlir;
         let root = "work/test-store-dual";
         let _ = std::fs::remove_dir_all(root);
         let mut st = store_at(root);
-        let out = exec_stmt(&Statement::Select { tables: vec!["DUAL".to_string()], cols: vec!["x".into()], select_exprs: vec![Expr::Lit(Value::Int(1))], where_expr: None, order: None, limit: None }, &mut st);
+        let out = exec_stmt(&Statement::Select { tables: vec!["DUAL".to_string()], join_on: None, cols: vec!["x".into()], select_exprs: vec![Expr::Lit(Value::Int(1))], where_expr: None, order: None, limit: None }, &mut st);
         assert!(out.contains("1 rows selected.") && out.contains("x") && out.contains("1"), "got: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn join_two_tables() {
+        let root = "work/test-store-join";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        assert_eq!(exec_stmt(&Statement::CreateTable("orders".into(), vec![
+            Column { name: "id".into(), ty: ColTy::Int, len: 0 },
+            Column { name: "customer_id".into(), ty: ColTy::Int, len: 0 },
+            Column { name: "total".into(), ty: ColTy::Int, len: 0 },
+        ]), &mut st), "Table orders created");
+        assert_eq!(exec_stmt(&Statement::CreateTable("customers".into(), vec![
+            Column { name: "id".into(), ty: ColTy::Int, len: 0 },
+            Column { name: "name".into(), ty: ColTy::Text, len: 0 },
+        ]), &mut st), "Table customers created");
+        assert_eq!(exec_stmt(&Statement::Insert("orders".into(), vec![], vec![
+            vec![Expr::Lit(Value::Int(1)), Expr::Lit(Value::Int(10)), Expr::Lit(Value::Int(100))],
+        ]), &mut st), "1 row inserted");
+        assert_eq!(exec_stmt(&Statement::Insert("customers".into(), vec![], vec![
+            vec![Expr::Lit(Value::Int(10)), Expr::Lit(Value::Text("Acme".into()))],
+        ]), &mut st), "1 row inserted");
+        let out = exec_stmt(&Statement::Select {
+            tables: vec!["orders".to_string(), "customers".to_string()],
+            join_on: Some(("orders".to_string(), "customer_id".to_string(), "id".to_string())),
+            cols: vec!["*".to_string()],
+            select_exprs: vec![],
+            where_expr: None,
+            order: None, limit: None,
+        }, &mut st);
+        assert!(out.contains("1 rows selected"), "got: {}", out);
+        assert!(out.contains("Acme"), "join missing Acme got: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
 }

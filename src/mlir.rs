@@ -31,13 +31,17 @@ pub fn execute_ops(store: &mut Store, ops: &mut Vec<Op>) -> RunResult {
         match op.kind {
             OpKind::Scan => {
                 if let Some(t) = store.db.table(&op.table) {
-                    current = t.rows.clone();
+                    if !op.rows.is_empty() {
+                        current = op.rows.clone();
+                    } else {
+                        current = t.rows.clone();
+                    }
                     op.cols = t.cols.iter().map(|c| c.name.clone()).collect();
                     op.col_defs = t.cols.clone();
                 } else if op.table.eq_ignore_ascii_case("DUAL") {
-                    current = vec![vec![]];
+                    current = if op.rows.is_empty() { vec![vec![Value::Int(1)]] } else { op.rows.clone() };
                 } else {
-                    current = Vec::new();
+                    current = op.rows.clone();
                 }
             }
             OpKind::Const => {
@@ -98,18 +102,46 @@ fn cmp_v(a: &Value, b: &Value) -> std::cmp::Ordering {
 }
 
 pub fn execute_select(store: &mut Store, stmt: &Statement) -> String {
-    let (table, cols, select_exprs, where_expr, order, limit) = match stmt {
-        Statement::Select { tables, cols, select_exprs, where_expr, order, limit } => {
-            let primary = tables.get(0).cloned().unwrap_or_else(|| "DUAL".to_string());
-            (primary, cols.clone(), select_exprs.clone(), where_expr.clone(), order.clone(), limit.clone())
+    let (tables, cols, select_exprs, where_expr, order, limit, join_on) = match stmt {
+        Statement::Select { tables, join_on, cols, select_exprs, where_expr, order, limit } => {
+            (tables.clone(), cols.clone(), select_exprs.clone(), where_expr.clone(), order.clone(), limit.clone(), join_on.clone())
         }
         _ => return "Unexpected statement".to_string(),
     };
+    // Multi-table join: combine primary rows with join_on condition
+    let primary = tables.get(0).cloned().unwrap_or_else(|| "DUAL".to_string());
+    let primary_rows = store.db.table(&primary).map(|t| t.rows.clone()).unwrap_or_default();
+    let mut combined: Vec<Vec<Value>> = primary_rows;
+    for tname in tables.iter().skip(1) {
+        let trows = store.db.table(tname).map(|t| t.rows.clone()).unwrap_or_default();
+        let jc = join_on.clone();
+        let mut next: Vec<Vec<Value>> = Vec::new();
+        for prow in &combined {
+            for trow in &trows {
+                let mut row = prow.clone();
+                for v in trow.iter() { row.push(v.clone()); }
+                let eq = jc.as_ref().map(|(jt, jl, jr)| {
+                    let pcols = store.db.table(&primary).map(|t| t.cols.iter().map(|c| c.name.clone()).collect::<Vec<_>>()).unwrap_or_default();
+                    let tcols = store.db.table(tname).map(|t| t.cols.iter().map(|c| c.name.clone()).collect::<Vec<_>>()).unwrap_or_default();
+                    let pv = pcols.iter().position(|n| n == jl);
+                    let jv = tcols.iter().position(|n| n == jr);
+                    match (pv, jv) { (Some(a), Some(b)) => prow[a].to_text() == trow[b].to_text(), _ => false }
+                }).unwrap_or(true);
+                if eq { next.push(row); }
+            }
+        }
+        combined = next;
+    }
+    let table = primary;
     let mut ops: Vec<Op> = Vec::new();
-    ops.push(Op { kind: OpKind::Scan, table: table.clone(), cols: vec![], condition: None, exprs: vec![], rows: vec![], order: None, col_defs: vec![] });
+
+    let mut ops: Vec<Op> = Vec::new();
+    ops.push(Op { kind: OpKind::Scan, table: table.clone(), cols: vec![], condition: None, exprs: vec![], rows: combined.clone(), order: None, col_defs: vec![] });
     let table_cols: Vec<crate::sql::ast::Column> = store.db.table(&table).map(|t| t.cols.clone()).unwrap_or_default();
-    let out_cols: Vec<String> = if cols.iter().any(|c| c == "*") {
-        table_cols.iter().map(|c| c.name.clone()).collect()
+    let mut out_cols: Vec<String> = if cols.iter().any(|c| c == "*") {
+        let mut v: Vec<String> = Vec::new();
+        for t in &tables { if let Some(tc) = store.db.table(t) { v.extend(tc.cols.iter().map(|c| c.name.clone())); } }
+        v
     } else { cols.clone() };
     let col_defs = table_cols.clone();
     if let Some(w) = where_expr {

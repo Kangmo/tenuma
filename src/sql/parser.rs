@@ -143,6 +143,7 @@ impl Parser {
                 } else { break; }
             }
         }
+        let join_on = if joins.len() == 1 { Some((joins[0].0.clone(), joins[0].1.clone(), joins[0].2.clone())) } else { None };
         let mut where_expr = None;
         let mut order: Option<(String, bool)> = None;
         let mut limit: Option<i64> = None;
@@ -152,7 +153,7 @@ impl Parser {
             if self.eat_kw("LIMIT") { limit = Some(match self.next() { Tok::Number(v) => v, _ => 0 }); continue; }
             break;
         }
-        Statement::Select { tables, cols, select_exprs, where_expr, order, limit }
+        Statement::Select { tables, join_on, cols, select_exprs, where_expr, order, limit }
     }
     fn opt_where(&mut self) -> Option<Expr> {
         if self.eat_kw("WHERE") { Some(self.comparison()) } else { None }
