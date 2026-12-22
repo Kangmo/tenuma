@@ -22,3 +22,7 @@ Standing Larry rules in force for this folder:
     `ooo-review.md`; unresolved issues go in `ooo-issues.md` with reproduce/root cause/
     solution/resolved fields.
 11. Author of record: Larry Kim (`github.com/_kangmo`). Language of record: English.
+
+12. **Path hygiene** — always use `$HOME` (e.g. `$HOME/projs/oracle-rust`) for every path.
+    Never use raw `/home/...` paths, symlinks to them, or hardcoded home directories in commands,
+    scripts, or docs. Check `$HOME` first; if it resolves to the project root, use it directly.
