@@ -20,7 +20,7 @@ symbol-rich setuid ELF), REA, and live runs of the reference tools (`sqlplus`,
 | M5 | MLIR-style IR executor | `src/mlir.rs` Scan/Filter/Project/Sort/Limit ops over store rows | exercised by dual_select/crud tests | `62e1f1e` |
 | M6 | Open-source parser interop | `sqlparser 0.64` `OracleDialect` as the SQL parser | `OracleDialect` unit tests; exec_stmt routes SELECT to MLIR | `62e1f1e` |
 | M7 | Multi-table JOIN | `FROM a JOIN b ON` support with `tables: Vec<String>` | new tests green; all 7 existing tests still pass | `99c1a35` |
-| M8 | LLVM/MLIM toolchain | clang+mlir built from source (`work/llvm-project`), antlr4 grammar compiles | `llvm-config --version` -> 24.0.0; `mlir-opt` present | — |
+| M8 | LLVM/MLIM toolchain | clang+mlir built from source (`work/llvm-project`), antlr4 grammar compiles | `llvm-config --version` -> 24.0.0; `mlir-opt` present; native_pipeline works via dlopen | — |
 | M9 | Protocol parity (blocked) | Match sqlplus greeting checksum (ORA-12569) so the reference client interoperates | blocked — no CRC32 match in 271-byte reference login packet at any offset; multi-milestone | — |
 
 
