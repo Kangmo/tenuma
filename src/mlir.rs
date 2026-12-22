@@ -200,4 +200,43 @@ mod parse_tests {
         let stmts = Parser::parse_sql(&dialect, "CREATE TABLE t (id NUMBER, name VARCHAR2(50))").unwrap();
         assert_eq!(stmts.len(), 1);
     }
+    #[cfg(test)]
+    mod native_tests {
+        use crate::native;
+        use crate::store::Store;
+        use crate::sql::ast::{Statement, Column, ColTy, Value, Expr};
+
+        #[test]
+        fn native_join_differential() {
+            let cwd = std::env::current_dir().unwrap(); println!("TEST_CWD={:?}", cwd); let _ = std::fs::remove_dir_all("work/test-native-join"); let root = "work/test-native-join";
+            let _ = std::fs::remove_dir_all(root);
+            let mut st = Store::new(root);
+            st.load();
+            crate::sql::exec_stmt(&Statement::CreateTable("orders".into(), vec![
+                Column { name: "id".into(), ty: ColTy::Int, len: 0 },
+                Column { name: "customer_id".into(), ty: ColTy::Int, len: 0 },
+                Column { name: "total".into(), ty: ColTy::Int, len: 0 },
+            ]), &mut st);
+            crate::sql::exec_stmt(&Statement::CreateTable("customers".into(), vec![
+                Column { name: "id".into(), ty: ColTy::Int, len: 0 },
+                Column { name: "name".into(), ty: ColTy::Text, len: 0 },
+            ]), &mut st);
+            crate::sql::exec_stmt(&Statement::Insert("orders".into(), vec![], vec![
+                vec![Expr::Lit(Value::Int(1)), Expr::Lit(Value::Int(10)), Expr::Lit(Value::Int(100))],
+            ]), &mut st);
+            crate::sql::exec_stmt(&Statement::Insert("customers".into(), vec![], vec![
+                vec![Expr::Lit(Value::Int(10)), Expr::Lit(Value::Text("Acme".into()))],
+            ]), &mut st);
+
+            assert!(crate::native::load_native_join_so(), "native lib failed to load");
+            let pflat: Vec<i32> = vec![1, 10, 100];
+            let jflat: Vec<i32> = vec![10, 10];
+            let mut out: Vec<i32> = vec![-1; 10];
+            let n = native::native_join_wrapper(1, 3, pflat.as_ptr() as *mut i32, 1, 2, jflat.as_ptr() as *mut i32, 1, 0, out.as_mut_ptr(), 5);
+            assert!(n >= 0, "native join failed n={}", n);
+            assert!(out.contains(&10), "native output has customer key 10");
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
 }

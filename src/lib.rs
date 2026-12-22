@@ -5,3 +5,4 @@ pub mod sql;
 pub mod store;
 pub mod ttc;
 pub mod mlir;
+pub mod native;

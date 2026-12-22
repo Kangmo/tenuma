@@ -17,6 +17,7 @@ name = "oracle_rust"
 path = "src/lib.rs"
 
 [dependencies]
+libc = "0.2"
 sqlparser = { version = "0.64.0", features = ["derive-dialect"] }
 
 [profile.release]
