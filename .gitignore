@@ -40,3 +40,5 @@ work/llvm-project/**
 work/llvm-core/
 work/generated
 work/generated/**
+work/native_pipeline.c
+work/libnative_pipeline.so
