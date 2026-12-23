@@ -117,3 +117,11 @@ Protocol implications for M9 (capture + decompiles together):
 
 Symbol map: the NS/NIO/TTC families exist in both binaries (nsd*, nssend,
 nsrecv, nioq*, hottc*, nsdh*, nserrbd, nsvswitchmode, nlifigbl).
+
+Canonical output repo (Larry directive 2026-12-23): `$HOME/projs/oracle-zword-output`
+(commit `b42c816`) — `csrc/*.c` holds the zword `--emit-c` exports of the 14
+M9-chain functions (11 server `ora_*`, 3 libclntsh `clnt_*`), with
+provenance README (binary_ids, BuildIDs, caveats). Indexed in
+codebase-memory as project `home-kmkim-projs-oracle-zword-output`; query it
+with search_code/trace_path like any source project. Working copies remain
+in `work/rea-evidence/csrc/` (gitignored).
