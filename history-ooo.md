@@ -33,3 +33,19 @@ group splitter). Raw client round-trip re-verified.
   * 99c1a35 — feat: multi-table JOIN select support (tables: Vec<String>, FROM a JOIN b ON)
   * ae7d0b9 — chore: remove generated antlr files from tracking
   * 9da3393 — chore: ignore generated antlr output dir (work/generated)
+
+## 2026-12-23 — M10 `1637047`
+
+SQL surface completion committed: lexer (identifier uppercasing, Op vs Punct
+token kinds, '' doubling), parser rewrite (DISTINCT, aliases, INNER/LEFT/
+RIGHT/FULL/CROSS JOIN ON/USING, IN/LIKE ESCAPE/BETWEEN/IS NULL, NOT, AND/OR,
+GROUP BY/HAVING, multi-key ORDER BY, LIMIT + FETCH FIRST, FOR UPDATE parse,
+UNION/INTERSECT/MINUS/EXCEPT with ALL, constraint-trailer CREATE TABLE,
+INSERT column lists, subquery/WITH rejected with ORA-style errors), executor
+(3-valued logic, LIKE matcher, aggregates COUNT/SUM/AVG/MIN/MAX, DISTINCT,
+multiset set ops, scalar functions, real DESCRIBE/SHOW), IR (join-kind-aware
+base rows with NULL-extension, qualified refs, GroupBy op, ORDER BY resolution,
+recursive compound queries), store (DATE tycode 3, parse_col field-consumption
+fix, phantom-group decode fix). 7 defects found and fixed during desk-check and
+the test loop (ooo-review.md M10 ledger). 16/16 tests green. Grounded in the
+Oracle 23ai SQL Language Reference (SELECT / Conditions / Set Operators).
