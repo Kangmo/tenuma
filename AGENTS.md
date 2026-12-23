@@ -27,3 +27,7 @@ Standing Larry rules in force for this folder:
     Never use raw `/home/...` paths, symlinks to them, or hardcoded home directories in commands,
     scripts, or docs. Check `$HOME` first; if it resolves to the project root, use it directly.
 13. Never evaluate the $HOME environment variable itself. Always use the resulting path. Do not use raw /home paths unless they are project-specific data locations.
+14. **Human-readable code** (Larry, 2026-12-23) — all C/C++/Rust code must be
+    human readable: lines, files, functions and classes must not be too big;
+    variables, functions, classes and constant definitions must carry
+    meaningful, human-readable names.
