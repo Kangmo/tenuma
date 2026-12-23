@@ -26,3 +26,4 @@ Standing Larry rules in force for this folder:
 12. **Path hygiene** — always use `$HOME` (e.g. `$HOME/projs/oracle-rust`) for every path.
     Never use raw `/home/...` paths, symlinks to them, or hardcoded home directories in commands,
     scripts, or docs. Check `$HOME` first; if it resolves to the project root, use it directly.
+13. Never evaluate the $HOME environment variable itself. Always use the resulting path. Do not use raw /home paths unless they are project-specific data locations.
