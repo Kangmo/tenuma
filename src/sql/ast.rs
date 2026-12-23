@@ -2,7 +2,7 @@
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum ColTy { Int, Float, Text }
+pub enum ColTy { Int, Float, Text, Date }
 
 #[derive(Debug, Clone)]
 pub struct Column { pub name: String, pub ty: ColTy, pub len: usize }
@@ -36,6 +36,14 @@ pub enum Expr {
     Bin { op: String, left: Box<Expr>, right: Box<Expr> },
     Un { op: String, inner: Box<Expr> },
     Call { name: String, args: Vec<Expr> },
+    /// `expr [NOT] IN (list)` — membership test (list form; subqueries are rejected).
+    In { expr: Box<Expr>, list: Vec<Expr>, negated: bool },
+    /// `expr [NOT] LIKE pattern [ESCAPE c]` — `%`/`_` wildcard match.
+    Like { expr: Box<Expr>, pattern: Box<Expr>, escape: Option<Box<Expr>>, negated: bool },
+    /// `expr [NOT] BETWEEN lo AND hi` — equivalent to `lo <= expr AND expr <= hi`.
+    Between { expr: Box<Expr>, lo: Box<Expr>, hi: Box<Expr>, negated: bool },
+    /// `expr IS [NOT] NULL`.
+    IsNull { expr: Box<Expr>, negated: bool },
 }
 
 impl fmt::Display for Value { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "{}", self.to_text()) } }
@@ -47,8 +55,24 @@ impl fmt::Display for Expr {
             Expr::Bin { op, left, right } => write!(f, "({} {} {})", left, op, right),
             Expr::Un { op, inner } => write!(f, "({} {})", op, inner),
             Expr::Call { name, args } => write!(f, "{}({})", name, args.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(", ")),
+            Expr::In { expr, list, negated } => write!(f, "{}{}IN ({})", expr, if *negated { " NOT" } else { "" }, list.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(", ")),
+            Expr::Like { expr, pattern, negated, .. } => write!(f, "{}{}LIKE {}", expr, if *negated { " NOT" } else { "" }, pattern),
+            Expr::Between { expr, lo, hi, negated } => write!(f, "{}{}BETWEEN {} AND {}", expr, if *negated { " NOT" } else { "" }, lo, hi),
+            Expr::IsNull { expr, negated } => write!(f, "{} IS {}NULL", expr, if *negated { "NOT " } else { "" }),
         }
     }
+}
+
+/// One join specification: `<lhs_table> <kind> JOIN <rhs_table> ON <lhs_col> = <rhs_col>`
+/// (or `USING (col)`). `kind` is INNER | LEFT | RIGHT | FULL | CROSS. Table fields may be
+/// empty when the ON side was a bare column name (resolved against combined columns).
+#[derive(Debug, Clone)]
+pub struct JoinSpec {
+    pub kind: String,
+    pub lhs_table: String,
+    pub lhs_col: String,
+    pub rhs_table: String,
+    pub rhs_col: String,
 }
 
 #[derive(Debug, Clone)]
@@ -60,7 +84,23 @@ pub enum Statement {
     CreateIndex(String, String, String),
     AddColumn(String, String, ColTy),
     Insert(String, Vec<String>, Vec<Vec<Expr>>),
-    Select { tables: Vec<String>, join_on: Option<(String, String, String)>, cols: Vec<String>, select_exprs: Vec<Expr>, where_expr: Option<Expr>, order: Option<(String, bool)>, limit: Option<i64> },
+    Select {
+        tables: Vec<String>,
+        joins: Vec<JoinSpec>,
+        cols: Vec<String>,
+        select_exprs: Vec<Expr>,
+        where_expr: Option<Expr>,
+        group_by: Vec<Expr>,
+        having: Option<Expr>,
+        order: Vec<(String, bool)>,
+        limit: Option<i64>,
+        distinct: bool,
+        for_update: bool,
+    },
+    /// Compound query: `left <op> [ALL] right` (UNION / INTERSECT / MINUS / EXCEPT).
+    Compound { op: String, all: bool, left: Box<Statement>, right: Box<Statement> },
+    /// Syntax recognized but not executable in this clone; carries the user-facing message.
+    Error(String),
     Update(String, Vec<(String, Expr)>, Option<Expr>),
     Delete(String, Option<Expr>),
     Commit,

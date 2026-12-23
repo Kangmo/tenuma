@@ -35,6 +35,8 @@
 
 # oracle workspace artifacts
 work/OracleSQL.g4
+work/zword
+work/zword/**
 work/llvm-project
 work/llvm-project/**
 work/llvm-core/

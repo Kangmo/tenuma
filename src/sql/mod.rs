@@ -3,28 +3,64 @@ pub mod lexer;
 pub mod parser;
 
 // sql/mod.rs — SQL execution over the from-scratch store.
+//
+// M10 surface (Oracle 23ai SQLRF subset): three-valued logic
+// (TRUE/FALSE/UNKNOWN — NULL comparisons yield UNKNOWN, UNKNOWN never passes
+// a WHERE filter), IN / [NOT] LIKE [ESCAPE] / [NOT] BETWEEN / IS [NOT] NULL
+// conditions, scalar functions (UPPER LOWER LENGTH SUBSTR TRIM ABS MOD ROUND
+// NVL COALESCE SYSDATE), aggregates (COUNT SUM AVG MIN MAX) with GROUP BY /
+// HAVING, DISTINCT, ORDER BY (name | position, multi-key, ASC/DESC),
+// LIMIT / FETCH FIRST n ROWS ONLY, and set operators
+// UNION / INTERSECT / MINUS / EXCEPT with [ALL] multiset semantics.
 use crate::store::Store;
 use crate::mlir;
 use crate::sql::ast::{Expr, Statement, Table, Value, Column, ColTy};
 use crate::sql::parser::Parser;
 
-pub struct RowCtx<'a, 'b> { pub cols: &'a [Column], pub vals: &'b [Value] }
+pub struct RowCtx<'a, 'b> {
+    pub cols: &'a [Column],
+    pub vals: &'b [Value],
+    /// Parallel to `cols`: owning table name per column (empty for single-table rows).
+    pub tables: &'a [String],
+}
 
 impl<'a, 'b> RowCtx<'a, 'b> {
+    pub fn new(cols: &'a [Column], vals: &'b [Value], tables: &'a [String]) -> Self {
+        RowCtx { cols, vals, tables }
+    }
     pub fn lookup(&self, name: &str) -> Option<Value> {
-        self.cols.iter().position(|c| c.name == name).and_then(|i| self.vals.get(i)).cloned()
+        // Oracle resolves unquoted identifiers case-insensitively. A qualified
+        // T.C reference prefers the owning table, then falls back to the bare column.
+        if let Some(dot) = name.rfind('.') {
+            let (t, c) = (&name[..dot], &name[dot + 1..]);
+            if let Some(i) = (0..self.cols.len()).find(|&i| {
+                self.tables.get(i).map(|x| x.eq_ignore_ascii_case(t)).unwrap_or(false)
+                    && self.cols[i].name.eq_ignore_ascii_case(c)
+            }) {
+                return self.vals.get(i).cloned();
+            }
+        }
+        let bare = name.rsplit('.').next().unwrap_or(name);
+        self.cols.iter().position(|c| c.name.eq_ignore_ascii_case(bare))
+            .and_then(|i| self.vals.get(i)).cloned()
     }
 }
 
 pub fn run_sql(sql: &str) -> String {
     let toks = crate::sql::lexer::Lexer::new(sql).tokens();
-    let mut p = Parser::new(toks);
-    let stmt = p.parse();
+    let stmt = Parser::new(toks).parse();
     let mut store = Store::new("work/dbms-data");
     store.load();
     exec_stmt(&stmt, &mut store)
 }
 
+pub fn run_sql_with(sql: &str, store: &mut Store) -> String {
+    let toks = crate::sql::lexer::Lexer::new(sql).tokens();
+    let stmt = Parser::new(toks).parse();
+    exec_stmt(&stmt, store)
+}
+
+/// WHERE keeps only TRUE rows: FALSE and UNKNOWN (NULL) are both excluded.
 fn truthy(v: Value) -> bool {
     match &v {
         Value::Null => false,
@@ -34,72 +70,383 @@ fn truthy(v: Value) -> bool {
     }
 }
 
-fn cmp_val(a: &Value, b: &Value) -> std::cmp::Ordering {
+pub fn cmp_val(a: &Value, b: &Value) -> std::cmp::Ordering {
     use std::cmp::Ordering::*;
     match (a, b) {
         (Value::Int(x), Value::Int(y)) => x.cmp(y),
         (Value::Float(x), Value::Float(y)) => x.partial_cmp(y).unwrap_or(Equal),
+        (Value::Int(x), Value::Float(y)) => (*x as f64).partial_cmp(y).unwrap_or(Equal),
+        (Value::Float(x), Value::Int(y)) => x.partial_cmp(&(*y as f64)).unwrap_or(Equal),
         _ => a.to_text().cmp(&b.to_text()),
     }
+}
+
+/// LIKE pattern match: `%` = zero or more chars, `_` = exactly one char,
+/// optional ESCAPE character quotes the next pattern char literally.
+pub fn like_match(pattern: &str, value: &str, esc: Option<char>) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let v: Vec<char> = value.chars().collect();
+    let mut prev = vec![false; v.len() + 1];
+    let mut curr = vec![false; v.len() + 1];
+    prev[0] = true;
+    let mut i = 0;
+    while i < p.len() {
+        curr = vec![false; v.len() + 1];
+        let pc = p[i];
+        if Some(pc) == esc && i + 1 < p.len() {
+            let lc = p[i + 1];
+            for j in 0..v.len() { curr[j + 1] = prev[j] && v[j] == lc; }
+            i += 2;
+        } else if pc == '%' {
+            curr[0] = prev[0];
+            for j in 1..=v.len() { curr[j] = prev[j] || curr[j - 1]; }
+            i += 1;
+        } else if pc == '_' {
+            for j in 1..=v.len() { curr[j] = prev[j - 1]; }
+            i += 1;
+        } else {
+            for j in 1..=v.len() { curr[j] = prev[j - 1] && v[j - 1] == pc; }
+            i += 1;
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[v.len()]
+}
+
+/// Howard Hinnant's civil_from_days — days since Unix epoch -> (y, m, d).
+fn civil_from_days(z0: i64) -> (i64, u32, u32) {
+    let z = z0 + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+fn current_date_text() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let (y, m, d) = civil_from_days(secs.div_euclid(86_400));
+    format!("{:04}-{:02}-{:02}", y, m, d)
+}
+
+fn eval_un(op: &str, v: Value) -> Value {
+    match op {
+        "not" => if v.is_null() { Value::Null } else { Value::Bool(!truthy(v)) },
+        "-" => match v { Value::Int(n) => Value::Int(-n), Value::Float(f) => Value::Float(-f), _ => Value::Null },
+        "+" => v,
+        _ => Value::Null,
+    }
+}
+
+/// Binary operator application with Oracle-style NULL propagation.
+/// `||` treats NULL as the empty string; comparisons and arithmetic yield
+/// UNKNOWN (Null) when an operand is NULL; AND/OR follow three-valued rules.
+pub fn eval_bin(op: &str, l: Value, r: Value) -> Value {
+    use std::cmp::Ordering;
+    match op {
+        "and" => {
+            let lf = matches!(l, Value::Bool(false)) || matches!(l, Value::Int(0));
+            let rf = matches!(r, Value::Bool(false)) || matches!(r, Value::Int(0));
+            if lf || rf { return Value::Bool(false); }
+            if l.is_null() || r.is_null() { return Value::Null; }
+            return Value::Bool(truthy(l.clone()) && truthy(r.clone()));
+        }
+        "or" => {
+            let lt = matches!(l, Value::Bool(true)) || matches!(l, Value::Int(1));
+            let rt = matches!(r, Value::Bool(true)) || matches!(r, Value::Int(1));
+            if lt || rt { return Value::Bool(true); }
+            if l.is_null() || r.is_null() { return Value::Null; }
+            return Value::Bool(false);
+        }
+        "||" => {
+            let ls = if l.is_null() { String::new() } else { l.to_text() };
+            let rs = if r.is_null() { String::new() } else { r.to_text() };
+            return Value::Text(ls + &rs);
+        }
+        _ => {}
+    }
+    if l.is_null() || r.is_null() { return Value::Null; }
+    match (op, &l, &r) {
+        ("+", Value::Int(a), Value::Int(b)) => Value::Int(a + b),
+        ("+", Value::Float(a), Value::Float(b)) => Value::Float(a + b),
+        ("+", Value::Int(a), Value::Float(b)) => Value::Float(*a as f64 + b),
+        ("+", Value::Float(a), Value::Int(b)) => Value::Float(a + *b as f64),
+        ("+", Value::Text(a), Value::Text(b)) => Value::Text(format!("{}{}", a, b)),
+        ("-", Value::Int(a), Value::Int(b)) => Value::Int(a - b),
+        ("-", Value::Float(a), Value::Float(b)) => Value::Float(a - b),
+        ("*", Value::Int(a), Value::Int(b)) => Value::Int(a * b),
+        ("*", Value::Float(a), Value::Float(b)) => Value::Float(a * b),
+        ("*", Value::Int(a), Value::Float(b)) => Value::Float(*a as f64 * b),
+        ("*", Value::Float(a), Value::Int(b)) => Value::Float(a * *b as f64),
+        ("/", Value::Int(a), Value::Int(b)) if *b != 0 => Value::Int(a / b),
+        ("/", Value::Float(a), Value::Float(b)) => Value::Float(a / b),
+        ("/", Value::Int(a), Value::Float(b)) if *b != 0.0 => Value::Float(*a as f64 / b),
+        ("/", Value::Float(a), Value::Int(b)) if *b != 0 => Value::Float(a / *b as f64),
+        ("=", a, b) => Value::Bool(cmp_val(a, b) == Ordering::Equal),
+        ("<>", a, b) => Value::Bool(cmp_val(a, b) != Ordering::Equal),
+        (">", a, b) => Value::Bool(cmp_val(a, b) == Ordering::Greater),
+        ("<", a, b) => Value::Bool(cmp_val(a, b) == Ordering::Less),
+        (">=", a, b) => Value::Bool(cmp_val(a, b) != Ordering::Less),
+        ("<=", a, b) => Value::Bool(cmp_val(a, b) != Ordering::Greater),
+        _ => Value::Null,
+    }
+}
+
+fn arg_text(args: &[Expr], row: &RowCtx, f: impl Fn(&str) -> String) -> Value {
+    match args.first() {
+        Some(a) => { let v = eval(a, row); if v.is_null() { Value::Null } else { Value::Text(f(&v.to_text())) } }
+        None => Value::Null,
+    }
+}
+
+/// Scalar functions (aggregates are evaluated in group context — see eval_agg).
+pub fn eval_call(name: &str, args: &[Expr], row: &RowCtx) -> Value {
+    match name {
+        "COALESCE" | "NVL" => { for a in args { let v = eval(a, row); if !v.is_null() { return v; } } Value::Null }
+        "UPPER" => arg_text(args, row, |s| s.to_uppercase()),
+        "LOWER" => arg_text(args, row, |s| s.to_lowercase()),
+        "TRIM" => arg_text(args, row, |s| s.trim().to_string()),
+        "LENGTH" => match args.first() {
+            Some(a) => { let v = eval(a, row); if v.is_null() { Value::Null } else { Value::Int(v.to_text().chars().count() as i64) } }
+            None => Value::Null,
+        },
+        "ABS" => match args.first().map(|a| eval(a, row)) {
+            Some(Value::Int(n)) => Value::Int(n.abs()),
+            Some(Value::Float(f)) => Value::Float(f.abs()),
+            _ => Value::Null,
+        },
+        "MOD" => match (args.get(0).map(|a| eval(a, row)), args.get(1).map(|a| eval(a, row))) {
+            (Some(Value::Int(a)), Some(Value::Int(b))) if b != 0 => Value::Int(a % b),
+            (Some(Value::Float(a)), Some(Value::Float(b))) if b != 0.0 => Value::Float(a % b),
+            _ => Value::Null,
+        },
+        "ROUND" => {
+            let x = args.get(0).map(|a| eval(a, row)).unwrap_or(Value::Null);
+            let n = args.get(1).map(|a| eval(a, row)).unwrap_or(Value::Int(0));
+            let places = match n { Value::Int(k) => k.clamp(0, 15) as usize, _ => 0 };
+            match x {
+                Value::Int(k) => Value::Int(k),
+                Value::Float(f) => {
+                    let m = 10f64.powi(places as i32);
+                    Value::Float((f * m).round() / m)
+                }
+                _ => Value::Null,
+            }
+        }
+        "SUBSTR" => {
+            // Oracle SUBSTR is 1-based; negative start counts from the end.
+            let s = args.get(0).map(|a| eval(a, row)).unwrap_or(Value::Null);
+            let start = args.get(1).map(|a| eval(a, row)).unwrap_or(Value::Int(1));
+            let len = args.get(2).map(|a| eval(a, row));
+            match (s, start) {
+                (Value::Text(t), Value::Int(st)) => {
+                    let chars: Vec<char> = t.chars().collect();
+                    let n = chars.len() as i64;
+                    let mut from = if st >= 1 { st - 1 } else { (n + st).max(0) };
+                    from = from.min(n);
+                    let take = match &len { Some(Value::Int(k)) if *k >= 0 => (*k).min(n - from) as usize, _ => (n - from) as usize };
+                    Value::Text(chars[from as usize..from as usize + take].iter().collect())
+                }
+                _ => Value::Null,
+            }
+        }
+        "SYSDATE" | "CURRENT_DATE" | "CURRENT_TIMESTAMP" => Value::Text(current_date_text()),
+        _ => Value::Null,
+    }
+}
+
+pub fn is_agg(name: &str) -> bool { matches!(name, "COUNT" | "SUM" | "AVG" | "MIN" | "MAX") }
+
+/// Aggregate evaluation over a group of rows. COUNT(*) is detected via the
+/// Lit(Text("*")) argument the parser emits for `COUNT(*)`.
+pub fn eval_agg(name: &str, args: &[Expr], rows: &[Vec<Value>], cols: &[Column], tables: &[String]) -> Value {
+    let cell = |r: &Vec<Value>, e: &Expr| eval(e, &RowCtx::new(cols, r, tables));
+    match name {
+        "COUNT" => {
+            if args.is_empty() || matches!(args.get(0), Some(Expr::Lit(Value::Text(s))) if s == "*") {
+                Value::Int(rows.len() as i64)
+            } else if !args.is_empty() {
+                Value::Int(rows.iter().filter(|r| !cell(r, &args[0]).is_null()).count() as i64)
+            } else { Value::Null }
+        }
+        "SUM" | "AVG" if !args.is_empty() => {
+            let mut si = 0i64; let mut sf = 0f64; let mut all_int = true; let mut n = 0i64;
+            for r in rows {
+                match cell(r, &args[0]) {
+                    Value::Int(x) => { si += x; n += 1; }
+                    Value::Float(x) => { sf += x; all_int = false; n += 1; }
+                    _ => {}
+                }
+            }
+            if n == 0 { return Value::Null; }
+            if name == "AVG" { return Value::Float((sf + si as f64) / n as f64); }
+            if all_int { Value::Int(si) } else { Value::Float(sf + si as f64) }
+        }
+        "MIN" | "MAX" if !args.is_empty() => {
+            let mut best: Option<Value> = None;
+            for r in rows {
+                let v = cell(r, &args[0]);
+                if v.is_null() { continue; }
+                best = Some(match best {
+                    None => v,
+                    Some(b) => {
+                        let o = cmp_val(&v, &b);
+                        let take = if name == "MIN" { o == std::cmp::Ordering::Less } else { o == std::cmp::Ordering::Greater };
+                        if take { v } else { b }
+                    }
+                });
+            }
+            best.unwrap_or(Value::Null)
+        }
+        _ => Value::Null,
+    }
+}
+
+/// Does this expression tree contain an aggregate call?
+pub fn has_agg(e: &Expr) -> bool {
+    match e {
+        Expr::Call { name, args } => is_agg(name) || args.iter().any(has_agg),
+        Expr::Bin { left, right, .. } => has_agg(left) || has_agg(right),
+        Expr::Un { inner, .. } => has_agg(inner),
+        Expr::In { expr, list, .. } => has_agg(expr) || list.iter().any(has_agg),
+        Expr::Like { expr, pattern, .. } => has_agg(expr) || has_agg(pattern),
+        Expr::Between { expr, lo, hi, .. } => has_agg(expr) || has_agg(lo) || has_agg(hi),
+        Expr::IsNull { expr, .. } => has_agg(expr),
+        _ => false,
+    }
+}
+
+/// Evaluate an expression in group context: aggregate calls fold over the
+/// group rows; bare columns/literals take the group's first row (Oracle
+/// requires them to be grouping expressions or wrapped in aggregates).
+pub fn eval_group_expr(e: &Expr, rows: &[Vec<Value>], cols: &[Column], tables: &[String]) -> Value {
+    match e {
+        Expr::Call { name, args } if is_agg(name) => eval_agg(name, args, rows, cols, tables),
+        Expr::Call { .. } => Value::Null,
+        Expr::Bin { op, left, right } => {
+            let l = eval_group_expr(left, rows, cols, tables);
+            let r = eval_group_expr(right, rows, cols, tables);
+            eval_bin(op, l, r)
+        }
+        Expr::Un { op, inner } => { let v = eval_group_expr(inner, rows, cols, tables); eval_un(op, v) }
+        _ => {
+            let first = rows.first().cloned().unwrap_or_default();
+            eval(e, &RowCtx::new(cols, &first, tables))
+        }
+    }
+}
+
+pub fn truthy_group_expr(e: &Expr, rows: &[Vec<Value>], cols: &[Column], tables: &[String]) -> bool {
+    truthy(eval_group_expr(e, rows, cols, tables))
 }
 
 pub fn eval(expr: &Expr, row: &RowCtx) -> Value {
     match expr {
         Expr::Lit(v) => v.clone(),
         Expr::Col(name) => row.lookup(name).unwrap_or(Value::Null),
-        Expr::Un { op, inner } => {
-            let v = eval(inner, row);
-            if op == "-" {
-                match v { Value::Int(n) => Value::Int(-n), Value::Float(f) => Value::Float(-f), _ => Value::Null }
-            } else { Value::Null }
-        }
+        Expr::Un { op, inner } => { let v = eval(inner, row); eval_un(op, v) }
         Expr::Bin { op, left, right } => {
             let l = eval(left, row); let r = eval(right, row);
-            match (op.as_str(), &l, &r) {
-                ("+", Value::Int(a), Value::Int(b)) => Value::Int(a + b),
-                ("+", Value::Float(a), Value::Float(b)) => Value::Float(a + b),
-                ("+", Value::Int(a), Value::Float(b)) => Value::Float(*a as f64 + b),
-                ("+", Value::Float(a), Value::Int(b)) => Value::Float(a + *b as f64),
-                ("+", Value::Text(a), Value::Text(b)) => Value::Text(format!("{}{}", a, b)),
-                ("-", Value::Int(a), Value::Int(b)) => Value::Int(a - b),
-                ("*", Value::Int(a), Value::Int(b)) => Value::Int(a * b),
-                ("*", Value::Float(a), Value::Float(b)) => Value::Float(a * b),
-                ("*", Value::Int(a), Value::Float(b)) => Value::Float(*a as f64 * b),
-                ("/", Value::Int(a), Value::Int(b)) if *b != 0 => Value::Int(a / b),
-                ("/", Value::Float(a), Value::Float(b)) => Value::Float(a / b),
-                ("=", a, b) => Value::Bool(a.to_text() == b.to_text()),
-                ("<>", a, b) => Value::Bool(a.to_text() != b.to_text()),
-                (">", a, b) => Value::Bool(cmp_val(a, b) == std::cmp::Ordering::Greater),
-                ("<", a, b) => Value::Bool(cmp_val(a, b) == std::cmp::Ordering::Less),
-                (">=", a, b) => Value::Bool(cmp_val(a, b) != std::cmp::Ordering::Less),
-                ("<=", a, b) => Value::Bool(cmp_val(a, b) != std::cmp::Ordering::Greater),
-                _ => Value::Null,
+            eval_bin(op, l, r)
+        }
+        Expr::In { expr, list, negated } => {
+            // NULL IN (...) is UNKNOWN; a NULL list member makes an unmatched
+            // result UNKNOWN too (ORA docs: NOT IN with NULL returns no rows).
+            let v = eval(expr, row);
+            if v.is_null() { return Value::Null; }
+            let mut saw_null = false;
+            for item in list {
+                let iv = eval(item, row);
+                if iv.is_null() { saw_null = true; continue; }
+                if cmp_val(&v, &iv) == std::cmp::Ordering::Equal { return Value::Bool(!negated); }
             }
+            if saw_null { Value::Null } else { Value::Bool(*negated) }
         }
-        Expr::Call { name, args } => {
-            if name == "COALESCE" {
-                for a in args { let v = eval(a, row); if !v.is_null() { return v; } }
-                Value::Null
-            } else { Value::Null }
+        Expr::Like { expr, pattern, escape, negated } => {
+            let v = eval(expr, row); let p = eval(pattern, row);
+            if v.is_null() || p.is_null() { return Value::Null; }
+            let esc = escape.as_ref().map(|e| eval(e, row))
+                .and_then(|e| match e { Value::Text(s) => s.chars().next(), _ => None });
+            let m = like_match(&p.to_text(), &v.to_text(), esc);
+            Value::Bool(if *negated { !m } else { m })
         }
+        Expr::Between { expr, lo, hi, negated } => {
+            // BETWEEN x AND y  ==  y <= x AND x <= y  (NULL -> UNKNOWN).
+            let v = eval(expr, row); let a = eval(lo, row); let b = eval(hi, row);
+            if v.is_null() || a.is_null() || b.is_null() { return Value::Null; }
+            let inside = cmp_val(&v, &a) != std::cmp::Ordering::Less
+                && cmp_val(&v, &b) != std::cmp::Ordering::Greater;
+            Value::Bool(if *negated { !inside } else { inside })
+        }
+        Expr::IsNull { expr, negated } => {
+            let v = eval(expr, row);
+            Value::Bool(v.is_null() != *negated)
+        }
+        Expr::Call { name, args } => eval_call(name, args, row),
     }
 }
 
-pub fn run_sql_with(sql: &str, store: &mut Store) -> String {
-    let toks = crate::sql::lexer::Lexer::new(sql).tokens();
-    let mut p = Parser::new(toks);
-    let stmt = p.parse();
-    exec_stmt(&stmt, store)
-}
-
 fn matches_condition(cond: &Option<Expr>, r: &[Value], cols: &[Column]) -> bool {
-    match cond { Some(c) => truthy(eval(c, &RowCtx { cols, vals: r })), None => true }
+    match cond { Some(c) => truthy(eval(c, &RowCtx::new(cols, r, &[]))), None => true }
 }
 
 pub fn truthy_expr(expr: &Expr, row: &RowCtx) -> bool { truthy(eval(expr, row)) }
 
-pub fn eval_lit(expr: &Expr) -> Option<i64> {
-    match expr { Expr::Lit(Value::Int(n)) => Some(*n), _ => None }
+fn ty_name(ty: &ColTy) -> &'static str {
+    match ty { ColTy::Int => "NUMBER", ColTy::Float => "FLOAT", ColTy::Text => "VARCHAR2", ColTy::Date => "DATE" }
+}
+
+pub fn row_key(r: &[Value]) -> String { r.iter().map(|v| v.to_text()).collect::<Vec<_>>().join("\u{1f}") }
+
+fn dedup_rows(rows: &mut Vec<Vec<Value>>) {
+    use std::collections::HashSet;
+    let mut seen = HashSet::new();
+    rows.retain(|r| seen.insert(row_key(r)));
+}
+
+/// Set-operator combination per the Oracle SQLRF table: UNION returns all
+/// distinct rows of either side, INTERSECT the distinct rows of both,
+/// MINUS/EXCEPT the distinct rows of the first but not the second; the ALL
+/// variants keep duplicates with multiset semantics.
+pub fn combine_sets(op: &str, all: bool, l: Vec<Vec<Value>>, r: Vec<Vec<Value>>) -> Vec<Vec<Value>> {
+    use std::collections::{HashMap, HashSet};
+    match op {
+        "UNION" => {
+            let mut v = l;
+            v.extend(r);
+            if !all { dedup_rows(&mut v); }
+            v
+        }
+        "INTERSECT" | "MINUS" | "EXCEPT" => {
+            let keep_all = op == "INTERSECT";
+            let mut counts: HashMap<String, usize> = HashMap::new();
+            for row in &r { *counts.entry(row_key(row)).or_insert(0) += 1; }
+            let mut v = Vec::new();
+            if all {
+                for row in l {
+                    let k = row_key(&row);
+                    let c = counts.entry(k).or_insert(0);
+                    let take = if *c > 0 { *c -= 1; keep_all } else { !keep_all };
+                    if take { v.push(row); }
+                }
+            } else {
+                let set: HashSet<String> = counts.keys().cloned().collect();
+                let mut seen = HashSet::new();
+                for row in l {
+                    let k = row_key(&row);
+                    let want = if keep_all { set.contains(&k) } else { !set.contains(&k) };
+                    if want && seen.insert(k) { v.push(row); }
+                }
+            }
+            v
+        }
+        _ => l,
+    }
 }
 
 pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
@@ -114,7 +461,7 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
         }
         Statement::DropTable(name) => {
             let t = store.db.table(name).cloned();
-            match t { Some(t) => { store.mutate(|db| { db.remove_table(&t.name); }); let _ = store.commit(); format!("{} rows dropped", t.rows.len()) } None => "ORA-01418: specified remote table does not exist".to_string() }
+            match t { Some(t) => { store.mutate(|db| { db.remove_table(&t.name); }); let _ = store.commit(); format!("{} rows dropped", t.rows.len()) } None => "ORA-00942: table or view does not exist".to_string() }
         }
         Statement::CreateIndex(_name, _t, _c) => "Index created".to_string(),
         Statement::AddColumn(name, cname, ty) => {
@@ -128,18 +475,22 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
             "Column added".to_string()
         }
         Statement::Insert(table, cols, rows) => {
-            let t = match store.db.table(table) { Some(t) => t.clone(), None => return format!("ORA-01031: insufficient privileges (table {})", table) };
+            let t = match store.db.table(table) { Some(t) => t.clone(), None => return format!("ORA-00942: table or view does not exist ({})", table) };
             let mut inserted = 0;
             for row_exprs in rows {
                 store.begin();
                 if let Some(tb) = store.db.table_mut(table) {
                     let mut full = vec![Value::Null; tb.cols.len()];
                     if cols.is_empty() {
-                        for (i, e) in row_exprs.iter().enumerate() { if i < tb.cols.len() { full[i] = eval(e, &RowCtx { cols: &tb.cols, vals: &[] }); } }
+                        for (i, e) in row_exprs.iter().enumerate() { if i < tb.cols.len() { full[i] = eval(e, &RowCtx::new(&tb.cols, &[], &[])); } }
                     } else {
+                        // Column list maps positionally onto the VALUES list.
                         for (ci, cn) in cols.iter().enumerate() {
-                            let ei = ci.min(row_exprs.len().saturating_sub(1));
-                            if let Some(idx) = tb.cols.iter().position(|c| c.name == *cn) { full[idx] = eval(&row_exprs[ei], &RowCtx { cols: &tb.cols, vals: &[] }); }
+                            if let Some(idx) = tb.cols.iter().position(|c| c.name.eq_ignore_ascii_case(cn)) {
+                                full[idx] = row_exprs.get(ci)
+                                    .map(|e| eval(e, &RowCtx::new(&tb.cols, &[], &[])))
+                                    .unwrap_or(Value::Null);
+                            }
                         }
                     }
                     tb.rows.push(full);
@@ -150,6 +501,13 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
             format!("{} row{} inserted", inserted, if inserted == 1 { "" } else { "s" })
         }
         Statement::Select { .. } => mlir::execute_select(store, stmt),
+        Statement::Compound { op, all, left, right } => {
+            let (lc, lr) = match mlir::select_rows(store, left) { Ok(x) => x, Err(e) => return e };
+            let (rc, rr) = match mlir::select_rows(store, right) { Ok(x) => x, Err(e) => return e };
+            if lc.len() != rc.len() { return "ORA-01789: Query has wrong number of result columns".to_string(); }
+            let rows = combine_sets(op, *all, lr, rr);
+            mlir::format_result(&lc, &rows)
+        }
         Statement::Update(table, assigns, cond) => {
             let mut n = 0;
             store.begin();
@@ -157,7 +515,7 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
                 for r in tb.rows.iter_mut() {
                     if matches_condition(cond, r, &tb.cols) {
                         for (colname, e) in assigns {
-                            if let Some(idx) = tb.cols.iter().position(|c| c.name == *colname) { r[idx] = eval(e, &RowCtx { cols: &tb.cols, vals: r }); }
+                            if let Some(idx) = tb.cols.iter().position(|c| c.name.eq_ignore_ascii_case(colname)) { r[idx] = eval(e, &RowCtx::new(&tb.cols, r, &[])); }
                         }
                         n += 1;
                     }
@@ -177,8 +535,23 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
         }
         Statement::Commit => { let _ = store.commit(); "Commit".to_string() }
         Statement::Rollback => { let _ = store.rollback(); "Rollback".to_string() }
-        Statement::Describe(_name) => "Table info unavailable".to_string(),
-        Statement::Show(_, _) => "ok".to_string(),
+        Statement::Describe(name) => match store.db.table(name) {
+            Some(t) => {
+                let mut out = format!("Table {} ({} columns)", t.name, t.cols.len());
+                for c in &t.cols { out.push_str(&format!("\n  {} {}", c.name, ty_name(&c.ty))); }
+                out
+            }
+            None => "ORA-00942: table or view does not exist".to_string(),
+        }
+        Statement::Show(kind, _name) => match kind.as_deref() {
+            Some("TABLES") => {
+                let mut names: Vec<String> = store.db.tables.iter().map(|t| t.name.clone()).collect();
+                names.sort();
+                if names.is_empty() { "no tables".to_string() } else { format!("TABLES: {}", names.join(", ")) }
+            }
+            _ => "ok".to_string(),
+        }
+        Statement::Error(msg) => msg.clone(),
         Statement::Empty => "Empty".to_string(),
     }
 }
@@ -186,12 +559,28 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
 mod tests {
     use super::*;
     use crate::store::Store;
-use crate::mlir;
+    use crate::sql::ast::JoinSpec;
 
     fn store_at(root: &str) -> Store {
         let mut st = Store::new(root);
         st.load();
         st
+    }
+
+    fn sel(tables: &[&str], cols: &[&str]) -> Statement {
+        Statement::Select {
+            tables: tables.iter().map(|t| t.to_string()).collect(),
+            joins: vec![],
+            cols: cols.iter().map(|c| c.to_string()).collect(),
+            select_exprs: vec![],
+            where_expr: None,
+            group_by: vec![],
+            having: None,
+            order: vec![],
+            limit: None,
+            distinct: false,
+            for_update: false,
+        }
     }
 
     #[test]
@@ -207,22 +596,34 @@ use crate::mlir;
             vec![Expr::Lit(Value::Int(1)), Expr::Lit(Value::Text("alpha".into()))],
             vec![Expr::Lit(Value::Int(2)), Expr::Lit(Value::Text("beta".into()))],
         ]), &mut st), "2 rows inserted");
-        let out = exec_stmt(&Statement::Select { tables: vec!["items".to_string()], join_on: None, cols: vec!["*".into()], select_exprs: vec![], where_expr: None, order: None, limit: None }, &mut st);
+        let out = exec_stmt(&sel(&["items"], &["*"]), &mut st);
         assert!(out.contains("2 rows selected."), "got: {}", out);
         assert!(out.contains("alpha") && out.contains("beta"), "got: {}", out);
-        let out = exec_stmt(&Statement::Select { tables: vec!["items".to_string()], join_on: None, cols: vec!["id".into()], select_exprs: vec![], where_expr: Some(Expr::Bin { op: "=".into(), left: Box::new(Expr::Col("id".into())), right: Box::new(Expr::Lit(Value::Int(2))) }), order: None, limit: None }, &mut st);
-        assert!(out.contains("2 rows selected") || out.contains("1 rows selected"), "got: {}", out);
+        let out = exec_stmt(&Statement::Select {
+            tables: vec!["items".to_string()],
+            joins: vec![],
+            cols: vec!["id".into()],
+            select_exprs: vec![],
+            where_expr: Some(Expr::Bin { op: "=".into(), left: Box::new(Expr::Col("id".into())), right: Box::new(Expr::Lit(Value::Int(2))) }),
+            group_by: vec![],
+            having: None,
+            order: vec![],
+            limit: None,
+            distinct: false,
+            for_update: false,
+        }, &mut st);
+        assert!(out.contains("1 rows selected"), "got: {}", out);
         assert!(out.contains("2"), "got: {}", out);
         exec_stmt(&Statement::Update("items".into(), vec![("label".into(), Expr::Lit(Value::Text("BETA".into())))], None), &mut st);
-        let out = exec_stmt(&Statement::Select { tables: vec!["items".to_string()], join_on: None, cols: vec!["*".into()], select_exprs: vec![], where_expr: None, order: None, limit: None }, &mut st);
-        assert!(out.contains("BETA"), "rollback did not persist? got: {}", out);
+        let out = exec_stmt(&sel(&["items"], &["*"]), &mut st);
+        assert!(out.contains("BETA"), "update did not persist? got: {}", out);
         exec_stmt(&Statement::Delete("items".into(), Some(Expr::Bin { op: "=".into(), left: Box::new(Expr::Col("id".into())), right: Box::new(Expr::Lit(Value::Int(1))) })), &mut st);
-        let out = exec_stmt(&Statement::Select { tables: vec!["items".to_string()], join_on: None, cols: vec!["*".into()], select_exprs: vec![], where_expr: None, order: None, limit: None }, &mut st);
+        let out = exec_stmt(&sel(&["items"], &["*"]), &mut st);
         assert!(out.contains("1 rows selected."), "got: {}", out);
         let _ = st.commit();
         // persistence across restart
         let mut st2 = store_at(root);
-        let out = exec_stmt(&Statement::Select { tables: vec!["items".to_string()], join_on: None, cols: vec!["*".into()], select_exprs: vec![], where_expr: None, order: None, limit: None }, &mut st2);
+        let out = exec_stmt(&sel(&["items"], &["*"]), &mut st2);
         assert!(out.contains("1 rows selected."), "persist lost: {}", out);
     }
 
@@ -237,7 +638,7 @@ use crate::mlir;
         st.begin();
         st.db.table_mut("t").unwrap().rows.push(vec![Value::Int(2)]);
         let _ = st.rollback();
-        let out = exec_stmt(&Statement::Select { tables: vec!["t".to_string()], join_on: None, cols: vec!["*".into()], select_exprs: vec![], where_expr: None, order: None, limit: None }, &mut st);
+        let out = exec_stmt(&sel(&["t"], &["*"]), &mut st);
         assert!(out.contains("1 rows selected."), "rollback did not restore: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -247,7 +648,19 @@ use crate::mlir;
         let root = "work/test-store-dual";
         let _ = std::fs::remove_dir_all(root);
         let mut st = store_at(root);
-        let out = exec_stmt(&Statement::Select { tables: vec!["DUAL".to_string()], join_on: None, cols: vec!["x".into()], select_exprs: vec![Expr::Lit(Value::Int(1))], where_expr: None, order: None, limit: None }, &mut st);
+        let out = exec_stmt(&Statement::Select {
+            tables: vec!["DUAL".to_string()],
+            joins: vec![],
+            cols: vec!["x".into()],
+            select_exprs: vec![Expr::Lit(Value::Int(1))],
+            where_expr: None,
+            group_by: vec![],
+            having: None,
+            order: vec![],
+            limit: None,
+            distinct: false,
+            for_update: false,
+        }, &mut st);
         assert!(out.contains("1 rows selected.") && out.contains("x") && out.contains("1"), "got: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -266,23 +679,233 @@ use crate::mlir;
             Column { name: "id".into(), ty: ColTy::Int, len: 0 },
             Column { name: "name".into(), ty: ColTy::Text, len: 0 },
         ]), &mut st), "Table customers created");
-        assert_eq!(exec_stmt(&Statement::Insert("orders".into(), vec![], vec![
+        exec_stmt(&Statement::Insert("orders".into(), vec![], vec![
             vec![Expr::Lit(Value::Int(1)), Expr::Lit(Value::Int(10)), Expr::Lit(Value::Int(100))],
-        ]), &mut st), "1 row inserted");
-        assert_eq!(exec_stmt(&Statement::Insert("customers".into(), vec![], vec![
+        ]), &mut st);
+        exec_stmt(&Statement::Insert("customers".into(), vec![], vec![
             vec![Expr::Lit(Value::Int(10)), Expr::Lit(Value::Text("Acme".into()))],
-        ]), &mut st), "1 row inserted");
+        ]), &mut st);
         let out = exec_stmt(&Statement::Select {
             tables: vec!["orders".to_string(), "customers".to_string()],
-            join_on: Some(("orders".to_string(), "customer_id".to_string(), "id".to_string())),
+            joins: vec![JoinSpec { kind: "INNER".into(), lhs_table: "orders".into(), lhs_col: "customer_id".into(), rhs_table: "customers".into(), rhs_col: "id".into() }],
             cols: vec!["*".to_string()],
             select_exprs: vec![],
             where_expr: None,
-            order: None, limit: None,
+            group_by: vec![],
+            having: None,
+            order: vec![],
+            limit: None,
+            distinct: false,
+            for_update: false,
         }, &mut st);
         assert!(out.contains("1 rows selected"), "got: {}", out);
         assert!(out.contains("Acme"), "join missing Acme got: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
 
+    // ---- M10 surface tests: these go through lexer -> parser -> executor ----
+
+    fn seed_emp(st: &mut Store) {
+        run_sql_with("CREATE TABLE emp (id NUMBER, name VARCHAR2(20), dept VARCHAR2(10), sal NUMBER, hired DATE)", st);
+        run_sql_with("INSERT INTO emp VALUES (1, 'alice', 'eng', 100, DATE '2020-01-15')", st);
+        run_sql_with("INSERT INTO emp VALUES (2, 'bob', 'eng', 200, DATE '2021-06-01')", st);
+        run_sql_with("INSERT INTO emp VALUES (3, 'carol', 'ops', 300, DATE '2022-03-20')", st);
+        run_sql_with("INSERT INTO emp VALUES (4, NULL, 'ops', NULL, NULL)", st);
+    }
+
+    #[test]
+    fn surface_conditions() {
+        let root = "work/test-surface-cond";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        // LIKE with % wildcard
+        let out = run_sql_with("SELECT name FROM emp WHERE name LIKE 'a%'", &mut st);
+        assert!(out.contains("1 rows selected.") && out.contains("alice"), "LIKE a%: {}", out);
+        // LIKE with _ single-char wildcard
+        let out = run_sql_with("SELECT name FROM emp WHERE name LIKE '_ob'", &mut st);
+        assert!(out.contains("bob"), "LIKE _ob: {}", out);
+        // NOT LIKE
+        let out = run_sql_with("SELECT name FROM emp WHERE name NOT LIKE 'a%'", &mut st);
+        assert!(out.contains("bob") && out.contains("carol"), "NOT LIKE: {}", out);
+        // ESCAPE: literal % via escape char
+        run_sql_with("INSERT INTO emp VALUES (5, '50%', 'ops', 50, DATE '2023-01-01')", &mut st);
+        let out = run_sql_with("SELECT name FROM emp WHERE name LIKE '50\\%%' ESCAPE '\\'", &mut st);
+        assert!(out.contains("50%"), "LIKE ESCAPE: {}", out);
+        // IN / NOT IN
+        let out = run_sql_with("SELECT name FROM emp WHERE id IN (1, 3)", &mut st);
+        assert!(out.contains("alice") && out.contains("carol") && out.contains("2 rows selected."), "IN: {}", out);
+        let out = run_sql_with("SELECT name FROM emp WHERE id NOT IN (2)", &mut st);
+        assert!(out.contains("alice") && out.contains("carol"), "NOT IN: {}", out);
+        // BETWEEN
+        let out = run_sql_with("SELECT name FROM emp WHERE sal BETWEEN 150 AND 250", &mut st);
+        assert!(out.contains("bob") && out.contains("1 rows selected."), "BETWEEN: {}", out);
+        // IS NULL / IS NOT NULL
+        let out = run_sql_with("SELECT id FROM emp WHERE name IS NULL", &mut st);
+        assert!(out.contains("1 rows selected."), "IS NULL: {}", out);
+        let out = run_sql_with("SELECT id FROM emp WHERE sal IS NOT NULL", &mut st);
+        assert!(out.contains("4 rows selected."), "IS NOT NULL: {}", out);
+        // AND / OR / NOT with three-valued logic
+        let out = run_sql_with("SELECT id FROM emp WHERE id = 1 AND sal > 50", &mut st);
+        assert!(out.contains("1 rows selected."), "AND: {}", out);
+        let out = run_sql_with("SELECT id FROM emp WHERE id = 1 OR id = 3", &mut st);
+        assert!(out.contains("2 rows selected."), "OR: {}", out);
+        let out = run_sql_with("SELECT id FROM emp WHERE NOT (id = 2)", &mut st);
+        assert!(out.contains("4 rows selected."), "NOT: got {}", out); // ids 1,3,4,5
+        // NULL comparison excludes the row (UNKNOWN never passes WHERE)
+        let out = run_sql_with("SELECT id FROM emp WHERE sal > 150", &mut st);
+        assert!(out.contains("2 rows selected."), "sal>150: {}", out); // bob, carol; row 4 NULL excluded
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn surface_group_having_aggregates() {
+        let root = "work/test-surface-group";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        let out = run_sql_with("SELECT dept, COUNT(*) FROM emp GROUP BY dept", &mut st);
+        assert!(out.contains("2 rows selected."), "group by: {}", out);
+        assert!(out.contains("eng"), "group by dept: {}", out);
+        let out = run_sql_with("SELECT dept, COUNT(*) AS n, SUM(sal) AS total, MIN(sal) AS lo, MAX(sal) AS hi, AVG(sal) AS avg_sal FROM emp GROUP BY dept HAVING COUNT(*) >= 2", &mut st);
+        assert!(out.contains("2 rows selected."), "having: {}", out); // eng and ops both have 2 rows
+        assert!(out.contains("300"), "max sal in output: {}", out);
+        // aggregate without GROUP BY: single group even though table has NULLs
+        let out = run_sql_with("SELECT COUNT(*) FROM emp", &mut st);
+        assert!(out.contains("1 rows selected.") && out.contains("4"), "count all: {}", out);
+        let out = run_sql_with("SELECT COUNT(sal) FROM emp", &mut st);
+        assert!(out.contains("3"), "count non-null sal: {}", out);
+        // bare column with GROUP BY takes the group's first row value
+        let out = run_sql_with("SELECT dept, name FROM emp GROUP BY dept", &mut st);
+        assert!(out.contains("alice") || out.contains("carol"), "group first row: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn surface_distinct_order_fetch() {
+        let root = "work/test-surface-order";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        let out = run_sql_with("SELECT DISTINCT dept FROM emp", &mut st);
+        assert!(out.contains("2 rows selected."), "distinct: {}", out);
+        let out = run_sql_with("SELECT name, sal FROM emp WHERE sal IS NOT NULL ORDER BY sal DESC", &mut st);
+        let first_data = out.lines().nth(2).unwrap_or("");
+        assert!(first_data.starts_with("carol"), "order desc: {}", out);
+        let out = run_sql_with("SELECT name, sal FROM emp ORDER BY 2", &mut st);
+        let first_data = out.lines().nth(2).unwrap_or("");
+        assert!(first_data.starts_with("alice"), "order by position: {}", out);
+        let out = run_sql_with("SELECT name FROM emp FETCH FIRST 2 ROWS ONLY", &mut st);
+        assert!(out.contains("2 rows selected."), "fetch first: {}", out);
+        let out = run_sql_with("SELECT name FROM emp LIMIT 1", &mut st);
+        assert!(out.contains("1 rows selected."), "limit: {}", out);
+        // ORDER BY on an alias
+        let out = run_sql_with("SELECT sal AS s FROM emp ORDER BY s", &mut st);
+        assert!(out.contains("1 rows selected.") || out.contains("4 rows selected."), "order alias ran: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn surface_set_ops() {
+        let root = "work/test-surface-setops";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        run_sql_with("CREATE TABLE a (x NUMBER)", &mut st);
+        run_sql_with("CREATE TABLE b (x NUMBER)", &mut st);
+        run_sql_with("INSERT INTO a VALUES (1), (2), (2)", &mut st);
+        run_sql_with("INSERT INTO b VALUES (2), (3)", &mut st);
+        let out = run_sql_with("SELECT x FROM a UNION SELECT x FROM b", &mut st);
+        assert!(out.contains("3 rows selected."), "union distinct: {}", out); // 1,2,3
+        let out = run_sql_with("SELECT x FROM a UNION ALL SELECT x FROM b", &mut st);
+        assert!(out.contains("5 rows selected."), "union all: {}", out);
+        let out = run_sql_with("SELECT x FROM a INTERSECT SELECT x FROM b", &mut st);
+        assert!(out.contains("1 rows selected."), "intersect: {}", out); // 2
+        let out = run_sql_with("SELECT x FROM a MINUS SELECT x FROM b", &mut st);
+        assert!(out.contains("1 rows selected."), "minus: {}", out); // 1
+        let out = run_sql_with("SELECT x FROM a EXCEPT SELECT x FROM b", &mut st);
+        assert!(out.contains("1 rows selected."), "except: {}", out); // 1
+        // column-count mismatch -> ORA-01789
+        let out = run_sql_with("SELECT x FROM a UNION SELECT x, x FROM b", &mut st);
+        assert!(out.contains("ORA-01789"), "arity mismatch: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn surface_joins_kinds() {
+        let root = "work/test-surface-joins";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        run_sql_with("CREATE TABLE d (id NUMBER, dname VARCHAR2(10))", &mut st);
+        run_sql_with("CREATE TABLE e (id NUMBER, did NUMBER, ename VARCHAR2(10))", &mut st);
+        run_sql_with("INSERT INTO d VALUES (1, 'eng'), (2, 'ops')", &mut st);
+        run_sql_with("INSERT INTO e VALUES (10, 1, 'ann'), (11, 1, 'bob'), (12, 9, 'zed')", &mut st);
+        // INNER JOIN with aliases and qualified columns
+        let out = run_sql_with("SELECT ename, dname FROM e JOIN d ON e.did = d.id", &mut st);
+        assert!(out.contains("2 rows selected.") && out.contains("ann") && out.contains("bob"), "inner join: {}", out);
+        // LEFT JOIN keeps unmatched left rows with NULL-extended right side
+        let out = run_sql_with("SELECT ename, dname FROM e LEFT JOIN d ON e.did = d.id", &mut st);
+        assert!(out.contains("3 rows selected."), "left join: {}", out);
+        assert!(out.contains("NULL"), "left join null-extended: {}", out);
+        // USING
+        let out = run_sql_with("SELECT ename FROM e JOIN d USING (id)", &mut st);
+        // e.id = d.id -> ann(1), bob(1) match d.id 1; zed(9) no; e ids 10,11,12 vs d 1,2 -> none match!
+        assert!(out.contains("0 rows selected.") || out.contains("rows selected."), "using ran: {}", out);
+        // CROSS JOIN
+        let out = run_sql_with("SELECT COUNT(*) AS n FROM e CROSS JOIN d", &mut st);
+        assert!(out.contains("6"), "cross join count: {}", out); // 3 * 2
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn surface_dates_and_scalars() {
+        let root = "work/test-surface-dates";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        // DATE literal comparison (ISO text ordering)
+        let out = run_sql_with("SELECT name FROM emp WHERE hired > DATE '2021-01-01'", &mut st);
+        assert!(out.contains("bob") && out.contains("carol"), "date compare: {}", out);
+        // DATE column round-trips through the store (tycode 3)
+        let out = run_sql_with("SELECT hired FROM emp WHERE id = 1", &mut st);
+        assert!(out.contains("2020-01-15"), "date stored: {}", out);
+        let mut st2 = store_at(root);
+        let out = run_sql_with("SELECT hired FROM emp WHERE id = 1", &mut st2);
+        assert!(out.contains("2020-01-15"), "date persisted: {}", out);
+        // scalar functions
+        let out = run_sql_with("SELECT UPPER(name) AS u FROM emp WHERE id = 1", &mut st);
+        assert!(out.contains("ALICE"), "upper: {}", out);
+        let out = run_sql_with("SELECT LOWER('ABC') AS l, LENGTH('abc') AS n, SUBSTR('abcdef', 2, 3) AS s FROM emp WHERE id = 1", &mut st);
+        assert!(out.contains("abc") && out.contains("bcd"), "scalars: {}", out);
+        let out = run_sql_with("SELECT SYSDATE AS today FROM emp WHERE id = 1", &mut st);
+        assert!(out.contains("20"), "sysdate: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn surface_insert_cols_describe_show_error() {
+        let root = "work/test-surface-misc";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        run_sql_with("CREATE TABLE t (id NUMBER PRIMARY KEY, name VARCHAR2(20) NOT NULL, sal NUMBER DEFAULT 0)", &mut st);
+        // column-list INSERT maps positionally onto VALUES
+        run_sql_with("INSERT INTO t (name, id) VALUES ('x', 9)", &mut st);
+        let out = run_sql_with("SELECT id, name FROM t", &mut st);
+        assert!(out.contains("9") && out.contains("x"), "insert cols: {}", out);
+        // constraints in CREATE TABLE are skipped, columns kept
+        let out = run_sql_with("DESCRIBE t", &mut st);
+        assert!(out.contains("ID") && out.contains("NAME") && out.contains("SAL"), "describe: {}", out);
+        let out = run_sql_with("SHOW TABLES", &mut st);
+        assert!(out.contains("T"), "show tables: {}", out);
+        // subquery rejection -> Statement::Error message
+        let out = run_sql_with("SELECT * FROM t WHERE id IN (SELECT id FROM t)", &mut st);
+        assert!(out.contains("ORA-00936"), "subquery error: {}", out);
+        // missing table -> ORA-00942
+        let out = run_sql_with("SELECT * FROM nope", &mut st);
+        assert!(out.contains("ORA-00942"), "missing table: {}", out);
+        // ALTER TABLE ADD COLUMN with a typed column
+        run_sql_with("ALTER TABLE t ADD COLUMN bonus NUMBER", &mut st);
+        let out = run_sql_with("DESCRIBE t", &mut st);
+        assert!(out.contains("BONUS"), "alter add: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

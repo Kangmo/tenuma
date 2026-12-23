@@ -49,7 +49,8 @@ impl<'a> Lexer<'a> {
                 while self.pos < self.src.len() && (self.a().is_ascii_alphanumeric() || self.a() == '_') {
                     self.pos += 1;
                 }
-                out.push(Tok::Ident(String::from_utf8_lossy(&self.src[start..self.pos]).into_owned()));
+                // Oracle normalizes unquoted identifiers to uppercase.
+                out.push(Tok::Ident(String::from_utf8_lossy(&self.src[start..self.pos]).to_uppercase()));
             } else if c.is_ascii_digit() || (c == '.' && self.peek(1).is_ascii_digit()) {
                 let start = self.pos;
                 if c == '.' {
@@ -65,25 +66,24 @@ impl<'a> Lexer<'a> {
                     out.push(Tok::Number(text.parse().unwrap_or(0)));
                 }
             } else if c == '\'' {
-                let start = self.pos;
+                // Oracle string literals: '' is a doubled single quote; no
+                // backslash escaping.
                 self.pos += 1;
                 let mut s = String::new();
-                while self.pos < self.src.len() && self.a() != '\'' {
-                    if self.a() == '\\' && self.pos + 1 < self.src.len() {
-                        self.pos += 1;
-                        s.push(self.a());
-                    } else {
-                        s.push(self.a());
-                    }
-                    self.pos += 1;
+                loop {
+                    if self.pos >= self.src.len() { break; }
+                    if self.a() == '\'' {
+                        if self.peek(1) == '\'' { s.push('\''); self.pos += 2; }
+                        else { self.pos += 1; break; }
+                    } else { s.push(self.a()); self.pos += 1; }
                 }
-                if self.pos < self.src.len() { self.pos += 1; }
                 out.push(Tok::Str(s));
             } else if c == '-' && self.peek(1) == '-' {
                 while self.pos < self.src.len() && self.a() != '\n' { self.pos += 1; }
             } else {
-                // operators
-                let ops = ["<=", ">=", "<>", "!=", "==", "||", "!="];
+                // operators (structural punctuation like ( ) , . stays Punct;
+                // comparison/arithmetic/concat operators are Op; multi-char first)
+                let ops = ["<=", ">=", "<>", "!=", "==", "||", "<", ">", "*", "/", "=", "+", "-"];
                 let mut matched = false;
                 for op in ops {
                     if self.src[self.pos..].starts_with(op.as_bytes()) {

@@ -22,6 +22,7 @@ symbol-rich setuid ELF), REA, and live runs of the reference tools (`sqlplus`,
 | M7 | Multi-table JOIN | `FROM a JOIN b ON` support with `tables: Vec<String>` | new tests green; all 7 existing tests still pass | `99c1a35` |
 | M8 | LLVM/MLIM toolchain | clang+mlir built from source (`work/llvm-project`), antlr4 grammar compiles | `llvm-config --version` -> 24.0.0; `mlir-opt` present; native_pipeline works via dlopen | — |
 | M9 | Protocol parity (blocked) | Match sqlplus greeting checksum (ORA-12569) so the reference client interoperates | blocked — no CRC32 match in 271-byte reference login packet at any offset; multi-milestone | — |
+| M10 | SQL surface completion | Parser/executor gaps closed per Oracle 23ai SQLRF: LIKE/ESCAPE, IN/NOT IN, BETWEEN, IS [NOT] NULL, NOT, AND/OR eval, GROUP BY + HAVING + COUNT/SUM/AVG/MIN/MAX, DISTINCT, UNION/UNION ALL/INTERSECT/MINUS/EXCEPT, DATE/TIMESTAMP types + literals, FOR UPDATE (parse), ORDER BY by name/multi-col; fix latent parser plumbing (Punct vs Op for `( ) , =`, `*`/`/` ops), SELECT *, INSERT column lists, parse_col tycode chain | new surface tests green; all prior tests green | — |
 
 
 ## Inter-milestone dependencies

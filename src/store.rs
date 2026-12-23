@@ -100,7 +100,7 @@ fn encode_table(t: &Table) -> String {
     let mut cols = String::from("[");
     for (i, c) in t.cols.iter().enumerate() {
         if i > 0 { cols.push(','); }
-        let tycode = match c.ty { ColTy::Int => 0, ColTy::Float => 1, ColTy::Text => 2 };
+        let tycode = match c.ty { ColTy::Int => 0, ColTy::Float => 1, ColTy::Text => 2, ColTy::Date => 3 };
         cols.push('['); cols.push('"'); cols.push_str(&c.name); cols.push('"');
         cols.push_str(&format!(",{},{}", tycode, c.len)); cols.push(']');
     }
@@ -204,7 +204,7 @@ fn decode_val(s: &str, ty: ColTy) -> Value {
     match ty {
         ColTy::Int => Value::Int(s.parse::<i64>().unwrap_or(0)),
         ColTy::Float => Value::Float(s.parse::<f64>().unwrap_or(0.0)),
-        ColTy::Text => Value::Text(s.trim_matches('"').to_string()),
+        ColTy::Text | ColTy::Date => Value::Text(s.trim_matches('"').to_string()),
     }
 }
 
@@ -212,9 +212,15 @@ fn parse_col(s: &str) -> Column {
     let s = s.trim().trim_start_matches('[').trim_end_matches(']').trim();
     let mut parts = s.split(',');
     let name = parts.next().unwrap_or("").trim_matches('"').to_string();
-    let ty = if parts.next().map(|x| x.trim() == "0").unwrap_or(false) { ColTy::Int }
-        else if parts.next().map(|x| x.trim() == "1").unwrap_or(false) { ColTy::Float }
-        else { ColTy::Text };
+    // tycode and length are distinct fields; the old if/else-if chain
+    // consumed the length as a second tycode probe (Float columns decoded
+    // as Text with len lost).
+    let ty = match parts.next().map(|x| x.trim()).unwrap_or("2") {
+        "0" => ColTy::Int,
+        "1" => ColTy::Float,
+        "3" => ColTy::Date,
+        _ => ColTy::Text,
+    };
     let len = parts.next().and_then(|x| x.trim().parse::<usize>().ok()).unwrap_or(0);
     Column { name, ty, len }
 }
@@ -272,7 +278,9 @@ fn decode_table(txt: &str) -> std::io::Result<Table> {
         let end = find_close(rest, c);
         let coltxt = &rest[c + 1..end - 1];
         for g in split_top_level_groups(coltxt, '[', ']') {
-            cols.push(parse_col(&g));
+            // split_top_level_groups emits an empty group for each separator
+            // comma; phantom columns would shift every positional decode.
+            if !g.trim().is_empty() { cols.push(parse_col(&g)); }
         }
         rest = &rest[end..];
     }
@@ -280,7 +288,7 @@ fn decode_table(txt: &str) -> std::io::Result<Table> {
         let end = find_close(rest, r);
         let rowtxt = &rest[r + 1..end - 1];
         for g in split_top_level_groups(rowtxt, '[', ']') {
-            rows.push(parse_row(&g, &cols));
+            if !g.trim().is_empty() { rows.push(parse_row(&g, &cols)); }
         }
     }
     Ok(Table { name, cols, rows })

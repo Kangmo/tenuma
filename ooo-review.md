@@ -70,3 +70,52 @@ reproduce suspected issues with tests, resolve, update this ledger.
 
 - TTC greeting checksum vs sqlplus (ORA-12569) — not yet reproduced; multi-milestone.
 - `extract_sql`/`parse_db` string-content edge cases — open, documented.
+
+## M10 (2026-12-23) — SQL surface completion: mental-trace review
+
+Traced lexer → parser → executor → store end-to-end for every new construct
+before compiling (desk-check stated in chat), then again per failing test.
+
+Defects found and fixed during the M10 desk-check / test loop:
+
+1. **Lexer token kinds (latent, pre-M10).** `(`, `)`, `,`, `.` were emitted as
+   `Punct` while `=`, `<`, `>`, `*`, `/`, `+`, `-` were not emitted as `Op` at
+   all. The old parser called `eat_op("(")` / `eat_op(",")`, which never
+   matched, so paren/comma/equality plumbing was dead on the text path (the
+   old tests bypassed it via direct AST construction). Fixed: operators are
+   `Op`, structural punctuation stays `Punct`; parser consumes both kinds.
+2. **`parse_like` / `parse_between` did not consume their keyword.** The
+   `predicate()` loop checked `is_kw("LIKE")` (non-consuming) then called
+   `parse_like`, whose first `additive()` ate the `LIKE` token as a column
+   reference (`pattern: Col("LIKE")`), orphaning the `'a%'` literal → pattern
+   evaluated NULL → 0 rows. Same for `BETWEEN`. Fixed by `eat_kw` at the top
+   of both (idempotent, so the NOT-branch callers are unaffected). Found via
+   `surface_conditions` failure + an AST-dump debug test.
+3. **`atom()` used `at_op("(")` for call detection.** `(` is `Punct`, so
+   `COUNT(*)` never parsed as a call and derailed `FROM` (query fell back to
+   DUAL → "1 rows selected / NULL"). Fixed to `at_punct('(')`.
+4. **`parse_in` subquery skip no-op'd.** `skip_parens()` re-eats `(`, but
+   `parse_in` had already consumed it, so the subquery body was not skipped
+   and `Statement::Error` never fired. Fixed with an inline depth-skip in both
+   `parse_in` and the scalar-subquery `atom()` arm.
+5. **`store::parse_col` field consumption.** The if/else-if tycode chain
+   called `parts.next()` twice, consuming the length field as a second tycode
+   probe → Float columns decoded as Text with len lost. Fixed to a single
+   `match` on the tycode field.
+6. **`store::split_top_level_groups` phantom groups.** It emitted an empty
+   group for each separator comma; `decode_table` pushed a phantom column/row
+   per comma, shifting every positional decode after a store reload (DATE
+   column read back as NULL). Fixed by skipping empty groups.
+7. **`mlir::expand_select` NULL fallback.** Direct-AST statements carrying
+   column names without a matching `select_exprs` vector projected
+   `Lit(Null)`. Fixed to fall back to `Expr::Col(name)`.
+
+Callers/callees re-traced: `exec_stmt` → `mlir::execute_select` →
+`select_rows` → `build_base`/`expand_select`/`execute_ops` →
+`sql::eval`/`eval_group_expr`/`eval_agg` → `RowCtx::lookup`; compound
+queries recurse through `select_rows` + `sql::combine_sets`. Store
+round-trip re-verified by `encode_parse_roundtrip` and the DATE persistence
+assertion in `surface_dates_and_scalars`.
+
+Status: 16/16 lib tests green (4 original + 6 M10 surface + sqlparser
+interop + native differential + auth/store round-trips).
