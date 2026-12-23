@@ -48,9 +48,72 @@
 
 | # | Issue | Status |
 |---|-------|--------|
-| 1 | TTC greeting checksum (ORA-12569 vs sqlplus) | open — multi-milestone |
-| 2 | REA needs Node ≥24.22.1 | mitigated (work/node v24.24.0) |
+| 1 | TTC greeting checksum (ORA-12569 vs sqlplus) | root cause found via zword RE (below) — fix direction: drop the unsolicited greeting, speak real TNS framing |
+| 2 | REA needs Node ≥24.22.1 | mitigated (work/node v24.24.0); superseded by zword (below) |
 | 3 | Reference server not runnable (no oracle user) | open — evidence via artifacts |
-| 4 | auth hardcoded vs store users | open |
+| 4 | auth hardcoded vs store users | resolved in M2 (ORACLE_USERS table + users_from) |
 | 5 | extract_sql heuristic truncation | open, documented |
-| 6 | Parser SQL surface gaps | open (documented) |
+| 6 | Parser SQL surface gaps | resolved in M10 (1637047) — 16/16 tests green |
+
+## M9 RE evidence — zword decompiles of the reference binaries (2026-12-23)
+
+Tool: zword 0.2.4 built from source (`work/zword`, gitignored; first build
+OOM-killed in the Hermes worker cgroup, rebuilt under `systemd-run --user`
+with `-j 4`). Evidence JSONs in `work/rea-evidence/zword_*.json`.
+binary_id oracle server: `6f0ae247cb6f9cf622ea67af2edeadebf259683146f33d0c8f59b7eba89cd410`;
+binary_id libclntsh.so.23.1: `4cf43081252ba85fabd36b906007e6e93a8e4328c186b5c5f18c7223c499e392`.
+
+Decompiled to completion:
+
+- **nsdwrite** (oracle): thin wrapper — negative length → `nserrbd(0x43,0x30f4,0x30fb)`;
+  else `nssend(conn,1,buf,&len,2)`.
+- **nssend** (oracle): dispatcher — validates handle/connection/transport
+  pointers; mode flag at conn field_318[0x178]&0x3000; tail-calls the
+  transport send function pointer (field_550), or via `nsvswitchmode` first;
+  failure → `nserrbd(0x43,0x3121)`.
+- **nsdread** (libclntsh): thin wrapper — negative length → `nserrbd(0x44,...)`;
+  `nsrecv(conn,&status,buf,&len,0)`; status must be 1 else
+  `nserrbd(0x44,0x30f4,0x3149)`; returns bytes read. Checksum validation is
+  deeper, in the nsrecv/transport layer.
+- **nsrecv** (libclntsh): receive-side dispatcher, mirror of nssend —
+  validates handle/conn/transport pointers (field_318 mode word, field_548
+  transport recv fn — vs field_550 on the send side); mode flag
+  field_318[0x178]&0x3000 selects a direct tail-call to the transport recv
+  pointer or an `nsvswitchmode` detour first; failure →
+  `nserrbd(0x44,0x3121)`. Packet checksum validation therefore lives behind
+  the transport vtable pointers installed at connection setup, not in the
+  nsd*/nss* wrappers.
+- **nsdhFillHeader / nsdhGetHeader** (both binaries): table-driven handoff
+  header — field-offset table at conn+0x88 (entries 0x50,0x54,0x58,0x5c,0x60,
+  0x64); 16-bit fields written/read at +2/+4, 32-bit at +6/+0xa, bytes at
+  0xe/0xf, flag byte at table[0x50]+0x10; missing table → error 0x30f3.
+  This is the NS dedicated-handoff framing (listener↔dedicated server),
+  not the client-facing TTC header.
+- **hottcs_Send** (oracle): TTC interface wrapper → `nioqsn` or vtable
+  function pointer; error map: 0xc27 passes through, else 0x6fa3.
+
+Negative evidence:
+
+- zlib `crc32` (0x8028f60) callers = deflate/deflateResetKeep/fill_window/
+  read_buf only → the TNS packet checksum does NOT go through that symbol.
+- `search-bytes` for "ORA-12569" (4f 52 41 2d 31 32 35 36 39): 0 hits,
+  status complete, in BOTH the oracle server binary and libclntsh.so.23.1 →
+  the error text is catalog-based: `network/mesg/tnsi.msb` (with tnsiw.msb,
+  niqi.msb) holds "TNS: packet checksum error" (message 12569).
+
+Protocol implications for M9 (capture + decompiles together):
+
+1. The captured sqlplus CONNECT (271 B) starts `010f` (length BE = 271)
+   `0000` (checksum = 0 — checksumming not in use in this flow). The earlier
+   brute-force (issue #1) swept the login packet for a CRC32 match, but its
+   checksum field is 0000 — there was nothing to match; that search targeted
+   the wrong quantity.
+2. Oracle Net is client-first: the server sends NO unsolicited greeting.
+   Our clone's "greeting on accept" is itself a protocol violation — sqlplus
+   tries to parse it as a TNS packet and raises ORA-12569.
+3. Fix direction: wait for the client CONNECT; parse TNS framing
+   (length(2 BE), checksum(2; 0 = none), header); reply with a properly
+   framed ACCEPT/REFUSE. A checksum algorithm is only needed if negotiated.
+
+Symbol map: the NS/NIO/TTC families exist in both binaries (nsd*, nssend,
+nsrecv, nioq*, hottc*, nsdh*, nserrbd, nsvswitchmode, nlifigbl).
