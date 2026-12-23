@@ -125,3 +125,22 @@ provenance README (binary_ids, BuildIDs, caveats). Indexed in
 codebase-memory as project `home-kmkim-projs-oracle-zword-output`; query it
 with search_code/trace_path like any source project. Working copies remain
 in `work/rea-evidence/csrc/` (gitignored).
+
+## Graphify knowledge graphs (Larry directive 2026-12-23)
+
+Tool: PyPI `graphifyy` 0.9.132 (pip install approved by Larry), installed
+into the project-local venv `work/graphify/.venv` (nothing in
+`~/.local/bin`). Code graphs build with `graphify update .` — local
+tree-sitter AST, no LLM, respects .gitignore.
+
+- oracle-rust → `graphify-out/` here: 336 nodes, 721 edges, 23 communities.
+- `~/projs/oracle-zword-output` → its own `graphify-out/`: 36 nodes, 71
+  edges, 6 communities (the zword C exports).
+- Both `graphify-out/` dirs are gitignored (regenerable; commits
+  `d07ac85` / `24da3a8`). Interactive viz: `graphify-out/graph.html`;
+  query via `graphify explain|path|section` against `graphify-out/graph.json`.
+- Verified queries: `path handle_conn greeting_packet` → 1-hop calls edge
+  (the M9 unsolicited-greeting violation, in our code); `explain
+  execute_select` → exec_stmt→execute_select→select_rows/format_result
+  (the M10 executor chain). The zword-output graph disambiguates
+  `csrc/ora_nssend.c::nssend` vs `csrc/clnt_nssend.c::nssend` by path::symbol.
