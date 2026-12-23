@@ -18,6 +18,8 @@
 # Scratch/tooling (never commit scripts, node installs, logs, captures)
 /work/node
 /work/node/**
+/work/graphify
+/work/graphify/**
 /work/*.py
 /work/*.sh
 /work/*.log
@@ -32,6 +34,10 @@
 /work/test-project/target
 /work/test-project/target/**
 /work/*.txt
+
+# Graphify generated graphs (regenerable — never commit)
+/graphify-out
+/graphify-out/**
 
 # oracle workspace artifacts
 work/OracleSQL.g4
