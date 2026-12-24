@@ -126,6 +126,60 @@ codebase-memory as project `home-kmkim-projs-oracle-zword-output`; query it
 with search_code/trace_path like any source project. Working copies remain
 in `work/rea-evidence/csrc/` (gitignored).
 
+### M9 wire format — CONFIRMED 2026-12-23 (nsprecv parse + capture + nsdwrite)
+
+TNS packet header, 8 bytes, every field primary-source confirmed:
+
+| Offset | Field | Capture (CONNECT, 271 B) | Evidence |
+|--------|-------|--------------------------|----------|
+| 0-1 | total length, BE u16 (incl. header) | 0x010f = 271 | nsprecv: `bswap32(u32@0) >> 16` |
+| 2-3 | checksum, BE u16 (0 = none) | 0x0000 | nsprecv: `bswap32(u16@2) >> 16` |
+| 4 | packet type (u8) | 0x01 = CONNECT | nsprecv byte@4; nsdwrite transport type=1 |
+| 5 | flags (u8) | 0x00 (bit 0x20 meaningful) | nsprecv byte@5 (`& 0x20`) |
+| 6-7 | reserved/ext, BE u16 | 0x0000 | nsprecv: `bswap32(u16@6) >> 16` |
+| 8+ | body | `(DESCRIPTION=(CONNECT_DATA=(SERVICE_NAME=orcldb)...` | capture |
+
+Server flow (nsaccept @0x7560390, 1768 lines): nsprecv (receive request;
+connection state must be 0xe at conn_buf+0x1d0) → nssndrsp(conn,
+payload{len@field_0, ptr@field_10}, 9, 0x50) → nsctl_sndctlpkt(conn, 9) →
+nsnaconn → nsvecini. nssndrsp copies the caller-assembled payload and calls
+nssend(conn, 9, payload, &len, 0) — the wire header is written BELOW nssend
+(transport), never in the NS layer (no bswaps/u16 stores in nsaccept,
+nssndrsp, nsrcvreq, nsdwrite). nssndrsp gates on state == 2 at +0x1d0;
+NS-level type 0x52 (rcx) carries a 0x1400 size limit; type stored at conn+0x5c.
+
+Transport layer: nssend tail-calls the field_550 pointer, nsrecv the field_548
+pointer (both on the conn context at *(conn+8); mode word field_318[0x178] &
+0x3000). nioqsn RULED OUT as header writer (3202 emitted lines: zero bswaps,
+zero small-offset stores, zero socket calls). Transport identity still open —
+candidates: nsbsend/nsbrecv (0x18953380/0x18954eb0), nsdsend/nsdrecv
+(0x1760e5f0/0x76c5ff0), nsc2drv.
+
+Closed dead ends: ACCEPT/AUTO_CONVERT rodata (0x1b32c530) = KCC debug/state
+naming (sole consumer kcc_upgrade → kccugg; pointers → kccdebug_pointer_cr
+type-code switch), NOT wire packet types. TtcInterfaceVector (0x1a525160) =
+8 TTC ops at stride 16 (odd slots NULL): Send/Receive/Wait/Break/Test/
+ResetSync/Disconnect/Flush (hottcs_Send … hottcf_Flush). tnslsnr is thin
+(1.39 MB, 422 symbols); its wire code lives in linked libclntsh.so.23.1 +
+libclntshcore.so.23.1. nsrcvreq (server request receiver) requires state 0xe
+and nsrecv out-byte == 8 (else error 0x3116); client nsdread requires
+out-byte == 1 (else 0x3149).
+
+zword coverage investigation (Larry's "too few nodes" question): nm ground
+truth = 303,854 function symbols in bin/oracle; `function-coverage` =
+99.9997% of file-backed executable bytes attributed to function extents
+(395,881,369 / 395,882,514; 1,145 unattributed). Index build SKIPPED the ELF
+symbol table (8 MiB/table read budget exceeded) → only 120 KB declared extents
+vs 395.76 MB control-flow-inferred; targeted name queries still resolve
+on-demand, but a full sweep would emit mostly inferred/unnamed boundaries.
+Small output repo = scope (14 targeted functions), not zword failure.
+
+M9 remaining unknowns: (1) transport function identity (socket-level header
+write/read + type-byte mapping), (2) ACCEPT response wire type constant
+(transport type=9 via nssndrsp is the leading candidate; NS-level 0x50) and
+the minimal body sqlplus accepts, (3) nsaccept callers = the payload
+assembler (callers query running).
+
 ## Graphify knowledge graphs (Larry directive 2026-12-23)
 
 Tool: PyPI `graphifyy` 0.9.132 (pip install approved by Larry), installed
@@ -144,3 +198,44 @@ tree-sitter AST, no LLM, respects .gitignore.
   execute_select` → exec_stmt→execute_select→select_rows/format_result
   (the M10 executor chain). The zword-output graph disambiguates
   `csrc/ora_nssend.c::nssend` vs `csrc/clnt_nssend.c::nssend` by path::symbol.
+
+## M9 ACCEPT — checksum + response-body findings (2026-12-23, continued)
+
+**Solved: the TNS header checksums.** `nsck16` (client libclntsh, disassembled
+0x2290dd0) is a one's-complement sum over little-endian 16-bit words with
+carry folding, returned inverted. Two fields carry it:
+
+- `[6:8]` — checksum over the 8-byte header only (computed with `[6:8]`
+  zeroed). Verified by the client in `nsprecv`/`nsprcvs` (gated by a context
+  flag bit or a nonzero `[6:8]`).
+- `[2:4]` — checksum over the WHOLE packet (written by `nspsend` when context
+  flag 0x10 is set; computed with `[2:4]` and `[6:8]` zeroed).
+
+Order matters: `[2:4]` first, then `[6:8]` computed over the header WITH
+`[2:4]` already set (nspsend order). Proof: with `[2:4]` written but `[6:8]`
+computed before it, sqlplus moved from ORA-12561 to ORA-12569 (packet
+checksum failure); fixing the order returned it to 12561 — i.e. both
+checksums now pass. `encode_tns_packet` implements both; tests verify each.
+
+**Solved: response type and body shape.** `nsaccept` → `nssndrsp(payload, 9,
+0x50)` → `nssend` type 9; body built by `nsgetaddr` = `ntacaddr2bnd`
+descriptor pair `(ADDRESS=(NTAC_TEMP=<value>))` + `snprintf` format
+`0x1c0035c0`: `(REMOTE_IP=%s)(REMOTE_PORT=%s)(REMOTE_VCN=0x%lx)` (VCN
+hardcoded 0). Type scan (97 types): valid class `{3,6,7,8,9,A,C,D,E}` →
+ORA-12561, `{0,1,2,4,5,10,20,50,52,...}` → ORA-12592 (bad packet), `0x0B`
+→ client retransmits CONNECT (retry loop), `0x0F` → ORA-12577 (nsrecv
+switch-mode failure, 0x3121). Flags: only bit 0x20 (and 0xff) change the
+error to 12592; flags 0 is correct.
+
+**Remaining blocker: `nsevSetNT` next-event failure.** With type 9, flags 0,
+both checksums, and every body form tried (descriptor, ADDRESS pair,
+prefixes, pads, early-response), sqlplus still fails with ORA-12561 at
+`nsfull_pkt_rcv`'s `nsevSetNT` call (gated on context flag words
+`v1[0x12c]`/`v1[0x12f]`; `nsevSetNT` fails on null `rsi->field_8` /
+`*(field_8+0x318)` / `field_80`). The receive layer never parses the body
+(no snlin/ntac/nln calls in `nscon`/`nsprecv`/`nsprcvs`), so the failure is
+client event state set during CONNECT processing — not a packet byte we
+control. Next step: trace which CONNECT-processing path sets
+`field_80`/`field_8` for the response handler, or find the pre-ACCEPT
+interaction the client expects. Live `oracle -srvr` capture is a dead end
+(no DB instance configured; `-srvr` exits silently).

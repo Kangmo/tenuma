@@ -1,10 +1,9 @@
-// net.rs — TCP listener + TTC session exchange for the server.
-use crate::auth;
-use crate::sql::ast::{Column, ColTy, Value};
-use crate::sql;
+// net.rs — TCP listener + TNS session handling for the server.
 use crate::store::Store;
-use crate::ttc::{Packet, greeting_packet, read_packet};
-use std::io::{Read, Write};
+use crate::ttc::{
+    encode_tns_packet, read_tns_packet, TnsPacket, TNS_TYPE_CONNECT, TNS_TYPE_RESPONSE,
+};
+use std::io::Write;
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
@@ -50,38 +49,151 @@ pub fn start_server(server: &Server) {
     server.run();
 }
 
-fn handle_conn(mut stream: TcpStream, sid: u32, store: std::sync::Arc<Mutex<Store>>) {
-    let _ = stream.write_all(&greeting_packet(sid));
-    let _ = stream.flush();
-    loop {
-        let pkt = match read_packet(&mut stream) { Ok(Some(p)) => p, Ok(None) => break, Err(_) => break };
-        eprintln!("session {} got packet kind={} payload={:?}", sid, pkt.kind, String::from_utf8_lossy(&pkt.payload).chars().take(60).collect::<String>());
-        if pkt.kind == 0x01 {
-            let uid = auth::parse_login_packet(&pkt.payload).map(|u| u.0).unwrap_or_default();
-            let ok = { let st = store.lock().unwrap(); auth::check(&st, &uid, "ORACLE").is_ok() };
-            let mut ack = Packet { sid, seq: pkt.seq.wrapping_add(1), kind: 0x00, payload: b"OK".to_vec() };
-            let _ = stream.write_all(&ack.encode());
-            let _ = stream.flush();
-            if !ok {
-                continue;
-            }
-            continue;
-        }
-        if pkt.kind == 0x03 {
-            let sqltext = extract_sql(&pkt.payload);
-            if let Some(sql) = sqltext {
-                let mut st = store.lock().unwrap();
-                let out = sql::run_sql_with(&sql, &mut st);
-                let mut res = Packet { sid, seq: pkt.seq.wrapping_add(1), kind: 0x03, payload: out.into_bytes() };
-                let _ = stream.write_all(&res.encode());
-                let _ = stream.flush();
-            }
-            continue;
-        }
-        let mut ack = Packet { sid, seq: pkt.seq.wrapping_add(1), kind: 0x00, payload: b"OK".to_vec() };
-        let _ = stream.write_all(&ack.encode());
-        let _ = stream.flush();
+fn handle_conn(mut stream: TcpStream, sid: u32, _store: std::sync::Arc<Mutex<Store>>) {
+    // Oracle Net is client-first: the server sends NO unsolicited greeting.
+    // The old greeting made sqlplus parse it as a TNS packet → ORA-12569.
+    // (M9 RE evidence: ooo-exp.md "M9 wire format — CONFIRMED".)
+    match read_tns_packet(&mut stream) {
+        Ok(Some(pkt)) => answer_connect(&mut stream, sid, &pkt),
+        Ok(None) => eprintln!("session {sid}: closed before first packet"),
+        Err(e) => eprintln!("session {sid}: first packet error: {e}"),
     }
+    // M9 iteration 3: the client RETRANSMITS its CONNECT after a type-0x0B
+    // response, so answer every type-1 packet (capped) — each attempt then
+    // gets a fast signal instead of waiting out the sqlplus timeout.
+    let mut answers = 0;
+    loop {
+        match read_tns_packet(&mut stream) {
+            Ok(Some(pkt)) => {
+                eprintln!(
+                    "session {sid}: packet type=0x{:02x} flags=0x{:02x} body={}B head={} ascii={:?}",
+                    pkt.packet_type,
+                    pkt.flags,
+                    pkt.body.len(),
+                    hex_prefix(&pkt.body, 16),
+                    String::from_utf8_lossy(&pkt.body).chars().take(48).collect::<String>(),
+                );
+                if pkt.packet_type == TNS_TYPE_CONNECT && answers < 5 {
+                    answers += 1;
+                    let response = encode_tns_packet(response_type(), response_flags(), &response_body(&stream));
+                    let _ = stream.write_all(&response);
+                    let _ = stream.flush();
+                    eprintln!(
+                        "session {sid}: re-answered CONNECT with type=0x{:02x} ({}/5)",
+                        response_type(),
+                        answers
+                    );
+                }
+            }
+            Ok(None) | Err(_) => break,
+        }
+    }
+}
+
+/// Response flags for the framed reply. Overridable via ORACLE_TNS_RESPONSE_FLAGS
+/// (hex byte) for the M9 empirical iteration loop; defaults to 0.
+fn response_flags() -> u8 {
+    std::env::var("ORACLE_TNS_RESPONSE_FLAGS")
+        .ok()
+        .and_then(|v| u8::from_str_radix(v.trim(), 16).ok())
+        .unwrap_or(0)
+}
+
+/// Response type for the framed reply. Overridable via ORACLE_TNS_RESPONSE_TYPE
+/// (hex byte) for the M9 empirical iteration loop; defaults to the RE candidate.
+fn response_type() -> u8 {
+    std::env::var("ORACLE_TNS_RESPONSE_TYPE")
+        .ok()
+        .and_then(|v| u8::from_str_radix(v.trim(), 16).ok())
+        .unwrap_or(TNS_TYPE_RESPONSE)
+}
+
+/// ORACLE_TNS_RESPONSE_BODY hex override for the M9 iteration loop;
+/// None when unset, invalid, or odd-length.
+fn response_body_override() -> Option<Vec<u8>> {
+    let hex = std::env::var("ORACLE_TNS_RESPONSE_BODY").ok()?.trim().to_string();
+    if hex.len() % 2 != 0 {
+        return None;
+    }
+    let mut body = Vec::with_capacity(hex.len() / 2);
+    let mut i = 0;
+    while i < hex.len() {
+        match u8::from_str_radix(&hex[i..i + 2], 16) {
+            Ok(byte) => body.push(byte),
+            Err(_) => return None,
+        }
+        i += 2;
+    }
+    Some(body)
+}
+
+/// RE-derived ACCEPT body (server nsgetaddr, format string at 0x1c0035c0):
+/// the peer address descriptor `(REMOTE_IP=%s)(REMOTE_PORT=%s)(REMOTE_VCN=0x%lx)`
+/// with VCN hardcoded 0, built from the accepted socket's peer address.
+/// ORACLE_TNS_ADDRESS_PAIR prepends an ntacaddr2bnd-style ADDRESS pair
+/// (M9 body-shape probe).
+fn remote_descriptor(stream: &TcpStream) -> Vec<u8> {
+    // ORACLE_TNS_REMOTE_IP / ORACLE_TNS_REMOTE_PORT override the peer address
+    // for the M9 endpoint-semantics probe (server endpoint vs client peer).
+    let ip = std::env::var("ORACLE_TNS_REMOTE_IP")
+        .ok()
+        .or_else(|| stream.peer_addr().ok().map(|a| a.ip().to_string()))
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    let port = std::env::var("ORACLE_TNS_REMOTE_PORT")
+        .ok()
+        .or_else(|| stream.peer_addr().ok().map(|a| a.port().to_string()))
+        .unwrap_or_else(|| "0".to_string());
+    let pair = std::env::var("ORACLE_TNS_ADDRESS_PAIR").unwrap_or_default();
+    format!("{pair}(REMOTE_IP={ip})(REMOTE_PORT={port})(REMOTE_VCN=0x0)").into_bytes()
+}
+
+/// Response body: hex override, else the nsgetaddr peer descriptor.
+fn response_body(stream: &TcpStream) -> Vec<u8> {
+    response_body_override().unwrap_or_else(|| remote_descriptor(stream))
+}
+
+/// Log the first packet and answer a CONNECT with the framed response packet.
+fn answer_connect(stream: &mut TcpStream, sid: u32, pkt: &TnsPacket) {
+    eprintln!(
+        "session {sid}: first packet type=0x{:02x} flags=0x{:02x} cks=0x{:04x} \
+         body={}B service={} head={}",
+        pkt.packet_type,
+        pkt.flags,
+        pkt.checksum,
+        pkt.body.len(),
+        extract_service_name(&pkt.body).unwrap_or_else(|| "?".to_string()),
+        hex_prefix(&pkt.body, 8),
+    );
+    if pkt.packet_type != TNS_TYPE_CONNECT {
+        eprintln!("session {sid}: first packet is not CONNECT — closing");
+        return;
+    }
+    let rtype = response_type();
+    let response = encode_tns_packet(rtype, response_flags(), &response_body(stream));
+    let _ = stream.write_all(&response);
+    let _ = stream.flush();
+    eprintln!(
+        "session {sid}: sent framed response type=0x{:02x} ({}B)",
+        rtype,
+        response.len()
+    );
+}
+
+/// Best-effort SERVICE_NAME extraction from a CONNECT body (logging only).
+fn extract_service_name(body: &[u8]) -> Option<String> {
+    const KEY: &str = "SERVICE_NAME=";
+    let text = String::from_utf8_lossy(body);
+    let start = text.find(KEY)? + KEY.len();
+    let name: String = text[start..]
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '#' | '$'))
+        .collect();
+    (!name.is_empty()).then_some(name)
+}
+
+/// First `n` bytes as a compact hex string (wire-iteration logging aid).
+fn hex_prefix(bytes: &[u8], n: usize) -> String {
+    bytes.iter().take(n).map(|b| format!("{b:02x}")).collect()
 }
 
 pub fn extract_sql(payload: &[u8]) -> Option<String> {
