@@ -255,7 +255,174 @@ pub fn eval_call(name: &str, args: &[Expr], row: &RowCtx) -> Value {
                 _ => Value::Null,
             }
         }
-        "SYSDATE" | "CURRENT_DATE" | "CURRENT_TIMESTAMP" => Value::Text(current_date_text()),
+        "SYSDATE" | "CURRENT_DATE" | "CURRENT_TIMESTAMP" | "SYSTIMESTAMP" => Value::Text(current_date_text()),
+        "DECODE" => {
+            // DECODE(expr, s1, r1, ..., [default]): NULL matches NULL here
+            // (unlike `=`), per Oracle DECODE semantics.
+            if args.len() < 2 { return Value::Null; }
+            let target = eval(&args[0], row);
+            let mut pairs = args[1..].chunks_exact(2);
+            for pair in &mut pairs {
+                let candidate = eval(&pair[0], row);
+                let hit = match (&target, &candidate) {
+                    (Value::Null, Value::Null) => true,
+                    _ => !target.is_null() && !candidate.is_null()
+                        && cmp_val(&target, &candidate) == std::cmp::Ordering::Equal,
+                };
+                if hit { return eval(&pair[1], row); }
+            }
+            if pairs.remainder().len() == 1 { eval(&pairs.remainder()[0], row) } else { Value::Null }
+        }
+        "NULLIF" => {
+            let (a, b) = (args.get(0).map(|e| eval(e, row)), args.get(1).map(|e| eval(e, row)));
+            match (a, b) {
+                (Some(x), Some(y)) if !x.is_null() && !y.is_null()
+                    && cmp_val(&x, &y) == std::cmp::Ordering::Equal => Value::Null,
+                (Some(x), _) => x,
+                _ => Value::Null,
+            }
+        }
+        "NVL2" => {
+            let first = args.get(0).map(|e| eval(e, row)).unwrap_or(Value::Null);
+            if first.is_null() {
+                args.get(2).map(|e| eval(e, row)).unwrap_or(Value::Null)
+            } else {
+                args.get(1).map(|e| eval(e, row)).unwrap_or(Value::Null)
+            }
+        }
+        "FLOOR" => match args.get(0).map(|e| eval(e, row)) {
+            Some(Value::Int(n)) => Value::Int(n),
+            Some(Value::Float(f)) => Value::Int(f.floor() as i64),
+            _ => Value::Null,
+        },
+        "CEIL" => match args.get(0).map(|e| eval(e, row)) {
+            Some(Value::Int(n)) => Value::Int(n),
+            Some(Value::Float(f)) => Value::Int(f.ceil() as i64),
+            _ => Value::Null,
+        },
+        "TRUNC" => {
+            let x = args.get(0).map(|e| eval(e, row)).unwrap_or(Value::Null);
+            let places = args.get(1).map(|e| eval(e, row)).and_then(|v| match v { Value::Int(n) => Some(n), _ => None }).unwrap_or(0);
+            match x {
+                Value::Int(n) => Value::Int(n),
+                Value::Float(f) => {
+                    let m = 10f64.powi(places as i32);
+                    Value::Float((f * m).trunc() / m)
+                }
+                _ => Value::Null,
+            }
+        }
+        "POWER" => match (args.get(0).map(|e| eval(e, row)), args.get(1).map(|e| eval(e, row))) {
+            (Some(Value::Int(a)), Some(Value::Int(b))) => Value::Float((a as f64).powi(b as i32)),
+            (Some(Value::Float(a)), Some(Value::Float(b))) => Value::Float(a.powf(b)),
+            (Some(Value::Int(a)), Some(Value::Float(b))) => Value::Float((a as f64).powf(b)),
+            (Some(Value::Float(a)), Some(Value::Int(b))) => Value::Float(a.powi(b as i32)),
+            _ => Value::Null,
+        },
+        "SQRT" => match args.get(0).map(|e| eval(e, row)) {
+            Some(Value::Int(n)) if n >= 0 => Value::Float((n as f64).sqrt()),
+            Some(Value::Float(f)) if f >= 0.0 => Value::Float(f.sqrt()),
+            _ => Value::Null,
+        },
+        "LPAD" | "RPAD" => {
+            let text = args.get(0).map(|e| eval(e, row)).unwrap_or(Value::Null);
+            let width = args.get(1).map(|e| eval(e, row)).and_then(|v| match v { Value::Int(n) => Some(n as usize), _ => None }).unwrap_or(0);
+            let pad = args.get(2).map(|e| eval(e, row)).map(|v| v.to_text()).unwrap_or_else(|| " ".to_string());
+            match text {
+                Value::Text(t) => {
+                    let chars: Vec<char> = t.chars().collect();
+                    if chars.len() >= width { return Value::Text(chars[..width].iter().collect()); }
+                    let mut filler = String::new();
+                    while filler.chars().count() < width - chars.len() { filler.push_str(&pad); }
+                    let filler: String = filler.chars().take(width - chars.len()).collect();
+                    Value::Text(if name == "LPAD" { format!("{}{}", filler, t) } else { format!("{}{}", t, filler) })
+                }
+                _ => Value::Null,
+            }
+        }
+        "INSTR" => {
+            let (hay, needle) = (args.get(0).map(|e| eval(e, row)), args.get(1).map(|e| eval(e, row)));
+            match (hay, needle) {
+                (Some(Value::Text(h)), Some(Value::Text(n))) => {
+                    // 1-based; start defaults to 1, occurrence defaults to 1.
+                    let start = args.get(2).map(|e| eval(e, row)).and_then(|v| match v { Value::Int(x) => Some(x), _ => None }).unwrap_or(1);
+                    let occ = args.get(3).map(|e| eval(e, row)).and_then(|v| match v { Value::Int(x) => Some(x), _ => None }).unwrap_or(1);
+                    let hay_chars: Vec<char> = h.chars().collect();
+                    let needle_chars: Vec<char> = n.chars().collect();
+                    let mut found = 0;
+                    let mut i = (start.max(1) - 1) as usize;
+                    while i + needle_chars.len() <= hay_chars.len() {
+                        if hay_chars[i..i + needle_chars.len()] == needle_chars[..] {
+                            found += 1;
+                            if found == occ { return Value::Int(i as i64 + 1); }
+                        }
+                        i += 1;
+                    }
+                    Value::Int(0)
+                }
+                _ => Value::Null,
+            }
+        }
+        "REPLACE" => {
+            let (src, from, to) = (
+                args.get(0).map(|e| eval(e, row)),
+                args.get(1).map(|e| eval(e, row)),
+                args.get(2).map(|e| eval(e, row)),
+            );
+            match (src, from, to) {
+                (Some(Value::Text(s)), Some(Value::Text(f)), Some(Value::Text(t))) if !f.is_empty() => Value::Text(s.replace(&f, &t)),
+                (Some(Value::Text(s)), Some(Value::Text(f)), None) if !f.is_empty() => Value::Text(s.replace(&f, "")),
+                _ => Value::Null,
+            }
+        }
+        "GREATEST" | "LEAST" => {
+            let mut best: Option<Value> = None;
+            for a in args {
+                let v = eval(a, row);
+                if v.is_null() { continue; }
+                best = Some(match best {
+                    None => v,
+                    Some(b) => {
+                        let better = cmp_val(&v, &b) == std::cmp::Ordering::Greater;
+                        if name == "GREATEST" && better { v } else if name == "LEAST" && !better && cmp_val(&v, &b) == std::cmp::Ordering::Less { v } else { b }
+                    }
+                });
+            }
+            best.unwrap_or(Value::Null)
+        }
+        "CHR" => match args.get(0).map(|e| eval(e, row)) {
+            Some(Value::Int(n)) => char::from_u32(n as u32).map(|c| Value::Text(c.to_string())).unwrap_or(Value::Null),
+            _ => Value::Null,
+        },
+        "ASCII" => match args.get(0).map(|e| eval(e, row)) {
+            Some(Value::Text(t)) => t.chars().next().map(|c| Value::Int(c as i64)).unwrap_or(Value::Null),
+            _ => Value::Null,
+        },
+        "INITCAP" => arg_text(args, row, |s| {
+            let mut out = String::new();
+            let mut cap = true;
+            for c in s.chars() {
+                if c.is_alphanumeric() {
+                    out.push(if cap { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() });
+                    cap = false;
+                } else { out.push(c); cap = true; }
+            }
+            out
+        }),
+        "TO_CHAR" => match args.get(0).map(|e| eval(e, row)) {
+            Some(v) if !v.is_null() => Value::Text(v.to_text()),
+            _ => Value::Null,
+        },
+        "TO_NUMBER" => match args.get(0).map(|e| eval(e, row)) {
+            Some(Value::Text(t)) => t.trim().parse::<i64>().ok().map(Value::Int)
+                .or_else(|| t.trim().parse::<f64>().ok().map(Value::Float)).unwrap_or(Value::Null),
+            Some(v) => v,
+            None => Value::Null,
+        },
+        "TO_DATE" => match args.get(0).map(|e| eval(e, row)) {
+            Some(v) if !v.is_null() => Value::Text(v.to_text()),
+            _ => Value::Null,
+        },
         _ => Value::Null,
     }
 }
@@ -327,7 +494,6 @@ pub fn has_agg(e: &Expr) -> bool {
 pub fn eval_group_expr(e: &Expr, rows: &[Vec<Value>], cols: &[Column], tables: &[String]) -> Value {
     match e {
         Expr::Call { name, args } if is_agg(name) => eval_agg(name, args, rows, cols, tables),
-        Expr::Call { .. } => Value::Null,
         Expr::Bin { op, left, right } => {
             let l = eval_group_expr(left, rows, cols, tables);
             let r = eval_group_expr(right, rows, cols, tables);
@@ -388,6 +554,46 @@ pub fn eval(expr: &Expr, row: &RowCtx) -> Value {
             Value::Bool(v.is_null() != *negated)
         }
         Expr::Call { name, args } => eval_call(name, args, row),
+        Expr::Case { base, whens, else_ } => {
+            let base_v = base.as_ref().map(|b| eval(b, row));
+            for (w, r) in whens {
+                let hit = match (&base_v, &w) {
+                    (Some(bv), _) => {
+                        let wv = eval(w, row);
+                        !bv.is_null() && !wv.is_null() && cmp_val(bv, &wv) == std::cmp::Ordering::Equal
+                    }
+                    (None, _) => truthy(eval(w, row)),
+                };
+                if hit { return eval(r, row); }
+            }
+            match else_ { Some(e) => eval(e, row), None => Value::Null }
+        }
+        Expr::Cast { expr, ty } => cast_value(&eval(expr, row), ty),
+        Expr::Bind(_) => Value::Null,
+    }
+}
+
+/// CAST conversion: NUMBER -> Int/Float, VARCHAR2/CHAR -> Text, DATE keeps
+/// the text representation used by DATE literals in this clone.
+fn cast_value(v: &Value, ty: &str) -> Value {
+    match ty {
+        "NUMBER" | "INT" | "INTEGER" | "SMALLINT" | "BIGINT" => match v {
+            Value::Int(_) => v.clone(),
+            Value::Float(f) => Value::Int(*f as i64),
+            Value::Text(t) => t.trim().parse::<i64>().ok()
+                .map(Value::Int).unwrap_or_else(|| Value::Float(t.trim().parse().unwrap_or(0.0))),
+            _ => Value::Null,
+        },
+        "FLOAT" | "REAL" | "DOUBLE" | "BINARY_DOUBLE" | "DECIMAL" | "NUMERIC" => match v {
+            Value::Float(_) => v.clone(),
+            Value::Int(n) => Value::Float(*n as f64),
+            Value::Text(t) => t.trim().parse::<f64>().ok().map(Value::Float).unwrap_or(Value::Null),
+            _ => Value::Null,
+        },
+        "VARCHAR2" | "VARCHAR" | "CHAR" | "NCHAR" | "NVARCHAR2" | "TEXT" | "STRING" => {
+            if v.is_null() { Value::Null } else { Value::Text(v.to_text()) }
+        }
+        _ => v.clone(),
     }
 }
 
@@ -711,6 +917,46 @@ mod tests {
         run_sql_with("INSERT INTO emp VALUES (2, 'bob', 'eng', 200, DATE '2021-06-01')", st);
         run_sql_with("INSERT INTO emp VALUES (3, 'carol', 'ops', 300, DATE '2022-03-20')", st);
         run_sql_with("INSERT INTO emp VALUES (4, NULL, 'ops', NULL, NULL)", st);
+    }
+
+
+    #[test]
+    fn m11_case_decode_and_functions() {
+        let root = "work/test-m11-func";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        let out = run_sql_with("SELECT CASE WHEN sal > 150 THEN 'high' ELSE 'low' END FROM emp WHERE id = 2", &mut st);
+        assert!(out.contains("high"), "searched CASE: {}", out);
+        let out = run_sql_with("SELECT CASE dept WHEN 'eng' THEN 'E' WHEN 'ops' THEN 'O' ELSE '?' END FROM emp WHERE id = 1", &mut st);
+        assert!(out.contains("E"), "simple CASE: {}", out);
+        let out = run_sql_with("SELECT DECODE(dept, 'eng', 'E', 'ops', 'O', '?') FROM emp WHERE id = 3", &mut st);
+        assert!(out.contains("O"), "DECODE: {}", out);
+        let out = run_sql_with("SELECT DECODE(NULL, NULL, 'was-null', 'x') FROM DUAL", &mut st);
+        assert!(out.contains("was-null"), "DECODE NULL match: {}", out);
+        let out = run_sql_with("SELECT CAST('42' AS NUMBER), CAST(42 AS VARCHAR2), FLOOR(2.7), CEIL(2.1), POWER(2, 3) FROM DUAL", &mut st);
+        assert!(out.contains("42") && out.contains("2") && out.contains("8"), "CAST/FLOOR/CEIL/POWER: {}", out);
+        let out = run_sql_with("SELECT NULLIF(1, 1), NULLIF(1, 2), NVL2(NULL, 'a', 'b'), LPAD('x', 3, '0'), INSTR('hello', 'l') FROM DUAL", &mut st);
+        assert!(out.contains("1") && out.contains("00x") && out.contains("3"), "NULLIF/NVL2/LPAD/INSTR: {}", out);
+        let out = run_sql_with("SELECT GREATEST(1, 9, 3), LEAST(1, 9, 3), REPLACE('aaa', 'a', 'b'), INITCAP('hello world') FROM DUAL", &mut st);
+        assert!(out.contains("9") && out.contains("bbb") && out.contains("Hello World"), "GREATEST/REPLACE/INITCAP: {}", out);
+        let out = run_sql_with("SELECT 0x10, 1.5e2 FROM DUAL", &mut st);
+        assert!(out.contains("16") && out.contains("150"), "hex/exponent literals: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn m11_unknown_function_and_junk_are_errors() {
+        let root = "work/test-m11-err";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        let out = run_sql_with("SELECT NOPE_FUNC(1) FROM DUAL", &mut st);
+        assert!(out.contains("ORA-00904"), "unknown function must error, got: {}", out);
+        let out = run_sql_with("SELECT 1 2 FROM DUAL", &mut st);
+        assert!(out.contains("ORA-00911"), "trailing junk must error, got: {}", out);
+        let out = run_sql_with("FROBNICATE TABLE t", &mut st);
+        assert!(out.contains("ORA-00900"), "bad statement must error, got: {}", out);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

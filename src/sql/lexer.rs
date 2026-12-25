@@ -4,6 +4,8 @@
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tok {
     Ident(String),
+    /// Double-quoted identifier: case preserved (Oracle quoted identifiers).
+    QuotedIdent(String),
     Number(i64),
     Float(f64),
     Str(String),
@@ -51,6 +53,12 @@ impl<'a> Lexer<'a> {
                 }
                 // Oracle normalizes unquoted identifiers to uppercase.
                 out.push(Tok::Ident(String::from_utf8_lossy(&self.src[start..self.pos]).to_uppercase()));
+            } else if c == '0' && (self.peek(1) == 'x' || self.peek(1) == 'X') {
+                self.pos += 2;
+                let start = self.pos;
+                while self.pos < self.src.len() && self.a().is_ascii_hexdigit() { self.pos += 1; }
+                let text = String::from_utf8_lossy(&self.src[start..self.pos]).to_string();
+                out.push(Tok::Number(i64::from_str_radix(&text, 16).unwrap_or(0)));
             } else if c.is_ascii_digit() || (c == '.' && self.peek(1).is_ascii_digit()) {
                 let start = self.pos;
                 if c == '.' {
@@ -59,12 +67,38 @@ impl<'a> Lexer<'a> {
                 while self.pos < self.src.len() && (self.a().is_ascii_digit() || self.a() == '.') {
                     self.pos += 1;
                 }
+                if matches!(self.a(), 'e' | 'E') && (self.peek(1).is_ascii_digit()
+                    || ((self.peek(1) == '+' || self.peek(1) == '-') && self.peek(2).is_ascii_digit())) {
+                    self.pos += 1;
+                    if matches!(self.a(), '+' | '-') { self.pos += 1; }
+                    while self.pos < self.src.len() && self.a().is_ascii_digit() { self.pos += 1; }
+                }
                 let text = String::from_utf8_lossy(&self.src[start..self.pos]).to_string();
                 if text.contains('.') {
                     out.push(Tok::Float(text.parse().unwrap_or(0.0)));
                 } else {
                     out.push(Tok::Number(text.parse().unwrap_or(0)));
                 }
+            } else if c == '"' {
+                // Double-quoted identifier; "" is an escaped quote.
+                self.pos += 1;
+                let mut name = String::new();
+                loop {
+                    if self.pos >= self.src.len() { break; }
+                    if self.a() == '"' {
+                        if self.peek(1) == '"' { name.push('"'); self.pos += 2; }
+                        else { self.pos += 1; break; }
+                    } else { name.push(self.a()); self.pos += 1; }
+                }
+                out.push(Tok::QuotedIdent(name));
+            } else if c == '/' && self.peek(1) == '*' {
+                // Block comment /* ... */ (may span lines).
+                self.pos += 2;
+                while self.pos + 1 < self.src.len() && !(self.a() == '*' && self.peek(1) == '/') {
+                    if self.a() == '\n' { self.line += 1; }
+                    self.pos += 1;
+                }
+                self.pos = (self.pos + 2).min(self.src.len());
             } else if c == '\'' {
                 // Oracle string literals: '' is a doubled single quote; no
                 // backslash escaping.
@@ -107,6 +141,7 @@ impl std::fmt::Display for Tok {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             Tok::Ident(s) => write!(f, "{}", s),
+            Tok::QuotedIdent(s) => write!(f, "\"{}\"", s),
             Tok::Number(n) => write!(f, "{}", n),
             Tok::Float(n) => write!(f, "{}", n),
             Tok::Str(s) => write!(f, "'{}'", s),

@@ -119,3 +119,31 @@ assertion in `surface_dates_and_scalars`.
 
 Status: 16/16 lib tests green (4 original + 6 M10 surface + sqlparser
 interop + native differential + auth/store round-trips).
+
+## M11a — correctness traps, lexer, CASE/DECODE/CAST/functions
+
+Mental trace (all callers/callees):
+- `lexer::tokens` — new branches: quoted identifiers (`Tok::QuotedIdent`),
+  `/* */` block comments, hex `0x…` (placed before the digit branch so `0`
+  does not win), exponent suffix on decimal numbers. No existing token kind
+  changed; `Display` updated for the new variant.
+- `parser::ident` now accepts `QuotedIdent` (case preserved) — affects table,
+  column and alias parsing uniformly; lookups remain case-insensitive
+  (documented simplification).
+- `Parser::parse` — a `Statement::Error` from `parse_stmt` is returned before
+  the trailing-token check; otherwise trailing tokens yield ORA-00911 and an
+  unknown leading keyword yields ORA-00900 (previously `Statement::Empty`).
+- `atom` — `CASE` (searched/simple), `CAST(expr AS type)`, `:name`/`?` binds
+  (evaluate to NULL; no binding source exists in this clone), and a
+  `KNOWN_FUNCTIONS` gate: unknown calls set `self.err` (ORA-00904) instead of
+  silently evaluating to NULL.
+- `eval` — `Case` (simple form compares with `cmp_val`, NULL never matches),
+  `Cast` (NUMBER/FLOAT/VARCHAR2/DATE family), `Bind` -> NULL.
+- `eval_call` — added DECODE (NULL matches NULL, default on odd arg count),
+  NULLIF, NVL2, FLOOR, CEIL, TRUNC, POWER, SQRT, LPAD/RPAD, INSTR, REPLACE,
+  GREATEST/LEAST, CHR, ASCII, INITCAP, TO_CHAR/TO_NUMBER/TO_DATE.
+  `SYSTIMESTAMP` now in the date-function arm.
+- `eval_group_expr` — removed the blanket `Call => Null` arm so scalar
+  functions in GROUP BY projections evaluate on the group's first row.
+- Tests: `m11_case_decode_and_functions`, `m11_unknown_function_and_junk_are_errors`
+  (20/20 green). Callers of `eval`/`eval_call` unchanged in signature.

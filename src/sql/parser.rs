@@ -20,6 +20,17 @@
 use super::lexer::Tok;
 use super::ast::{Statement, Expr, Value, Column, ColTy, JoinSpec};
 
+/// Function names the executor knows (scalar + aggregate). Anything else is
+/// rejected at parse time with ORA-00904 instead of silently yielding NULL.
+const KNOWN_FUNCTIONS: &[&str] = &[
+    "ABS", "ASCII", "AVG", "CEIL", "CHR", "COALESCE", "COUNT", "CURRENT_DATE",
+    "CURRENT_TIMESTAMP", "DECODE", "FLOOR", "GREATEST", "INITCAP", "INSTR",
+    "LEAST", "LENGTH", "LOWER", "LPAD", "MAX", "MIN", "MOD", "NULLIF", "NVL",
+    "NVL2", "POWER", "REPLACE", "ROUND", "RPAD", "SQRT", "SUBSTR", "SUM",
+    "SYSDATE", "SYSTIMESTAMP", "TO_CHAR", "TO_DATE", "TO_NUMBER", "TRIM",
+    "TRUNC", "UPPER",
+];
+
 /// Keywords that can never be a bare column/table alias.
 const STOP_KWS: &[&str] = &[
     "FROM","WHERE","GROUP","HAVING","ORDER","LIMIT","FETCH","FOR","UNION","INTERSECT",
@@ -52,7 +63,7 @@ impl Parser {
     fn eat_punct(&mut self, c: char) -> bool { if self.at_punct(c) { self.next(); true } else { false } }
     fn is_kw(&self, k: &str) -> bool { matches!(self.peek(), Tok::Ident(s) if s == k) }
     fn eat_kw(&mut self, k: &str) -> bool { if self.is_kw(k) { self.next(); true } else { false } }
-    fn ident(&mut self) -> String { match self.next() { Tok::Ident(s) => s, _ => String::new() } }
+    fn ident(&mut self) -> String { match self.next() { Tok::Ident(s) | Tok::QuotedIdent(s) => s, _ => String::new() } }
     fn number(&mut self) -> i64 { match self.next() { Tok::Number(v) => v, _ => 0 } }
 
     fn resolve_alias(&self, t: &str) -> String {
@@ -76,7 +87,11 @@ impl Parser {
 
     pub fn parse(mut self) -> Statement {
         let stmt = self.parse_stmt();
+        if matches!(stmt, Statement::Error(_)) { return stmt; }
         if let Some(e) = self.err.take() { return Statement::Error(e); }
+        if !matches!(self.peek(), Tok::Eof) {
+            return Statement::Error("ORA-00911: invalid character".to_string());
+        }
         stmt
     }
 
@@ -137,7 +152,7 @@ impl Parser {
             "DESCRIBE" | "DESC" | "EXPLAIN" => { self.next(); let name = self.ident(); Statement::Describe(name) }
             "SHOW" => { self.next(); let kind = self.opt_kind(); let name = self.opt_name(); Statement::Show(kind, name) }
             "WITH" => { self.next(); Statement::Error("ORA-00928: missing SELECT (WITH factoring is not supported in this clone)".into()) }
-            _ => Statement::Empty,
+            _ => Statement::Error(format!("ORA-00900: invalid SQL statement ({})", kw)),
         }
     }
 
@@ -351,6 +366,28 @@ impl Parser {
         Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update }
     }
 
+    /// `CASE [base] WHEN v THEN r ... [ELSE r] END`.
+    fn parse_case(&mut self) -> Expr {
+        let base = if self.is_kw("WHEN") { None } else { Some(Box::new(self.condition())) };
+        let mut whens = Vec::new();
+        while self.eat_kw("WHEN") {
+            let w = self.condition();
+            self.eat_kw("THEN");
+            let r = self.condition();
+            whens.push((w, r));
+        }
+        let else_ = if self.eat_kw("ELSE") { Some(Box::new(self.condition())) } else { None };
+        self.eat_kw("END");
+        Expr::Case { base, whens, else_ }
+    }
+
+    /// Type name for CAST (uppercased; length/precision trailer skipped).
+    fn column_type_name(&mut self) -> String {
+        let name = self.ident();
+        if self.at_punct('(') { self.skip_parens(); }
+        name
+    }
+
     /// table name + optional alias (AS e | e).
     fn table_ref(&mut self) -> (String, Option<String>) {
         let name = self.ident();
@@ -484,6 +521,15 @@ impl Parser {
             Tok::Float(f) => Expr::Lit(Value::Float(f)),
             Tok::Str(s) => Expr::Lit(Value::Text(s)),
             Tok::Ident(s) => {
+                if s == "CASE" { return self.parse_case(); }
+                if s == "CAST" && self.at_punct('(') {
+                    self.next();
+                    let inner = self.condition();
+                    self.eat_kw("AS");
+                    let ty = self.column_type_name();
+                    self.eat_punct(')');
+                    return Expr::Cast { expr: Box::new(inner), ty };
+                }
                 if s == "NULL" { return Expr::Lit(Value::Null); }
                 if s == "TRUE" { return Expr::Lit(Value::Bool(true)); }
                 if s == "FALSE" { return Expr::Lit(Value::Bool(false)); }
@@ -505,6 +551,9 @@ impl Parser {
                         }
                     }
                     self.eat_punct(')');
+                    if !KNOWN_FUNCTIONS.contains(&s.as_str()) {
+                        self.err.get_or_insert_with(|| format!("ORA-00904: invalid identifier: {}", s));
+                    }
                     return Expr::Call { name: s, args };
                 }
                 if self.at_punct('.') {
@@ -517,6 +566,11 @@ impl Parser {
                 }
                 Expr::Col(s)
             }
+            Tok::Punct(':') => match self.next() {
+                Tok::Ident(n) | Tok::QuotedIdent(n) => Expr::Bind(n),
+                _ => Expr::Lit(Value::Null),
+            },
+            Tok::Punct('?') => Expr::Bind("?".to_string()),
             Tok::Punct('(') => {
                 if self.is_kw("SELECT") {
                     // '(' already consumed: skip to its match.

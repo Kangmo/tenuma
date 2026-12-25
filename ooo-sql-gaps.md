@@ -1,0 +1,141 @@
+# SQL syntax gaps — oracle-rust vs Oracle SQL reference
+
+Reference used: `work/OracleSQL.g4` (the only SQL syntax spec in the repo).
+No HTML syntax document was found in the repo or `$HOME` (searched 2026-12-25);
+if Larry supplied an HTML reference (e.g. Oracle SQL Language Reference
+pages), re-run this audit against it. Where the hand-written parser
+(`src/sql/`) already exceeds the stale `.g4`, that is noted as such.
+
+Status legend: **missing** = parse error / silently wrong; **partial** =
+subset only; **done** = implemented and tested.
+
+## 1. Lexer (`src/sql/lexer.rs`)
+
+| Feature | Status | Gap |
+|---|---|---|
+| Quoted identifiers `"Name"` (case-sensitive) | missing | lexer treats `"` as a stray punct; no `Tok::QuotedIdent` |
+| Hex numeric literals `0x…` (in `.g4`) | missing | lexed as `Number(0)` + ident `X…` |
+| Scientific notation `1.5e3` | missing | `e3` lexed as separate ident |
+| `/* … */` block comments | missing | only `--` line comments |
+| Date/time literals `DATE '…'`, `TIMESTAMP '…'` | partial | parsed, but stored as plain `Text`, not a date type |
+| Unicode / national char sets (`N'…'`) | missing | no `N` prefix handling |
+
+## 2. SELECT core (`src/sql/parser.rs`, `src/mlir.rs`)
+
+| Feature | Status | Gap |
+|---|---|---|
+| Subqueries (scalar, `IN (SELECT…)`, `EXISTS`, FROM-subquery) | missing | explicitly rejected: `ORA-00936` in `atom`/`parse_in` |
+| `WITH` (CTE, incl. recursive) | missing | `Statement::Error` stub in `Parser::parse` |
+| `CONNECT BY` / hierarchical queries | missing | no parser or executor support |
+| `PIVOT` / `UNPIVOT` | missing | no parser support |
+| `MODEL` clause | missing | no parser support |
+| Window functions `OVER (PARTITION BY … ORDER BY …)` | missing | `OVER`/`PARTITION`/`ROW_NUMBER` tokens exist only in `.g4`; parser has no `OVER` handling |
+| `ROWNUM` pseudo-column | missing | falls through as an ordinary column reference |
+| `FETCH FIRST n ROWS [WITH TIES]` | partial | `FETCH FIRST/NEXT n ROWS ONLY` works; `WITH TIES`, `OFFSET … ROWS`, `PERCENT` missing |
+| `ORDER BY … NULLS FIRST/LAST` | missing | ASC/DESC only |
+| `ORDER BY` on expressions / alias only | partial | name or position; arbitrary expressions evaluated via `default_col_name` (fragile) |
+| `GROUP BY` grouping sets (`GROUPING SETS`, `ROLLUP`, `CUBE`) | missing | plain list only |
+| `HAVING` without `GROUP BY` | done | supported |
+| `DISTINCT` on aggregates (`COUNT(DISTINCT x)`) | missing | `is_agg`/`eval_agg` count all rows |
+| `SELECT … INTO` (PL/SQL) | missing | no parser support |
+| `FOR UPDATE [NOWAIT\|SKIP LOCKED]` | partial | flag parsed, ignored by executor |
+| `SAMPLE` / `TABLESAMPLE` | missing | no parser support |
+| Lateral / `LATERAL VIEW`, table functions `TABLE(...)` | missing | `table_ref` takes plain names only |
+| `VALUES` as a query source | missing | `VALUES` only parsed after `INSERT` |
+
+## 3. Joins & set operators
+
+| Feature | Status | Gap |
+|---|---|---|
+| `ON` with arbitrary boolean expression | partial | only single `lhs = rhs` column equality (`col_ref = col_ref`) |
+| `USING (a, b)` multi-column | partial | single column only |
+| `NATURAL JOIN` | missing | no parser branch |
+| `JOIN … ON` with mixed AND/OR conditions | missing | see above |
+| Set operators `UNION [ALL]`, `INTERSECT`, `MINUS`, `EXCEPT` | done | implemented in `exec_stmt` Compound branch |
+| Parenthesized compound queries `(SELECT …) UNION (SELECT …)` | missing | `parse_select` has no parenthesized-query entry |
+| Set op with `ORDER BY`/`LIMIT` on the compound | partial | order/limit parsed per-branch only |
+
+## 4. Expressions & predicates
+
+| Feature | Status | Gap |
+|---|---|---|
+| `IN (list)` / `NOT IN` | done | list form only; subquery form rejected |
+| `LIKE` / `NOT LIKE [ESCAPE]` | done | supported |
+| `BETWEEN` / `NOT BETWEEN` | done | supported |
+| `IS [NOT] NULL`, `IS [NOT] DISTINCT FROM` | partial | NULL only; `IS DISTINCT FROM` missing |
+| `EXISTS (subquery)` | missing | subquery rejection |
+| `ANY` / `ALL` / `SOME` quantified comparisons | missing | no parser support |
+| `||` concatenation | done | via `Op`/`Bin` |
+| Modulo `%`, exponent `**`/`POWER` | missing | `%` lexed as punct, not an operator |
+| `CASE WHEN … THEN … ELSE … END`, `CASE expr WHEN …` | missing | no parser branch at all |
+| `DECODE(...)` | missing | in `.g4`; falls to `eval_call` default → `NULL` |
+| `NULLIF`, `COALESCE`, `NVL`, `NVL2` | partial | COALESCE/NVL done; NULLIF/NVL2 → `NULL` |
+| Bind variables `:name`, `?` | missing | `.g4` has them; parser treats `:`/`?` as stray punct |
+| Three-valued logic | done | `truthy()` + UNKNOWN never passes WHERE |
+
+## 5. Scalar functions (`eval_call` in `src/sql/mod.rs`)
+
+Implemented: `UPPER`, `LOWER`, `TRIM`, `LENGTH`, `ABS`, `MOD`, `ROUND`,
+`SUBSTR`, `NVL`, `COALESCE`, `SYSDATE`/`CURRENT_DATE`/`CURRENT_TIMESTAMP`
+(all date functions return a text timestamp, not a date value).
+
+Missing (all silently evaluate to `NULL` via the `_` arm — a correctness
+trap, not a parse error): `DECODE`, `NULLIF`, `NVL2`, `TO_CHAR`, `TO_DATE`,
+`TO_NUMBER`, `FLOOR`, `CEIL`, `TRUNC`, `POWER`, `SQRT`, `LPAD`/`RPAD`,
+`INSTR`, `REPLACE`, `REGEXP_*`, `CHR`, `ASCII`, `INITCAP`, `TRANSLATE`,
+`GREATEST`/`LEAST`, `ADD_MONTHS`, `MONTHS_BETWEEN`, `NEXT_DAY`, `LAST_DAY`,
+`EXTRACT`, `CAST`/`CONVERT`, `SYS_CONTEXT`, `USER`, `UID`, `SYSDATE` with
+timezone, `DBMS_*` packages.
+
+Aggregates implemented: `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`.
+Missing: `STDDEV`/`VARIANCE`, `LISTAGG`, `XMLAGG`, `MEDIAN`, `CORR`,
+`REGR_*`, `COUNT(DISTINCT …)` (see §2).
+
+## 6. DML
+
+| Feature | Status | Gap |
+|---|---|---|
+| `INSERT INTO … VALUES (…)` multi-row | done | supported |
+| `INSERT INTO … SELECT …` | missing | `values_list` only parses parenthesized rows |
+| `INSERT … RETURNING` | missing | no parser support |
+| `INSERT ALL` / `INSERT FIRST` | missing | no parser support |
+| `UPDATE … SET … WHERE` | done | supported |
+| `UPDATE` with `FROM` join / subquery | missing | plain table only |
+| `DELETE … WHERE` | done | supported |
+| `DELETE` with `USING` / join | missing | no parser support |
+| `MERGE INTO … USING … ON … WHEN MATCHED/NOT MATCHED` | missing | no parser branch |
+| `TRUNCATE TABLE` | missing | `TRUNCATE` token only in `.g4` |
+| `SAVEPOINT` / `SET TRANSACTION` | missing | `COMMIT`/`ROLLBACK` only |
+
+## 7. DDL
+
+| Feature | Status | Gap |
+|---|---|---|
+| `CREATE TABLE` (columns, types, lengths) | partial | constraints skipped wholesale (`skip_until_comma_or_paren`); `PRIMARY KEY`, `UNIQUE`, `NOT NULL`, `DEFAULT`, `CHECK`, `REFERENCES` parsed-and-discarded, never enforced |
+| `CREATE TABLE … AS SELECT` | missing | no parser support |
+| `CREATE INDEX` | partial | single column only; no `UNIQUE`, `ON` expression, `USING BTREE` |
+| `ALTER TABLE ADD COLUMN` | partial | add-column only; `DROP`/`MODIFY`/`RENAME` missing |
+| `DROP TABLE` | partial | no `IF EXISTS` / `CASCADE CONSTRAINTS` |
+| `CREATE VIEW` / `DROP VIEW` | missing | `VIEW` token only in `.g4` |
+| `CREATE SEQUENCE` | missing | no parser or store support |
+| `CREATE SYNONYM`, `CREATE TYPE`, `CREATE PROCEDURE/FUNCTION` | missing | no parser support |
+| `GRANT` / `REVOKE` / `COMMENT ON` | missing | tokens only in `.g4` |
+| `CREATE DATABASE` / `DROP DATABASE` | done (nonstandard) | implemented in `exec_stmt`; not Oracle syntax |
+
+## 8. Session / utility
+
+| Feature | Status | Gap |
+|---|---|---|
+| `DESCRIBE` / `DESC` / `SHOW` | partial | store-backed `Describe`/`Show` stubs; no `SHOW SESSION`, `SHOW ERRORS` |
+| `SELECT … FROM DUAL` | done | implicit DUAL when no FROM |
+| Error reporting | partial | parse failures degrade to `Statement::Empty` (`"Empty"`) in many branches instead of an `ORA-…` message |
+
+## Priority order (suggested next milestones)
+
+1. **Correctness traps first**: unknown function → `NULL` silently (§5);
+   parse-failure → `Empty` (§8). Both mask user errors.
+2. **Subqueries + `WITH`** (§2, §4) — the largest real-world gap.
+3. **`CASE` / `DECODE` / `NULLIF` / `CAST` / `TO_CHAR`** (§4–5).
+4. **`INSERT … SELECT` + `MERGE`** (§6); **constraint enforcement** (§7).
+5. **Window functions + `ROWNUM` + `FETCH … WITH TIES`** (§2).
+6. **DDL completion**: views, sequences, `ALTER … DROP/MODIFY`, `TRUNCATE`.

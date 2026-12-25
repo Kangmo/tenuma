@@ -44,6 +44,13 @@ pub enum Expr {
     Between { expr: Box<Expr>, lo: Box<Expr>, hi: Box<Expr>, negated: bool },
     /// `expr IS [NOT] NULL`.
     IsNull { expr: Box<Expr>, negated: bool },
+    /// `CASE [base] WHEN v THEN r ... [ELSE r] END` (base None = searched CASE).
+    Case { base: Option<Box<Expr>>, whens: Vec<(Expr, Expr)>, else_: Option<Box<Expr>> },
+    /// `CAST(expr AS type)` — type is the uppercased target type name.
+    Cast { expr: Box<Expr>, ty: String },
+    /// Bind variable `:name` or `?` — no bindings are supplied in this clone,
+    /// so it evaluates to NULL (Oracle would raise ORA-01008 at runtime).
+    Bind(String),
 }
 
 impl fmt::Display for Value { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "{}", self.to_text()) } }
@@ -59,6 +66,16 @@ impl fmt::Display for Expr {
             Expr::Like { expr, pattern, negated, .. } => write!(f, "{}{}LIKE {}", expr, if *negated { " NOT" } else { "" }, pattern),
             Expr::Between { expr, lo, hi, negated } => write!(f, "{}{}BETWEEN {} AND {}", expr, if *negated { " NOT" } else { "" }, lo, hi),
             Expr::IsNull { expr, negated } => write!(f, "{} IS {}NULL", expr, if *negated { "NOT " } else { "" }),
+            Expr::Case { base, whens, else_ } => {
+                let mut out = String::from("CASE");
+                if let Some(b) = base { out.push_str(&format!(" {}", b)); }
+                for (w, r) in whens { out.push_str(&format!(" WHEN {} THEN {}", w, r)); }
+                if let Some(e) = else_ { out.push_str(&format!(" ELSE {}", e)); }
+                out.push_str(" END");
+                write!(f, "{}", out)
+            }
+            Expr::Cast { expr, ty } => write!(f, "CAST({} AS {})", expr, ty),
+            Expr::Bind(n) => write!(f, ":{}", n),
         }
     }
 }
