@@ -570,6 +570,7 @@ pub fn eval(expr: &Expr, row: &RowCtx) -> Value {
         }
         Expr::Cast { expr, ty } => cast_value(&eval(expr, row), ty),
         Expr::Bind(_) => Value::Null,
+        Expr::Subquery(_) | Expr::InSubquery { .. } | Expr::Exists(_) => Value::Null,
     }
 }
 
@@ -786,6 +787,7 @@ mod tests {
             limit: None,
             distinct: false,
             for_update: false,
+            derived: vec![],
         }
     }
 
@@ -817,6 +819,7 @@ mod tests {
             limit: None,
             distinct: false,
             for_update: false,
+            derived: vec![],
         }, &mut st);
         assert!(out.contains("1 rows selected"), "got: {}", out);
         assert!(out.contains("2"), "got: {}", out);
@@ -866,6 +869,7 @@ mod tests {
             limit: None,
             distinct: false,
             for_update: false,
+            derived: vec![],
         }, &mut st);
         assert!(out.contains("1 rows selected.") && out.contains("x") && out.contains("1"), "got: {}", out);
         let _ = std::fs::remove_dir_all(root);
@@ -903,6 +907,7 @@ mod tests {
             limit: None,
             distinct: false,
             for_update: false,
+            derived: vec![],
         }, &mut st);
         assert!(out.contains("1 rows selected"), "got: {}", out);
         assert!(out.contains("Acme"), "join missing Acme got: {}", out);
@@ -956,6 +961,36 @@ mod tests {
         assert!(out.contains("ORA-00911"), "trailing junk must error, got: {}", out);
         let out = run_sql_with("FROBNICATE TABLE t", &mut st);
         assert!(out.contains("ORA-00900"), "bad statement must error, got: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+
+    #[test]
+    fn m11_subqueries_and_ctes() {
+        let root = "work/test-m11-subq";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        // scalar subquery in WHERE
+        let out = run_sql_with("SELECT name FROM emp WHERE sal = (SELECT MAX(sal) FROM emp)", &mut st);
+        assert!(out.contains("carol") && !out.contains("alice"), "scalar subquery: {}", out);
+        // IN (subquery)
+        let out = run_sql_with("SELECT name FROM emp WHERE dept IN (SELECT dept FROM emp WHERE sal > 150)", &mut st);
+        assert!(out.contains("alice") && out.contains("bob") && out.contains("carol"), "IN subquery: {}", out);
+        // EXISTS
+        let out = run_sql_with("SELECT name FROM emp WHERE EXISTS (SELECT 1 FROM emp e2 WHERE e2.id = emp.id AND e2.sal > 150)", &mut st);
+        // correlated reference is unsupported; plain EXISTS must still work:
+        let out = run_sql_with("SELECT name FROM emp WHERE EXISTS (SELECT 1 FROM emp WHERE sal > 250)", &mut st);
+        assert!(out.contains("alice") && out.contains("carol"), "EXISTS: {}", out);
+        // derived table in FROM
+        let out = run_sql_with("SELECT id, name FROM (SELECT * FROM emp WHERE sal > 150) hi ORDER BY id", &mut st);
+        assert!(out.contains("bob") && out.contains("carol") && !out.contains("alice"), "derived table: {}", out);
+        // WITH (CTE)
+        let out = run_sql_with("WITH rich AS (SELECT * FROM emp WHERE sal > 150) SELECT id, name FROM rich ORDER BY id", &mut st);
+        assert!(out.contains("bob") && out.contains("carol") && !out.contains("alice"), "CTE: {}", out);
+        // scalar subquery returning >1 row -> ORA-01427
+        let out = run_sql_with("SELECT name FROM emp WHERE sal = (SELECT sal FROM emp)", &mut st);
+        assert!(out.contains("ORA-01427"), "multi-row scalar subquery must error: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1142,9 +1177,9 @@ mod tests {
         assert!(out.contains("ID") && out.contains("NAME") && out.contains("SAL"), "describe: {}", out);
         let out = run_sql_with("SHOW TABLES", &mut st);
         assert!(out.contains("T"), "show tables: {}", out);
-        // subquery rejection -> Statement::Error message
+        // IN (subquery) now resolves and matches the inserted row
         let out = run_sql_with("SELECT * FROM t WHERE id IN (SELECT id FROM t)", &mut st);
-        assert!(out.contains("ORA-00936"), "subquery error: {}", out);
+        assert!(out.contains("1 rows selected") && out.contains("x"), "IN subquery: {}", out);
         // missing table -> ORA-00942
         let out = run_sql_with("SELECT * FROM nope", &mut st);
         assert!(out.contains("ORA-00942"), "missing table: {}", out);

@@ -51,6 +51,13 @@ pub enum Expr {
     /// Bind variable `:name` or `?` — no bindings are supplied in this clone,
     /// so it evaluates to NULL (Oracle would raise ORA-01008 at runtime).
     Bind(String),
+    /// Scalar subquery `(SELECT ...)` — resolved to a literal by the executor
+    /// before row evaluation (correlated subqueries are not supported).
+    Subquery(Box<Statement>),
+    /// `expr [NOT] IN (SELECT ...)` — resolved to a list `In` by the executor.
+    InSubquery { expr: Box<Expr>, subquery: Box<Statement>, negated: bool },
+    /// `EXISTS (SELECT ...)` — resolved to a boolean literal by the executor.
+    Exists(Box<Statement>),
 }
 
 impl fmt::Display for Value { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "{}", self.to_text()) } }
@@ -76,6 +83,9 @@ impl fmt::Display for Expr {
             }
             Expr::Cast { expr, ty } => write!(f, "CAST({} AS {})", expr, ty),
             Expr::Bind(n) => write!(f, ":{}", n),
+            Expr::Subquery(_) => write!(f, "(SELECT ...)"),
+            Expr::InSubquery { negated, .. } => write!(f, "{}{}IN (SELECT ...)", if *negated { "NOT " } else { "" }, ""),
+            Expr::Exists(_) => write!(f, "EXISTS (SELECT ...)"),
         }
     }
 }
@@ -113,6 +123,10 @@ pub enum Statement {
         limit: Option<i64>,
         distinct: bool,
         for_update: bool,
+        /// Derived tables / CTEs materialized before this query runs:
+        /// (name, defining query). Includes FROM `(SELECT ...) alias` and
+        /// `WITH name AS (...)`.
+        derived: Vec<(String, Box<Statement>)>,
     },
     /// Compound query: `left <op> [ALL] right` (UNION / INTERSECT / MINUS / EXCEPT).
     Compound { op: String, all: bool, left: Box<Statement>, right: Box<Statement> },

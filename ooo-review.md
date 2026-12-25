@@ -147,3 +147,23 @@ Mental trace (all callers/callees):
   functions in GROUP BY projections evaluate on the group's first row.
 - Tests: `m11_case_decode_and_functions`, `m11_unknown_function_and_junk_are_errors`
   (20/20 green). Callers of `eval`/`eval_call` unchanged in signature.
+
+## M11b — subqueries, derived tables, CTEs
+
+Mental trace:
+- AST: `Expr::Subquery` / `InSubquery` / `Exists`; `Statement::Select.derived`
+  (name + defining query). All Select constructions updated (parser + tests).
+- Parser: `parse_select_query` factors the set-operator chain out of
+  `parse_stmt` so subqueries/CTEs reuse it; `atom` '(' SELECT → Subquery;
+  `parse_in` SELECT → InSubquery; `predicate` EXISTS; `parse_table_source`
+  handles `(SELECT ...) alias` in all FROM/JOIN positions; `parse_with`
+  attaches CTEs to the main query's `derived` list (recursive rejected).
+- Executor: `select_rows` materializes `derived` tables into the store in
+  definition order and removes them on every exit path (closure-wrapped).
+  `resolve_subqueries` rewrites Subquery/InSubquery/Exists into literals
+  before row evaluation (eval has no store access); scalar subqueries
+  enforce single row/column (ORA-01427/01425). Unresolved subqueries in
+  INSERT/UPDATE/DELETE still evaluate to NULL (eval arm).
+- Tests: `m11_subqueries_and_ctes` (scalar, IN, EXISTS, derived, WITH,
+  multi-row error); updated `surface_insert_cols_describe_show_error`
+  (IN subquery now succeeds). 21/21 green.

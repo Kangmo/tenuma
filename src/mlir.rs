@@ -12,7 +12,7 @@
 // queries (UNION / INTERSECT / MINUS / EXCEPT, with ALL multiset semantics).
 
 use crate::sql as sqlmod;
-use crate::sql::ast::{Column, ColTy, Expr, JoinSpec, Statement, Value};
+use crate::sql::ast::{Column, ColTy, Expr, JoinSpec, Statement, Table, Value};
 use crate::store::Store;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -258,13 +258,106 @@ fn expand_select(cols: &[String], exprs: &[Expr], col_defs: &[Column], tabs: &[S
 
 /// Execute a SELECT (or compound query) to output columns + rows, or an
 /// Oracle-style error message.
+/// Resolve subqueries in an expression tree to plain literals/lists before
+/// row evaluation (eval has no store access). Scalar subqueries must return
+/// at most one row with one column; IN-subqueries reduce to an `In` list;
+/// EXISTS becomes a boolean literal. Correlated subqueries are not
+/// supported: outer references surface as ORA-00904 from the inner query.
+fn resolve_subqueries(expr: &Expr, store: &mut Store) -> Result<Expr, String> {
+    match expr {
+        Expr::Subquery(query) => {
+            let (_cols, rows) = select_rows(store, query)?;
+            if rows.len() > 1 { return Err("ORA-01427: single-row subquery returns more than one row".to_string()); }
+            let row = rows.first();
+            match row {
+                None => Ok(Expr::Lit(Value::Null)),
+                Some(r) if r.len() != 1 => Err("ORA-01425: single-row subquery returns more than one column".to_string()),
+                Some(r) => Ok(Expr::Lit(r[0].clone())),
+            }
+        }
+        Expr::InSubquery { expr, subquery, negated } => {
+            let (_cols, rows) = select_rows(store, subquery)?;
+            let list = rows.iter().map(|r| Expr::Lit(r.first().cloned().unwrap_or(Value::Null))).collect();
+            Ok(Expr::In { expr: resolve_subqueries(expr, store)?.into(), list, negated: *negated })
+        }
+        Expr::Exists(query) => {
+            let (_cols, rows) = select_rows(store, query)?;
+            Ok(Expr::Lit(Value::Bool(!rows.is_empty())))
+        }
+        Expr::Bin { op, left, right } => Ok(Expr::Bin {
+            op: op.clone(),
+            left: Box::new(resolve_subqueries(left, store)?),
+            right: Box::new(resolve_subqueries(right, store)?),
+        }),
+        Expr::Un { op, inner } => Ok(Expr::Un { op: op.clone(), inner: Box::new(resolve_subqueries(inner, store)?) }),
+        Expr::Call { name, args } => Ok(Expr::Call {
+            name: name.clone(),
+            args: args.iter().map(|a| resolve_subqueries(a, store)).collect::<Result<Vec<_>, _>>()?,
+        }),
+        Expr::Case { base, whens, else_ } => Ok(Expr::Case {
+            base: match base { Some(b) => Some(Box::new(resolve_subqueries(b, store)?)), None => None },
+            whens: { let mut out = Vec::with_capacity(whens.len());
+                     for (w, r) in whens { out.push((resolve_subqueries(w, store)?, resolve_subqueries(r, store)?)); }
+                     out },
+            else_: match else_ { Some(e) => Some(Box::new(resolve_subqueries(e, store)?)), None => None },
+        }),
+        Expr::Cast { expr, ty } => Ok(Expr::Cast { expr: Box::new(resolve_subqueries(expr, store)?), ty: ty.clone() }),
+        Expr::In { expr, list, negated } => Ok(Expr::In {
+            expr: Box::new(resolve_subqueries(expr, store)?),
+            list: list.iter().map(|a| resolve_subqueries(a, store)).collect::<Result<Vec<_>, _>>()?,
+            negated: *negated,
+        }),
+        Expr::Like { expr, pattern, escape, negated } => Ok(Expr::Like {
+            expr: Box::new(resolve_subqueries(expr, store)?),
+            pattern: Box::new(resolve_subqueries(pattern, store)?),
+            escape: match escape { Some(e) => Some(Box::new(resolve_subqueries(e, store)?)), None => None },
+            negated: *negated,
+        }),
+        Expr::Between { expr, lo, hi, negated } => Ok(Expr::Between {
+            expr: Box::new(resolve_subqueries(expr, store)?),
+            lo: Box::new(resolve_subqueries(lo, store)?),
+            hi: Box::new(resolve_subqueries(hi, store)?),
+            negated: *negated,
+        }),
+        Expr::IsNull { expr, negated } => Ok(Expr::IsNull { expr: Box::new(resolve_subqueries(expr, store)?), negated: *negated }),
+        other => Ok(other.clone()),
+    }
+}
+
 pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, Vec<Vec<Value>>), String> {
     match stmt {
-        Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update } => {
+        Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived } => {
             let _ = for_update; // parsed; row locking is out of scope for the clone
-            let (rows, col_defs, tabs) = build_base(store, tables, joins)?;
-            let (out_cols, proj) = expand_select(cols, select_exprs, &col_defs, &tabs)?;
-            let need_group = !group_by.is_empty() || having.is_some() || proj.iter().any(sqlmod::has_agg);
+            // Materialize derived tables / CTEs in definition order, then run
+            // the query; materialized tables are removed on every exit path.
+            let mut materialized: Vec<String> = Vec::new();
+            let result = (|| -> Result<(Vec<String>, Vec<Vec<Value>>), String> {
+                for (name, query) in derived {
+                    let (dcols, drows) = select_rows(store, query)?;
+                    let dcol_defs: Vec<Column> = dcols.iter().map(|c| {
+                        let ty = drows.iter().find_map(|r| r.first().and_then(|v| match v { Value::Int(_) => Some(ColTy::Int), Value::Float(_) => Some(ColTy::Float), _ => None })).unwrap_or(ColTy::Text);
+                        Column { name: c.clone(), ty, len: 0 }
+                    }).collect();
+                    store.db.tables.retain(|t| !t.name.eq_ignore_ascii_case(name));
+                    store.db.tables.push(crate::sql::ast::Table { name: name.clone(), cols: dcol_defs, rows: drows });
+                    materialized.push(name.clone());
+                }
+                let where_expr = match where_expr {
+                    Some(w) => Some(resolve_subqueries(w, store)?),
+                    None => None,
+                };
+                let (rows, col_defs, tabs) = build_base(store, tables, joins)?;
+                let (out_cols, proj_raw) = expand_select(cols, select_exprs, &col_defs, &tabs)?;
+                let mut proj = Vec::with_capacity(proj_raw.len());
+                for e in proj_raw { proj.push(resolve_subqueries(&e, store)?); }
+                let mut resolved_group_by = Vec::with_capacity(group_by.len());
+                for g in group_by { resolved_group_by.push(resolve_subqueries(g, store)?); }
+                let group_by = resolved_group_by;
+                let having = match having {
+                    Some(h) => Some(resolve_subqueries(h, store)?),
+                    None => None,
+                };
+                let need_group = !group_by.is_empty() || having.is_some() || proj.iter().any(sqlmod::has_agg);
             let mut ops = Vec::new();
             let mut scan = new_op(OpKind::Scan);
             scan.table = tables.first().cloned().unwrap_or_else(|| "DUAL".into());
@@ -318,6 +411,11 @@ pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, 
             }
             let res = execute_ops(store, &mut ops);
             Ok((out_cols, res.rows))
+            })();
+            for name in &materialized {
+                store.db.tables.retain(|t| !t.name.eq_ignore_ascii_case(name));
+            }
+            result
         }
         Statement::Compound { op, all, left, right } => {
             let (lc, lr) = select_rows(store, left)?;
