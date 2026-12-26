@@ -109,6 +109,10 @@ pub enum Expr {
     InSubquery { expr: Box<Expr>, subquery: Box<Statement>, negated: bool },
     /// `EXISTS (SELECT ...)` — resolved to a boolean literal by the executor.
     Exists(Box<Statement>),
+    /// `left <op> ANY|ALL (SELECT ...)` — resolved to QuantifiedValues.
+    Quantified { op: String, left: Box<Expr>, subquery: Box<Statement>, all: bool },
+    /// Quantified comparison after the subquery has been resolved to values.
+    QuantifiedValues { op: String, left: Box<Expr>, values: Vec<Value>, all: bool },
     /// `func(args) OVER (PARTITION BY ... ORDER BY ...)` — window function.
     /// Frame clauses are parsed and ignored: aggregates use the whole
     /// partition (Oracle's default for ROWS/RANGE UNBOUNDED PRECEDING rows
@@ -143,6 +147,8 @@ impl fmt::Display for Expr {
             Expr::Subquery(_) => write!(f, "(SELECT ...)"),
             Expr::InSubquery { negated, .. } => write!(f, "{}{}IN (SELECT ...)", if *negated { "NOT " } else { "" }, ""),
             Expr::Exists(_) => write!(f, "EXISTS (SELECT ...)"),
+            Expr::Quantified { op, left, all, .. } => write!(f, "{} {} {} (SELECT ...)", left, op, if *all { "ALL" } else { "ANY" }),
+            Expr::QuantifiedValues { op, left, values, all } => write!(f, "{} {} {} ({})", left, op, if *all { "ALL" } else { "ANY" }, values.len()),
             Expr::Window { func, args, partition_by, order_by } => {
                 let mut out = format!("{}({}) OVER (", func, args.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(", "));
                 if !partition_by.is_empty() { out.push_str(&format!("PARTITION BY {}", partition_by.iter().map(|e| e.to_string()).collect::<Vec<_>>().join(", "))); }
@@ -195,6 +201,9 @@ pub enum Statement {
     /// `CREATE TABLE name AS SELECT ...` — columns and rows from the query.
     CreateTableAs(String, Box<Statement>),
     Insert(String, Vec<String>, Vec<Vec<Expr>>),
+    /// `INSERT ... VALUES (...) RETURNING expr [, ...] INTO ...` (INTO skipped;
+    /// returning values are printed after the row count).
+    InsertReturning(String, Vec<String>, Vec<Vec<Expr>>, Vec<Expr>),
     /// `INSERT INTO t [(cols)] SELECT ...` — rows come from a query.
     InsertSelect(String, Vec<String>, Box<Statement>),
     /// `MERGE INTO target [alias] USING source [alias] ON cond` with optional

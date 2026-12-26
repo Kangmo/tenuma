@@ -316,3 +316,30 @@ Mental trace:
   (oldest first, same-name replaces); rollback restores and drops later
   savepoints, unknown name is ORA-01086.
 - Tests: `m11_compounds_views_savepoints_natural`. 29/29 green.
+
+## M11k — quantified comparisons, MEDIAN/LISTAGG, date & string functions, INSERT ... RETURNING
+
+Mental trace:
+- Parser: comparison level detects `ANY`/`SOME`/`ALL` after a comparison
+  operator followed by `(SELECT ...)` and builds `Expr::Quantified`.
+  `EXTRACT(part FROM expr)` is special-cased in `atom` (the part name is a
+  literal tag, not an expression) and lowered to a two-argument `EXTRACT`
+  call. `INSERT ... VALUES ... RETURNING` parses the returning expressions
+  and skips the `INTO` targets.
+- Executor: `resolve_subqueries` materializes a quantified subquery's first
+  column into `Expr::QuantifiedValues`; `eval` applies three-valued logic
+  (ANY decided by one TRUE, ALL by one FALSE, UNKNOWN only when no decisive
+  comparison exists; empty set: ALL true, ANY false).
+- Aggregates: `MEDIAN` sorts the numeric values (mean of the two middles
+  for even counts); `LISTAGG` joins values in row order with the delimiter
+  argument. Both joined `is_agg`.
+- Scalar: `TRANSLATE` maps characters positionally (past the end of the
+  target string deletes), `ADD_MONTHS` clamps the day to the target month's
+  length, `MONTHS_BETWEEN` returns whole months when the day-of-month
+  matches and otherwise uses Oracle's 31-day partial-month approximation,
+  `EXTRACT` reads year/month/day/hour/minute/second from the text date form,
+  `USER` is `SYS` and `UID` is `0`.
+- `insert_values` helper extracted from the `Insert` arm (validate all rows
+  before writing any) and reused by `InsertReturning`, which evaluates the
+  returning expressions against each inserted row.
+- Tests: `m11_quantified_functions_returning`. 30/30 green.

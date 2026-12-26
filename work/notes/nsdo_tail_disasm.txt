@@ -1,0 +1,1385 @@
+
+/home/kmkim/projs/oracle-rust/work/oracle-bin/dbms/opt/oracle/product/23ai/dbhomeFree/bin/oracle:     file format elf64-x86-64
+
+
+Disassembly of section text.hot:
+
+0000000018968000 <nsdo+0x7bf0>:
+    18968000:	3e 73 72             	jae,pt 18968075 <nsdo+0x7c65>
+    18968003:	68 09 04 00 00       	push   $0x409
+    18968008:	4c 8d 15 35 ac 69 03 	lea    0x369ac35(%rip),%r10        # 1c002c44 <nsdoattnmsg.8210.0.8+0x28>
+    1896800f:	4c 8d 1d 26 ac 69 03 	lea    0x369ac26(%rip),%r11        # 1c002c3c <nsdoattnmsg.8210.0.8+0x20>
+    18968016:	41 52                	push   %r10
+    18968018:	41 53                	push   %r11
+    1896801a:	ff b5 00 fc ff ff    	push   -0x400(%rbp)
+    18968020:	4c 8d 9d 28 fc ff ff 	lea    -0x3d8(%rbp),%r11
+    18968027:	49 8b 33             	mov    (%r11),%rsi
+    1896802a:	41 8b 53 c0          	mov    -0x40(%r11),%edx
+    1896802e:	41 8b 4b c4          	mov    -0x3c(%r11),%ecx
+    18968032:	45 8b 43 c8          	mov    -0x38(%r11),%r8d
+    18968036:	4c 8b 8d d0 fb ff ff 	mov    -0x430(%rbp),%r9
+    1896803d:	e8 9e a1 4a ed       	call   5e121e0 <dbgtCtrl_intEvalTraceFilters>
+    18968042:	48 83 c4 20          	add    $0x20,%rsp
+    18968046:	85 c0                	test   %eax,%eax
+    18968048:	75 2b                	jne    18968075 <nsdo+0x7c65>
+    1896804a:	48 8b bd e0 fb ff ff 	mov    -0x420(%rbp),%rdi
+    18968051:	48 85 ff             	test   %rdi,%rdi
+    18968054:	0f 85 b4 00 00 00    	jne    1896810e <nsdo+0x7cfe>
+    1896805a:	48 83 bd 28 fc ff ff 	cmpq   $0x0,-0x3d8(%rbp)
+    18968061:	00 
+    18968062:	0f 84 a6 00 00 00    	je     1896810e <nsdo+0x7cfe>
+    18968068:	f6 85 f8 fb ff ff 04 	testb  $0x4,-0x408(%rbp)
+    1896806f:	0f 84 99 00 00 00    	je     1896810e <nsdo+0x7cfe>
+    18968075:	48 83 c4 90          	add    $0xffffffffffffff90,%rsp
+    18968079:	48 8d 3d bc ab 69 03 	lea    0x369abbc(%rip),%rdi        # 1c002c3c <nsdoattnmsg.8210.0.8+0x20>
+    18968080:	49 89 e0             	mov    %rsp,%r8
+    18968083:	33 c0                	xor    %eax,%eax
+    18968085:	4c 8d 0d 74 cf c0 05 	lea    0x5c0cf74(%rip),%r9        # 1e575000 <nstrcarray>
+    1896808c:	48 8d 8d e0 fb ff ff 	lea    -0x420(%rbp),%rcx
+    18968093:	0f 10 01             	movups (%rcx),%xmm0
+    18968096:	0f 10 49 10          	movups 0x10(%rcx),%xmm1
+    1896809a:	0f 10 51 20          	movups 0x20(%rcx),%xmm2
+    1896809e:	0f 10 59 30          	movups 0x30(%rcx),%xmm3
+    189680a2:	0f 10 61 40          	movups 0x40(%rcx),%xmm4
+    189680a6:	0f 10 69 50          	movups 0x50(%rcx),%xmm5
+    189680aa:	48 8b 49 60          	mov    0x60(%rcx),%rcx
+    189680ae:	49 8b b1 f8 06 00 00 	mov    0x6f8(%r9),%rsi
+    189680b5:	49 8d 10             	lea    (%r8),%rdx
+    189680b8:	0f 11 02             	movups %xmm0,(%rdx)
+    189680bb:	0f 11 4a 10          	movups %xmm1,0x10(%rdx)
+    189680bf:	0f 11 52 20          	movups %xmm2,0x20(%rdx)
+    189680c3:	0f 11 5a 30          	movups %xmm3,0x30(%rdx)
+    189680c7:	0f 11 62 40          	movups %xmm4,0x40(%rdx)
+    189680cb:	0f 11 6a 50          	movups %xmm5,0x50(%rdx)
+    189680cf:	48 89 4a 60          	mov    %rcx,0x60(%rdx)
+    189680d3:	e8 28 69 b0 fe       	call   1746ea00 <nlddwrite>
+    189680d8:	48 83 c4 70          	add    $0x70,%rsp
+    189680dc:	eb 30                	jmp    1896810e <nsdo+0x7cfe>
+    189680de:	f6 45 a0 01          	testb  $0x1,-0x60(%rbp)
+    189680e2:	74 2a                	je     1896810e <nsdo+0x7cfe>
+    189680e4:	48 8b 4d 98          	mov    -0x68(%rbp),%rcx
+    189680e8:	80 79 08 06          	cmpb   $0x6,0x8(%rcx)
+    189680ec:	72 20                	jb     1896810e <nsdo+0x7cfe>
+    189680ee:	48 8d 0d 0b cf c0 05 	lea    0x5c0cf0b(%rip),%rcx        # 1e575000 <nstrcarray>
+    189680f5:	48 8d 35 40 ab 69 03 	lea    0x369ab40(%rip),%rsi        # 1c002c3c <nsdoattnmsg.8210.0.8+0x20>
+    189680fc:	33 c0                	xor    %eax,%eax
+    189680fe:	48 8b 7d 98          	mov    -0x68(%rbp),%rdi
+    18968102:	48 8b 91 f8 06 00 00 	mov    0x6f8(%rcx),%rdx
+    18968109:	e8 22 7e b0 fe       	call   1746ff30 <nldtwrite>
+    1896810e:	41 bc 44 00 00 00    	mov    $0x44,%r12d
+    18968114:	e9 55 89 ff ff       	jmp    18960a6e <nsdo+0x65e>
+    18968119:	f6 83 e8 01 00 00 04 	testb  $0x4,0x1e8(%rbx)
+    18968120:	75 52                	jne    18968174 <nsdo+0x7d64>
+    18968122:	f6 43 08 02          	testb  $0x2,0x8(%rbx)
+    18968126:	75 4c                	jne    18968174 <nsdo+0x7d64>
+    18968128:	48 83 bd b8 fc ff ff 	cmpq   $0x0,-0x348(%rbp)
+    1896812f:	00 
+    18968130:	74 42                	je     18968174 <nsdo+0x7d64>
+    18968132:	48 8b 85 a8 fc ff ff 	mov    -0x358(%rbp),%rax
+    18968139:	48 8d 93 a8 02 00 00 	lea    0x2a8(%rbx),%rdx
+    18968140:	4c 8b 12             	mov    (%rdx),%r10
+    18968143:	4c 8b 9d b8 fc ff ff 	mov    -0x348(%rbp),%r11
+    1896814a:	4c 8b 08             	mov    (%rax),%r9
+    1896814d:	4d 3b ca             	cmp    %r10,%r9
+    18968150:	4d 0f 42 d1          	cmovb  %r9,%r10
+    18968154:	4c 89 12             	mov    %r10,(%rdx)
+    18968157:	4d 29 53 30          	sub    %r10,0x30(%r11)
+    1896815b:	4c 8d 93 a8 02 00 00 	lea    0x2a8(%rbx),%r10
+    18968162:	4d 8b 0a             	mov    (%r10),%r9
+    18968165:	4c 89 08             	mov    %r9,(%rax)
+    18968168:	49 c7 02 00 00 00 00 	movq   $0x0,(%r10)
+    1896816f:	e9 7b 8e ff ff       	jmp    18960fef <nsdo+0xbdf>
+    18968174:	4c 8b 8d a8 fc ff ff 	mov    -0x358(%rbp),%r9
+    1896817b:	49 c7 01 00 00 00 00 	movq   $0x0,(%r9)
+    18968182:	e9 68 8e ff ff       	jmp    18960fef <nsdo+0xbdf>
+    18968187:	4c 8b 8d a8 fd ff ff 	mov    -0x258(%rbp),%r9
+    1896818e:	48 c7 85 a0 fd ff ff 	movq   $0x100,-0x260(%rbp)
+    18968195:	00 01 00 00 
+    18968199:	41 c6 01 00          	movb   $0x0,(%r9)
+    1896819d:	44 0f b7 93 ee 01 00 	movzwl 0x1ee(%rbx),%r10d
+    189681a4:	00 
+    189681a5:	41 f7 c2 00 04 00 00 	test   $0x400,%r10d
+    189681ac:	0f 84 2c 03 00 00    	je     189684de <nsdo+0x80ce>
+    189681b2:	48 8b bb 18 03 00 00 	mov    0x318(%rbx),%rdi
+    189681b9:	48 8d b5 d0 fb ff ff 	lea    -0x430(%rbp),%rsi
+    189681c0:	33 c9                	xor    %ecx,%ecx
+    189681c2:	48 8d 95 a0 fd ff ff 	lea    -0x260(%rbp),%rdx
+    189681c9:	4c 8b 4f 28          	mov    0x28(%rdi),%r9
+    189681cd:	48 83 c7 30          	add    $0x30,%rdi
+    189681d1:	41 ff 51 68          	call   *0x68(%r9)
+    189681d5:	89 85 d0 fc ff ff    	mov    %eax,-0x330(%rbp)
+    189681db:	83 bd d0 fc ff ff 00 	cmpl   $0x0,-0x330(%rbp)
+    189681e2:	75 0e                	jne    189681f2 <nsdo+0x7de2>
+    189681e4:	48 83 bd a0 fd ff ff 	cmpq   $0x0,-0x260(%rbp)
+    189681eb:	00 
+    189681ec:	0f 85 05 06 00 00    	jne    189687f7 <nsdo+0x83e7>
+    189681f2:	45 84 ed             	test   %r13b,%r13b
+    189681f5:	0f 84 a8 02 00 00    	je     189684a3 <nsdo+0x8093>
+    189681fb:	f6 45 a0 40          	testb  $0x40,-0x60(%rbp)
+    189681ff:	0f 84 6d 02 00 00    	je     18968472 <nsdo+0x8062>
+    18968205:	4c 8b 4d 98          	mov    -0x68(%rbp),%r9
+    18968209:	45 33 d2             	xor    %r10d,%r10d
+    1896820c:	4d 8b 59 28          	mov    0x28(%r9),%r11
+    18968210:	4d 85 db             	test   %r11,%r11
+    18968213:	74 15                	je     1896822a <nsdo+0x7e1a>
+    18968215:	41 ba 04 00 00 00    	mov    $0x4,%r10d
+    1896821b:	45 33 c9             	xor    %r9d,%r9d
+    1896821e:	41 80 bb 8a 02 00 00 	cmpb   $0x2,0x28a(%r11)
+    18968225:	02 
+    18968226:	4d 0f 42 d1          	cmovb  %r9,%r10
+    1896822a:	41 f6 03 04          	testb  $0x4,(%r11)
+    1896822e:	4d 8d 4a 38          	lea    0x38(%r10),%r9
+    18968232:	49 bb 00 00 00 02 00 	movabs $0xa000002000000,%r11
+    18968239:	00 0a 00 
+    1896823c:	4d 0f 45 d1          	cmovne %r9,%r10
+    18968240:	48 8b bd 08 ff ff ff 	mov    -0xf8(%rbp),%rdi
+    18968247:	4d 0b da             	or     %r10,%r11
+    1896824a:	4c 8d 95 00 fd ff ff 	lea    -0x300(%rbp),%r10
+    18968251:	49 89 3a             	mov    %rdi,(%r10)
+    18968254:	49 c7 42 48 00 00 00 	movq   $0x0,0x48(%r10)
+    1896825b:	00 
+    1896825c:	41 c7 42 08 03 00 05 	movl   $0x8050003,0x8(%r10)
+    18968263:	08 
+    18968264:	41 c7 42 0c 00 00 00 	movl   $0x0,0xc(%r10)
+    1896826b:	00 
+    1896826c:	41 c7 42 10 02 00 00 	movl   $0x2,0x10(%r10)
+    18968273:	00 
+    18968274:	4c 89 9d f8 fc ff ff 	mov    %r11,-0x308(%rbp)
+    1896827b:	48 85 ff             	test   %rdi,%rdi
+    1896827e:	0f 84 d7 00 00 00    	je     1896835b <nsdo+0x7f4b>
+    18968284:	83 7f 14 00          	cmpl   $0x0,0x14(%rdi)
+    18968288:	75 0a                	jne    18968294 <nsdo+0x7e84>
+    1896828a:	f6 47 10 04          	testb  $0x4,0x10(%rdi)
+    1896828e:	0f 84 c7 00 00 00    	je     1896835b <nsdo+0x7f4b>
+    18968294:	48 8b 77 08          	mov    0x8(%rdi),%rsi
+    18968298:	48 c7 85 20 fd ff ff 	movq   $0x1,-0x2e0(%rbp)
+    1896829f:	01 00 00 00 
+    189682a3:	48 85 f6             	test   %rsi,%rsi
+    189682a6:	74 65                	je     1896830d <nsdo+0x7efd>
+    189682a8:	f6 06 08             	testb  $0x8,(%rsi)
+    189682ab:	74 60                	je     1896830d <nsdo+0x7efd>
+    189682ad:	f6 46 08 01          	testb  $0x1,0x8(%rsi)
+    189682b1:	74 5a                	je     1896830d <nsdo+0x7efd>
+    189682b3:	f6 46 10 01          	testb  $0x1,0x10(%rsi)
+    189682b7:	74 54                	je     1896830d <nsdo+0x7efd>
+    189682b9:	f6 46 18 01          	testb  $0x1,0x18(%rsi)
+    189682bd:	74 4e                	je     1896830d <nsdo+0x7efd>
+    189682bf:	48 83 c4 e0          	add    $0xffffffffffffffe0,%rsp
+    189682c3:	4c 8d 85 b8 fd ff ff 	lea    -0x248(%rbp),%r8
+    189682ca:	4c 8d 0d 6b a9 69 03 	lea    0x369a96b(%rip),%r9        # 1c002c3c <nsdoattnmsg.8210.0.8+0x20>
+    189682d1:	ba 01 00 16 01       	mov    $0x1160001,%edx
+    189682d6:	b9 03 00 05 08       	mov    $0x8050003,%ecx
+    189682db:	33 c0                	xor    %eax,%eax
+    189682dd:	4c 8d 15 60 a9 69 03 	lea    0x369a960(%rip),%r10        # 1c002c44 <nsdoattnmsg.8210.0.8+0x28>
+    189682e4:	4c 89 14 24          	mov    %r10,(%rsp)
+    189682e8:	c7 44 24 08 f4 08 00 	movl   $0x8f4,0x8(%rsp)
+    189682ef:	00 
+    189682f0:	48 c7 44 24 10 00 00 	movq   $0x0,0x10(%rsp)
+    189682f7:	00 00 
+    189682f9:	e8 02 59 f3 ff       	call   1889dc00 <dbgdChkEventIntV>
+    189682fe:	48 83 c4 20          	add    $0x20,%rsp
+    18968302:	85 c0                	test   %eax,%eax
+    18968304:	75 17                	jne    1896831d <nsdo+0x7f0d>
+    18968306:	48 8b bd 00 fd ff ff 	mov    -0x300(%rbp),%rdi
+    1896830d:	4c 8b 8d f8 fc ff ff 	mov    -0x308(%rbp),%r9
+    18968314:	4c 89 8d 18 fd ff ff 	mov    %r9,-0x2e8(%rbp)
+    1896831b:	eb 53                	jmp    18968370 <nsdo+0x7f60>
+    1896831d:	be 03 00 05 08       	mov    $0x8050003,%esi
+    18968322:	ba 02 00 00 00       	mov    $0x2,%edx
+    18968327:	48 8b bd 08 ff ff ff 	mov    -0xf8(%rbp),%rdi
+    1896832e:	48 8b 8d f8 fc ff ff 	mov    -0x308(%rbp),%rcx
+    18968335:	4c 8b 85 b8 fd ff ff 	mov    -0x248(%rbp),%r8
+    1896833c:	e8 2f 1c ed ff       	call   18839f70 <dbgtCtrl_intEvalCtrlEvent>
+    18968341:	48 89 85 f8 fc ff ff 	mov    %rax,-0x308(%rbp)
+    18968348:	49 89 c1             	mov    %rax,%r9
+    1896834b:	48 8b bd 00 fd ff ff 	mov    -0x300(%rbp),%rdi
+    18968352:	4c 89 8d 18 fd ff ff 	mov    %r9,-0x2e8(%rbp)
+    18968359:	eb 15                	jmp    18968370 <nsdo+0x7f60>
+    1896835b:	4d 89 d9             	mov    %r11,%r9
+    1896835e:	48 c7 85 20 fd ff ff 	movq   $0x1,-0x2e0(%rbp)
+    18968365:	01 00 00 00 
+    18968369:	4c 89 8d 18 fd ff ff 	mov    %r9,-0x2e8(%rbp)
+    18968370:	48 f7 85 f8 fc ff ff 	testq  $0x6,-0x308(%rbp)
+    18968377:	06 00 00 00 
+    1896837b:	74 68                	je     189683e5 <nsdo+0x7fd5>
+    1896837d:	48 85 ff             	test   %rdi,%rdi
+    18968380:	74 6c                	je     189683ee <nsdo+0x7fde>
+    18968382:	83 7f 14 00          	cmpl   $0x0,0x14(%rdi)
+    18968386:	75 0f                	jne    18968397 <nsdo+0x7f87>
+    18968388:	48 85 ff             	test   %rdi,%rdi
+    1896838b:	74 61                	je     189683ee <nsdo+0x7fde>
+    1896838d:	f6 47 10 04          	testb  $0x4,0x10(%rdi)
+    18968391:	0f 84 0c 01 00 00    	je     189684a3 <nsdo+0x8093>
+    18968397:	49 0f ba e1 3e       	bt     $0x3e,%r9
+    1896839c:	73 6b                	jae    18968409 <nsdo+0x7ff9>
+    1896839e:	68 f4 08 00 00       	push   $0x8f4
+    189683a3:	4c 8d 15 9a a8 69 03 	lea    0x369a89a(%rip),%r10        # 1c002c44 <nsdoattnmsg.8210.0.8+0x28>
+    189683aa:	4c 8d 1d 8b a8 69 03 	lea    0x369a88b(%rip),%r11        # 1c002c3c <nsdoattnmsg.8210.0.8+0x20>
+    189683b1:	41 52                	push   %r10
+    189683b3:	41 53                	push   %r11
+    189683b5:	ff b5 20 fd ff ff    	push   -0x2e0(%rbp)
+    189683bb:	4c 8d 9d 48 fd ff ff 	lea    -0x2b8(%rbp),%r11
+    189683c2:	49 8b 33             	mov    (%r11),%rsi
+    189683c5:	41 8b 53 c0          	mov    -0x40(%r11),%edx
+    189683c9:	41 8b 4b c4          	mov    -0x3c(%r11),%ecx
+    189683cd:	45 8b 43 c8          	mov    -0x38(%r11),%r8d
+    189683d1:	e8 0a 9e 4a ed       	call   5e121e0 <dbgtCtrl_intEvalTraceFilters>
+    189683d6:	48 83 c4 20          	add    $0x20,%rsp
+    189683da:	85 c0                	test   %eax,%eax
+    189683dc:	75 2b                	jne    18968409 <nsdo+0x7ff9>
+    189683de:	48 8b bd 00 fd ff ff 	mov    -0x300(%rbp),%rdi
+    189683e5:	48 85 ff             	test   %rdi,%rdi
+    189683e8:	0f 85 b5 00 00 00    	jne    189684a3 <nsdo+0x8093>
+    189683ee:	48 83 bd 48 fd ff ff 	cmpq   $0x0,-0x2b8(%rbp)
+    189683f5:	00 
+    189683f6:	0f 84 a7 00 00 00    	je     189684a3 <nsdo+0x8093>
+    189683fc:	f6 85 18 fd ff ff 04 	testb  $0x4,-0x2e8(%rbp)
+    18968403:	0f 84 9a 00 00 00    	je     189684a3 <nsdo+0x8093>
+    18968409:	48 83 c4 90          	add    $0xffffffffffffff90,%rsp
+    1896840d:	48 8d 3d 28 a8 69 03 	lea    0x369a828(%rip),%rdi        # 1c002c3c <nsdoattnmsg.8210.0.8+0x20>
+    18968414:	49 89 e2             	mov    %rsp,%r10
+    18968417:	33 c0                	xor    %eax,%eax
+    18968419:	4c 8d 1d e0 cb c0 05 	lea    0x5c0cbe0(%rip),%r11        # 1e575000 <nstrcarray>
+    18968420:	48 8d 8d 00 fd ff ff 	lea    -0x300(%rbp),%rcx
+    18968427:	0f 10 01             	movups (%rcx),%xmm0
+    1896842a:	0f 10 49 10          	movups 0x10(%rcx),%xmm1
+    1896842e:	0f 10 51 20          	movups 0x20(%rcx),%xmm2
+    18968432:	0f 10 59 30          	movups 0x30(%rcx),%xmm3
+    18968436:	0f 10 61 40          	movups 0x40(%rcx),%xmm4
+    1896843a:	0f 10 69 50          	movups 0x50(%rcx),%xmm5
+    1896843e:	4c 8b 49 60          	mov    0x60(%rcx),%r9
+    18968442:	49 8b b3 d8 02 00 00 	mov    0x2d8(%r11),%rsi
+    18968449:	49 8d 12             	lea    (%r10),%rdx
+    1896844c:	0f 11 02             	movups %xmm0,(%rdx)
+    1896844f:	0f 11 4a 10          	movups %xmm1,0x10(%rdx)
+    18968453:	0f 11 52 20          	movups %xmm2,0x20(%rdx)
+    18968457:	0f 11 5a 30          	movups %xmm3,0x30(%rdx)
+    1896845b:	0f 11 62 40          	movups %xmm4,0x40(%rdx)
+    1896845f:	0f 11 6a 50          	movups %xmm5,0x50(%rdx)
+    18968463:	4c 89 4a 60          	mov    %r9,0x60(%rdx)
+    18968467:	e8 94 65 b0 fe       	call   1746ea00 <nlddwrite>
+    1896846c:	48 83 c4 70          	add    $0x70,%rsp
+    18968470:	eb 31                	jmp    189684a3 <nsdo+0x8093>
+    18968472:	f6 45 a0 01          	testb  $0x1,-0x60(%rbp)
+    18968476:	74 2b                	je     189684a3 <nsdo+0x8093>
+    18968478:	4c 8b 4d 98          	mov    -0x68(%rbp),%r9
+    1896847c:	41 80 79 08 02       	cmpb   $0x2,0x8(%r9)
+    18968481:	72 20                	jb     189684a3 <nsdo+0x8093>
+    18968483:	4c 8d 0d 76 cb c0 05 	lea    0x5c0cb76(%rip),%r9        # 1e575000 <nstrcarray>
+    1896848a:	48 8d 35 ab a7 69 03 	lea    0x369a7ab(%rip),%rsi        # 1c002c3c <nsdoattnmsg.8210.0.8+0x20>
+    18968491:	33 c0                	xor    %eax,%eax
+    18968493:	48 8b 7d 98          	mov    -0x68(%rbp),%rdi
+    18968497:	49 8b 91 d8 02 00 00 	mov    0x2d8(%r9),%rdx
+    1896849e:	e8 8d 7a b0 fe       	call   1746ff30 <nldtwrite>
+    189684a3:	4c 8b 4d b0          	mov    -0x50(%rbp),%r9
+    189684a7:	41 f7 81 f8 02 00 00 	testl  $0x200,0x2f8(%r9)
+    189684ae:	00 02 00 00 
+    189684b2:	74 0d                	je     189684c1 <nsdo+0x80b1>
+    189684b4:	83 bd d0 fc ff ff 00 	cmpl   $0x0,-0x330(%rbp)
+    189684bb:	0f 84 2e 8b ff ff    	je     18960fef <nsdo+0xbdf>
+    189684c1:	48 89 df             	mov    %rbx,%rdi
+    189684c4:	33 f6                	xor    %esi,%esi
+    189684c6:	33 d2                	xor    %edx,%edx
+    189684c8:	ff c2                	inc    %edx
+    189684ca:	c7 83 04 02 00 00 01 	movl   $0x1,0x204(%rbx)
+    189684d1:	00 00 00 
+    189684d4:	e8 17 2b c1 ee       	call   757aff0 <nsperr>
+    189684d9:	e9 d7 aa ff ff       	jmp    18962fb5 <nsdo+0x2ba5>
+    189684de:	45 84 ed             	test   %r13b,%r13b
+    189684e1:	0f 84 b3 02 00 00    	je     1896879a <nsdo+0x838a>
+    189684e7:	f6 45 a0 40          	testb  $0x40,-0x60(%rbp)
+    189684eb:	0f 84 73 02 00 00    	je     18968764 <nsdo+0x8354>
+    189684f1:	4c 8b 4d 98          	mov    -0x68(%rbp),%r9
+    189684f5:	45 33 d2             	xor    %r10d,%r10d
+    189684f8:	4d 8b 59 28          	mov    0x28(%r9),%r11
+    189684fc:	4d 85 db             	test   %r11,%r11
+    189684ff:	74 15                	je     18968516 <nsdo+0x8106>
+    18968501:	41 ba 04 00 00 00    	mov    $0x4,%r10d
+    18968507:	45 33 c9             	xor    %r9d,%r9d
+    1896850a:	41 80 bb 8a 02 00 00 	cmpb   $0x6,0x28a(%r11)
+    18968511:	06 
+    18968512:	4d 0f 42 d1          	cmovb  %r9,%r10
+    18968516:	41 f6 03 04          	testb  $0x4,(%r11)
+    1896851a:	4d 8d 4a 38          	lea    0x38(%r10),%r9
+    1896851e:	49 bb 00 00 00 02 00 	movabs $0x9000002000000,%r11
+    18968525:	00 09 00 
+    18968528:	4d 0f 45 d1          	cmovne %r9,%r10
+    1896852c:	48 8b bd 08 ff ff ff 	mov    -0xf8(%rbp),%rdi
+    18968533:	4d 0b da             	or     %r10,%r11
+    18968536:	4c 8d 95 e0 fb ff ff 	lea    -0x420(%rbp),%r10
+    1896853d:	49 89 3a             	mov    %rdi,(%r10)
+    18968540:	49 c7 42 48 00 00 00 	movq   $0x0,0x48(%r10)
+    18968547:	00 
+    18968548:	41 c7 42 08 03 00 05 	movl   $0x8050003,0x8(%r10)
+    1896854f:	08 
+    18968550:	41 c7 42 0c 00 00 00 	movl   $0x0,0xc(%r10)
+    18968557:	00 
+    18968558:	41 c7 42 10 06 00 00 	movl   $0x6,0x10(%r10)
+    1896855f:	00 
+    18968560:	4c 89 9d d0 fb ff ff 	mov    %r11,-0x430(%rbp)
+    18968567:	48 85 ff             	test   %rdi,%rdi
+    1896856a:	0f 84 d7 00 00 00    	je     18968647 <nsdo+0x8237>
+    18968570:	83 7f 14 00          	cmpl   $0x0,0x14(%rdi)
+    18968574:	75 0a                	jne    18968580 <nsdo+0x8170>
+    18968576:	f6 47 10 04          	testb  $0x4,0x10(%rdi)
+    1896857a:	0f 84 c7 00 00 00    	je     18968647 <nsdo+0x8237>
+    18968580:	48 8b 77 08          	mov    0x8(%rdi),%rsi
+    18968584:	48 c7 85 00 fc ff ff 	movq   $0x1,-0x400(%rbp)
+    1896858b:	01 00 00 00 
+    1896858f:	48 85 f6             	test   %rsi,%rsi
+    18968592:	74 65                	je     189685f9 <nsdo+0x81e9>
+    18968594:	f6 06 08             	testb  $0x8,(%rsi)
+    18968597:	74 60                	je     189685f9 <nsdo+0x81e9>
+    18968599:	f6 46 08 01          	testb  $0x1,0x8(%rsi)
+    1896859d:	74 5a                	je     189685f9 <nsdo+0x81e9>
+    1896859f:	f6 46 10 01          	testb  $0x1,0x10(%rsi)
+    189685a3:	74 54                	je     189685f9 <nsdo+0x81e9>
+    189685a5:	f6 46 18 01          	testb  $0x1,0x18(%rsi)
+    189685a9:	74 4e                	je     189685f9 <nsdo+0x81e9>
+    189685ab:	48 83 c4 e0          	add    $0xffffffffffffffe0,%rsp
+    189685af:	4c 8d 85 b0 fd ff ff 	lea    -0x250(%rbp),%r8
+    189685b6:	4c 8d 0d 7f a6 69 03 	lea    0x369a67f(%rip),%r9        # 1c002c3c <nsdoattnmsg.8210.0.8+0x20>
+    189685bd:	ba 01 00 16 01       	mov    $0x1160001,%edx
+    189685c2:	b9 03 00 05 08       	mov    $0x8050003,%ecx
+    189685c7:	33 c0                	xor    %eax,%eax
+    189685c9:	4c 8d 15 74 a6 69 03 	lea    0x369a674(%rip),%r10        # 1c002c44 <nsdoattnmsg.8210.0.8+0x28>
+    189685d0:	4c 89 14 24          	mov    %r10,(%rsp)
+    189685d4:	c7 44 24 08 01 09 00 	movl   $0x901,0x8(%rsp)
+    189685db:	00 
+    189685dc:	48 c7 44 24 10 00 00 	movq   $0x0,0x10(%rsp)
+    189685e3:	00 00 
+    189685e5:	e8 16 56 f3 ff       	call   1889dc00 <dbgdChkEventIntV>
+    189685ea:	48 83 c4 20          	add    $0x20,%rsp
+    189685ee:	85 c0                	test   %eax,%eax
+    189685f0:	75 17                	jne    18968609 <nsdo+0x81f9>
+    189685f2:	48 8b bd e0 fb ff ff 	mov    -0x420(%rbp),%rdi
+    189685f9:	4c 8b 8d d0 fb ff ff 	mov    -0x430(%rbp),%r9
+    18968600:	4c 89 8d f8 fb ff ff 	mov    %r9,-0x408(%rbp)
+    18968607:	eb 53                	jmp    1896865c <nsdo+0x824c>
+    18968609:	be 03 00 05 08       	mov    $0x8050003,%esi
+    1896860e:	ba 06 00 00 00       	mov    $0x6,%edx
+    18968613:	48 8b bd 08 ff ff ff 	mov    -0xf8(%rbp),%rdi
+    1896861a:	48 8b 8d d0 fb ff ff 	mov    -0x430(%rbp),%rcx
+    18968621:	4c 8b 85 b0 fd ff ff 	mov    -0x250(%rbp),%r8
+    18968628:	e8 43 19 ed ff       	call   18839f70 <dbgtCtrl_intEvalCtrlEvent>
+    1896862d:	48 89 85 d0 fb ff ff 	mov    %rax,-0x430(%rbp)
+    18968634:	49 89 c1             	mov    %rax,%r9
+    18968637:	48 8b bd e0 fb ff ff 	mov    -0x420(%rbp),%rdi
+    1896863e:	4c 89 8d f8 fb ff ff 	mov    %r9,-0x408(%rbp)
+    18968645:	eb 15                	jmp    1896865c <nsdo+0x824c>
+    18968647:	4d 89 d9             	mov    %r11,%r9
+    1896864a:	48 c7 85 00 fc ff ff 	movq   $0x1,-0x400(%rbp)
+    18968651:	01 00 00 00 
+    18968655:	4c 89 8d f8 fb ff ff 	mov    %r9,-0x408(%rbp)
+    1896865c:	48 f7 85 d0 fb ff ff 	testq  $0x6,-0x430(%rbp)
+    18968663:	06 00 00 00 
+    18968667:	74 68                	je     189686d1 <nsdo+0x82c1>
+    18968669:	48 85 ff             	test   %rdi,%rdi
+    1896866c:	74 6c                	je     189686da <nsdo+0x82ca>
+    1896866e:	83 7f 14 00          	cmpl   $0x0,0x14(%rdi)
+    18968672:	75 0f                	jne    18968683 <nsdo+0x8273>
+    18968674:	48 85 ff             	test   %rdi,%rdi
+    18968677:	74 61                	je     189686da <nsdo+0x82ca>
+    18968679:	f6 47 10 04          	testb  $0x4,0x10(%rdi)
+    1896867d:	0f 84 17 01 00 00    	je     1896879a <nsdo+0x838a>
+    18968683:	49 0f ba e1 3e       	bt     $0x3e,%r9
+    18968688:	73 6b                	jae    189686f5 <nsdo+0x82e5>
+    1896868a:	68 01 09 00 00       	push   $0x901
+    1896868f:	4c 8d 15 ae a5 69 03 	lea    0x369a5ae(%rip),%r10        # 1c002c44 <nsdoattnmsg.8210.0.8+0x28>
+    18968696:	4c 8d 1d 9f a5 69 03 	lea    0x369a59f(%rip),%r11        # 1c002c3c <nsdoattnmsg.8210.0.8+0x20>
+    1896869d:	41 52                	push   %r10
+    1896869f:	41 53                	push   %r11
+    189686a1:	ff b5 00 fc ff ff    	push   -0x400(%rbp)
+    189686a7:	4c 8d 9d 28 fc ff ff 	lea    -0x3d8(%rbp),%r11
+    189686ae:	49 8b 33             	mov    (%r11),%rsi
+    189686b1:	41 8b 53 c0          	mov    -0x40(%r11),%edx
+    189686b5:	41 8b 4b c4          	mov    -0x3c(%r11),%ecx
+    189686b9:	45 8b 43 c8          	mov    -0x38(%r11),%r8d
+    189686bd:	e8 1e 9b 4a ed       	call   5e121e0 <dbgtCtrl_intEvalTraceFilters>
+    189686c2:	48 83 c4 20          	add    $0x20,%rsp
+    189686c6:	85 c0                	test   %eax,%eax
+    189686c8:	75 2b                	jne    189686f5 <nsdo+0x82e5>
+    189686ca:	48 8b bd e0 fb ff ff 	mov    -0x420(%rbp),%rdi
+    189686d1:	48 85 ff             	test   %rdi,%rdi
+    189686d4:	0f 85 c0 00 00 00    	jne    1896879a <nsdo+0x838a>
+    189686da:	48 83 bd 28 fc ff ff 	cmpq   $0x0,-0x3d8(%rbp)
+    189686e1:	00 
+    189686e2:	0f 84 b2 00 00 00    	je     1896879a <nsdo+0x838a>
+    189686e8:	f6 85 f8 fb ff ff 04 	testb  $0x4,-0x408(%rbp)
+    189686ef:	0f 84 a5 00 00 00    	je     1896879a <nsdo+0x838a>
+    189686f5:	48 83 c4 90          	add    $0xffffffffffffff90,%rsp
+    189686f9:	48 8d 3d 3c a5 69 03 	lea    0x369a53c(%rip),%rdi        # 1c002c3c <nsdoattnmsg.8210.0.8+0x20>
+    18968700:	49 89 e2             	mov    %rsp,%r10
+    18968703:	33 c0                	xor    %eax,%eax
+    18968705:	4c 8d 1d f4 c8 c0 05 	lea    0x5c0c8f4(%rip),%r11        # 1e575000 <nstrcarray>
+    1896870c:	48 8d 95 e0 fb ff ff 	lea    -0x420(%rbp),%rdx
+    18968713:	0f 10 02             	movups (%rdx),%xmm0
+    18968716:	0f 10 4a 10          	movups 0x10(%rdx),%xmm1
+    1896871a:	0f 10 52 20          	movups 0x20(%rdx),%xmm2
+    1896871e:	0f 10 5a 30          	movups 0x30(%rdx),%xmm3
+    18968722:	0f 10 62 40          	movups 0x40(%rdx),%xmm4
+    18968726:	0f 10 6a 50          	movups 0x50(%rdx),%xmm5
+    1896872a:	4c 8b 4a 60          	mov    0x60(%rdx),%r9
+    1896872e:	49 8b b3 58 03 00 00 	mov    0x358(%r11),%rsi
+    18968735:	8b 95 a0 fd ff ff    	mov    -0x260(%rbp),%edx
+    1896873b:	49 8d 0a             	lea    (%r10),%rcx
+    1896873e:	0f 11 01             	movups %xmm0,(%rcx)
+    18968741:	0f 11 49 10          	movups %xmm1,0x10(%rcx)
+    18968745:	0f 11 51 20          	movups %xmm2,0x20(%rcx)
+    18968749:	0f 11 59 30          	movups %xmm3,0x30(%rcx)
+    1896874d:	0f 11 61 40          	movups %xmm4,0x40(%rcx)
+    18968751:	0f 11 69 50          	movups %xmm5,0x50(%rcx)
+    18968755:	4c 89 49 60          	mov    %r9,0x60(%rcx)
+    18968759:	e8 a2 62 b0 fe       	call   1746ea00 <nlddwrite>
+    1896875e:	48 83 c4 70          	add    $0x70,%rsp
+    18968762:	eb 36                	jmp    1896879a <nsdo+0x838a>
+    18968764:	f6 45 a0 01          	testb  $0x1,-0x60(%rbp)
+    18968768:	74 30                	je     1896879a <nsdo+0x838a>
+    1896876a:	4c 8b 4d 98          	mov    -0x68(%rbp),%r9
+    1896876e:	41 80 79 08 06       	cmpb   $0x6,0x8(%r9)
+    18968773:	72 25                	jb     1896879a <nsdo+0x838a>
+    18968775:	4c 8d 0d 84 c8 c0 05 	lea    0x5c0c884(%rip),%r9        # 1e575000 <nstrcarray>
+    1896877c:	48 8d 35 b9 a4 69 03 	lea    0x369a4b9(%rip),%rsi        # 1c002c3c <nsdoattnmsg.8210.0.8+0x20>
+    18968783:	b9 00 01 00 00       	mov    $0x100,%ecx
+    18968788:	33 c0                	xor    %eax,%eax
+    1896878a:	48 8b 7d 98          	mov    -0x68(%rbp),%rdi
+    1896878e:	49 8b 91 58 03 00 00 	mov    0x358(%r9),%rdx
+    18968795:	e8 96 77 b0 fe       	call   1746ff30 <nldtwrite>
+    1896879a:	44 8b 4b 08          	mov    0x8(%rbx),%r9d
+    1896879e:	41 f7 c1 00 20 00 00 	test   $0x2000,%r9d
+    189687a5:	74 10                	je     189687b7 <nsdo+0x83a7>
+    189687a7:	41 81 c9 00 80 00 00 	or     $0x8000,%r9d
+    189687ae:	44 89 4b 08          	mov    %r9d,0x8(%rbx)
+    189687b2:	e9 38 88 ff ff       	jmp    18960fef <nsdo+0xbdf>
+    189687b7:	44 0f b7 8b ee 01 00 	movzwl 0x1ee(%rbx),%r9d
+    189687be:	00 
+    189687bf:	41 f7 c1 00 08 00 00 	test   $0x800,%r9d
+    189687c6:	75 2f                	jne    189687f7 <nsdo+0x83e7>
+    189687c8:	48 8d 8b d0 01 00 00 	lea    0x1d0(%rbx),%rcx
+    189687cf:	8b 01                	mov    (%rcx),%eax
+    189687d1:	48 89 df             	mov    %rbx,%rdi
+    189687d4:	be 1e 00 00 00       	mov    $0x1e,%esi
+    189687d9:	33 d2                	xor    %edx,%edx
+    189687db:	ff c2                	inc    %edx
+    189687dd:	89 41 04             	mov    %eax,0x4(%rcx)
+    189687e0:	c7 01 1a 00 00 00    	movl   $0x1a,(%rcx)
+    189687e6:	e8 a5 d1 9b fe       	call   17325990 <nsdowt4>
+    189687eb:	41 89 c7             	mov    %eax,%r15d
+    189687ee:	45 85 ff             	test   %r15d,%r15d
+    189687f1:	0f 85 f8 87 ff ff    	jne    18960fef <nsdo+0xbdf>
+    189687f7:	4c 8b 8d a8 fd ff ff 	mov    -0x258(%rbp),%r9
+    189687fe:	41 c6 01 12          	movb   $0x12,(%r9)
+    18968802:	e9 e8 87 ff ff       	jmp    18960fef <nsdo+0xbdf>
+    18968807:	f6 45 10 01          	testb  $0x1,0x10(%rbp)
+    1896880b:	0f 84 b7 7e ff ff    	je     189606c8 <nsdo+0x2b8>
+    18968811:	41 83 f9 07          	cmp    $0x7,%r9d
+    18968815:	74 5c                	je     18968873 <nsdo+0x8463>
+    18968817:	41 83 f9 05          	cmp    $0x5,%r9d
+    1896881b:	74 65                	je     18968882 <nsdo+0x8472>
+    1896881d:	41 83 e1 fd          	and    $0xfffffffd,%r9d
+    18968821:	41 83 f9 01          	cmp    $0x1,%r9d
+    18968825:	75 1b                	jne    18968842 <nsdo+0x8432>
+    18968827:	41 83 fc 44          	cmp    $0x44,%r12d
+    1896882b:	74 35                	je     18968862 <nsdo+0x8452>
+    1896882d:	41 83 fc 55          	cmp    $0x55,%r12d
+    18968831:	74 2f                	je     18968862 <nsdo+0x8452>
+    18968833:	4c 8b 8d 58 ff ff ff 	mov    -0xa8(%rbp),%r9
+    1896883a:	41 c7 41 08 27 31 00 	movl   $0x3127,0x8(%r9)
+    18968841:	00 
+    18968842:	4c 8b 8d a8 fc ff ff 	mov    -0x358(%rbp),%r9
+    18968849:	44 89 a5 d0 fb ff ff 	mov    %r12d,-0x430(%rbp)
+    18968850:	41 bc 3f 00 00 00    	mov    $0x3f,%r12d
+    18968856:	49 c7 01 00 00 00 00 	movq   $0x0,(%r9)
+    1896885d:	e9 66 7e ff ff       	jmp    189606c8 <nsdo+0x2b8>
+    18968862:	4c 8b 8d 58 ff ff ff 	mov    -0xa8(%rbp),%r9
+    18968869:	41 c7 41 08 f9 30 00 	movl   $0x30f9,0x8(%r9)
+    18968870:	00 
+    18968871:	eb cf                	jmp    18968842 <nsdo+0x8432>
+    18968873:	4c 8b 8d 58 ff ff ff 	mov    -0xa8(%rbp),%r9
+    1896887a:	41 c7 41 0c 4f 31 00 	movl   $0x314f,0xc(%r9)
+    18968881:	00 
+    18968882:	4c 8b 8d 58 ff ff ff 	mov    -0xa8(%rbp),%r9
+    18968889:	41 c7 41 08 26 31 00 	movl   $0x3126,0x8(%r9)
+    18968890:	00 
+    18968891:	eb af                	jmp    18968842 <nsdo+0x8432>
+    18968893:	f6 45 a0 40          	testb  $0x40,-0x60(%rbp)
+    18968897:	0f 84 83 02 00 00    	je     18968b20 <nsdo+0x8710>
+    1896889d:	4c 8b 4d 98          	mov    -0x68(%rbp),%r9
+    189688a1:	45 33 d2             	xor    %r10d,%r10d
+    189688a4:	4d 8b 59 28          	mov    0x28(%r9),%r11
+    189688a8:	4d 85 db             	test   %r11,%r11
+    189688ab:	74 15                	je     189688c2 <nsdo+0x84b2>
+    189688ad:	41 ba 04 00 00 00    	mov    $0x4,%r10d
+    189688b3:	45 33 c9             	xor    %r9d,%r9d
+    189688b6:	41 80 bb 8a 02 00 00 	cmpb   $0x6,0x28a(%r11)
+    189688bd:	06 
+    189688be:	4d 0f 42 d1          	cmovb  %r9,%r10
+    189688c2:	41 f6 03 04          	testb  $0x4,(%r11)
+    189688c6:	4d 8d 4a 38          	lea    0x38(%r10),%r9
+    189688ca:	49 bb 00 00 00 02 00 	movabs $0x9000002000000,%r11
+    189688d1:	00 09 00 
+    189688d4:	4d 0f 45 d1          	cmovne %r9,%r10
+    189688d8:	48 8b bd 08 ff ff ff 	mov    -0xf8(%rbp),%rdi
+    189688df:	4d 0b da             	or     %r10,%r11
+    189688e2:	4c 8d 95 e0 fb ff ff 	lea    -0x420(%rbp),%r10
+    189688e9:	49 89 3a             	mov    %rdi,(%r10)
+    189688ec:	49 c7 42 48 00 00 00 	movq   $0x0,0x48(%r10)
+    189688f3:	00 
+    189688f4:	41 c7 42 08 03 00 05 	movl   $0x8050003,0x8(%r10)
+    189688fb:	08 
+    189688fc:	41 c7 42 0c 00 00 00 	movl   $0x0,0xc(%r10)
+    18968903:	00 
+    18968904:	41 c7 42 10 06 00 00 	movl   $0x6,0x10(%r10)
+    1896890b:	00 
+    1896890c:	4c 89 9d d0 fb ff ff 	mov    %r11,-0x430(%rbp)
+    18968913:	48 85 ff             	test   %rdi,%rdi
+    18968916:	0f 84 d7 00 00 00    	je     189689f3 <nsdo+0x85e3>
+    1896891c:	83 7f 14 00          	cmpl   $0x0,0x14(%rdi)
+    18968920:	75 0a                	jne    1896892c <nsdo+0x851c>
+    18968922:	f6 47 10 04          	testb  $0x4,0x10(%rdi)
+    18968926:	0f 84 c7 00 00 00    	je     189689f3 <nsdo+0x85e3>
+    1896892c:	48 8b 77 08          	mov    0x8(%rdi),%rsi
+    18968930:	48 c7 85 00 fc ff ff 	movq   $0x1,-0x400(%rbp)
+    18968937:	01 00 00 00 
+    1896893b:	48 85 f6             	test   %rsi,%rsi
+    1896893e:	74 65                	je     189689a5 <nsdo+0x8595>
+    18968940:	f6 06 08             	testb  $0x8,(%rsi)
+    18968943:	74 60                	je     189689a5 <nsdo+0x8595>
+    18968945:	f6 46 08 01          	testb  $0x1,0x8(%rsi)
+    18968949:	74 5a                	je     189689a5 <nsdo+0x8595>
+    1896894b:	f6 46 10 01          	testb  $0x1,0x10(%rsi)
+    1896894f:	74 54                	je     189689a5 <nsdo+0x8595>
+    18968951:	f6 46 18 01          	testb  $0x1,0x18(%rsi)
+    18968955:	74 4e                	je     189689a5 <nsdo+0x8595>
+    18968957:	48 83 c4 e0          	add    $0xffffffffffffffe0,%rsp
+    1896895b:	4c 8d 85 f0 fc ff ff 	lea    -0x310(%rbp),%r8
+    18968962:	4c 8d 0d d3 a2 69 03 	lea    0x369a2d3(%rip),%r9        # 1c002c3c <nsdoattnmsg.8210.0.8+0x20>
+    18968969:	ba 01 00 16 01       	mov    $0x1160001,%edx
+    1896896e:	b9 03 00 05 08       	mov    $0x8050003,%ecx
+    18968973:	33 c0                	xor    %eax,%eax
+    18968975:	4c 8d 15 c8 a2 69 03 	lea    0x369a2c8(%rip),%r10        # 1c002c44 <nsdoattnmsg.8210.0.8+0x28>
+    1896897c:	4c 89 14 24          	mov    %r10,(%rsp)
+    18968980:	c7 44 24 08 b5 03 00 	movl   $0x3b5,0x8(%rsp)
+    18968987:	00 
+    18968988:	48 c7 44 24 10 00 00 	movq   $0x0,0x10(%rsp)
+    1896898f:	00 00 
+    18968991:	e8 6a 52 f3 ff       	call   1889dc00 <dbgdChkEventIntV>
+    18968996:	48 83 c4 20          	add    $0x20,%rsp
+    1896899a:	85 c0                	test   %eax,%eax
+    1896899c:	75 17                	jne    189689b5 <nsdo+0x85a5>
+    1896899e:	48 8b bd e0 fb ff ff 	mov    -0x420(%rbp),%rdi
+    189689a5:	4c 8b 8d d0 fb ff ff 	mov    -0x430(%rbp),%r9
+    189689ac:	4c 89 8d f8 fb ff ff 	mov    %r9,-0x408(%rbp)
+    189689b3:	eb 53                	jmp    18968a08 <nsdo+0x85f8>
+    189689b5:	be 03 00 05 08       	mov    $0x8050003,%esi
+    189689ba:	ba 06 00 00 00       	mov    $0x6,%edx
+    189689bf:	48 8b bd 08 ff ff ff 	mov    -0xf8(%rbp),%rdi
+    189689c6:	48 8b 8d d0 fb ff ff 	mov    -0x430(%rbp),%rcx
+    189689cd:	4c 8b 85 f0 fc ff ff 	mov    -0x310(%rbp),%r8
+    189689d4:	e8 97 15 ed ff       	call   18839f70 <dbgtCtrl_intEvalCtrlEvent>
+    189689d9:	48 89 85 d0 fb ff ff 	mov    %rax,-0x430(%rbp)
+    189689e0:	49 89 c1             	mov    %rax,%r9
+    189689e3:	48 8b bd e0 fb ff ff 	mov    -0x420(%rbp),%rdi
+    189689ea:	4c 89 8d f8 fb ff ff 	mov    %r9,-0x408(%rbp)
+    189689f1:	eb 15                	jmp    18968a08 <nsdo+0x85f8>
+    189689f3:	4d 89 d9             	mov    %r11,%r9
+    189689f6:	48 c7 85 00 fc ff ff 	movq   $0x1,-0x400(%rbp)
+    189689fd:	01 00 00 00 
+    18968a01:	4c 89 8d f8 fb ff ff 	mov    %r9,-0x408(%rbp)
+    18968a08:	48 f7 85 d0 fb ff ff 	testq  $0x6,-0x430(%rbp)
+    18968a0f:	06 00 00 00 
+    18968a13:	74 68                	je     18968a7d <nsdo+0x866d>
+    18968a15:	48 85 ff             	test   %rdi,%rdi
+    18968a18:	74 6c                	je     18968a86 <nsdo+0x8676>
+    18968a1a:	83 7f 14 00          	cmpl   $0x0,0x14(%rdi)
+    18968a1e:	75 0f                	jne    18968a2f <nsdo+0x861f>
+    18968a20:	48 85 ff             	test   %rdi,%rdi
+    18968a23:	74 61                	je     18968a86 <nsdo+0x8676>
+    18968a25:	f6 47 10 04          	testb  $0x4,0x10(%rdi)
+    18968a29:	0f 84 85 7c ff ff    	je     189606b4 <nsdo+0x2a4>
+    18968a2f:	49 0f ba e1 3e       	bt     $0x3e,%r9
+    18968a34:	73 6b                	jae    18968aa1 <nsdo+0x8691>
+    18968a36:	68 b5 03 00 00       	push   $0x3b5
+    18968a3b:	4c 8d 15 02 a2 69 03 	lea    0x369a202(%rip),%r10        # 1c002c44 <nsdoattnmsg.8210.0.8+0x28>
+    18968a42:	4c 8d 1d f3 a1 69 03 	lea    0x369a1f3(%rip),%r11        # 1c002c3c <nsdoattnmsg.8210.0.8+0x20>
+    18968a49:	41 52                	push   %r10
+    18968a4b:	41 53                	push   %r11
+    18968a4d:	ff b5 00 fc ff ff    	push   -0x400(%rbp)
+    18968a53:	4c 8d 9d 28 fc ff ff 	lea    -0x3d8(%rbp),%r11
+    18968a5a:	49 8b 33             	mov    (%r11),%rsi
+    18968a5d:	41 8b 53 c0          	mov    -0x40(%r11),%edx
+    18968a61:	41 8b 4b c4          	mov    -0x3c(%r11),%ecx
+    18968a65:	45 8b 43 c8          	mov    -0x38(%r11),%r8d
+    18968a69:	e8 72 97 4a ed       	call   5e121e0 <dbgtCtrl_intEvalTraceFilters>
+    18968a6e:	48 83 c4 20          	add    $0x20,%rsp
+    18968a72:	85 c0                	test   %eax,%eax
+    18968a74:	75 2b                	jne    18968aa1 <nsdo+0x8691>
+    18968a76:	48 8b bd e0 fb ff ff 	mov    -0x420(%rbp),%rdi
+    18968a7d:	48 85 ff             	test   %rdi,%rdi
+    18968a80:	0f 85 2e 7c ff ff    	jne    189606b4 <nsdo+0x2a4>
+    18968a86:	48 83 bd 28 fc ff ff 	cmpq   $0x0,-0x3d8(%rbp)
+    18968a8d:	00 
+    18968a8e:	0f 84 20 7c ff ff    	je     189606b4 <nsdo+0x2a4>
+    18968a94:	f6 85 f8 fb ff ff 04 	testb  $0x4,-0x408(%rbp)
+    18968a9b:	0f 84 13 7c ff ff    	je     189606b4 <nsdo+0x2a4>
+    18968aa1:	48 83 c4 90          	add    $0xffffffffffffff90,%rsp
+    18968aa5:	48 8d 3d 90 a1 69 03 	lea    0x369a190(%rip),%rdi        # 1c002c3c <nsdoattnmsg.8210.0.8+0x20>
+    18968aac:	49 89 e2             	mov    %rsp,%r10
+    18968aaf:	33 c0                	xor    %eax,%eax
+    18968ab1:	4c 8d 1d 48 c5 c0 05 	lea    0x5c0c548(%rip),%r11        # 1e575000 <nstrcarray>
+    18968ab8:	48 8d 95 e0 fb ff ff 	lea    -0x420(%rbp),%rdx
+    18968abf:	0f 10 02             	movups (%rdx),%xmm0
+    18968ac2:	0f 10 4a 10          	movups 0x10(%rdx),%xmm1
+    18968ac6:	0f 10 52 20          	movups 0x20(%rdx),%xmm2
+    18968aca:	0f 10 5a 30          	movups 0x30(%rdx),%xmm3
+    18968ace:	0f 10 62 40          	movups 0x40(%rdx),%xmm4
+    18968ad2:	0f 10 6a 50          	movups 0x50(%rdx),%xmm5
+    18968ad6:	4c 8b 4a 60          	mov    0x60(%rdx),%r9
+    18968ada:	49 8b b3 f0 06 00 00 	mov    0x6f0(%r11),%rsi
+    18968ae1:	8b 93 d0 01 00 00    	mov    0x1d0(%rbx),%edx
+    18968ae7:	8b 4b 08             	mov    0x8(%rbx),%ecx
+    18968aea:	44 8b 83 b8 02 00 00 	mov    0x2b8(%rbx),%r8d
+    18968af1:	41 0f 11 02          	movups %xmm0,(%r10)
+    18968af5:	41 0f 11 4a 10       	movups %xmm1,0x10(%r10)
+    18968afa:	41 0f 11 52 20       	movups %xmm2,0x20(%r10)
+    18968aff:	41 0f 11 5a 30       	movups %xmm3,0x30(%r10)
+    18968b04:	41 0f 11 62 40       	movups %xmm4,0x40(%r10)
+    18968b09:	41 0f 11 6a 50       	movups %xmm5,0x50(%r10)
+    18968b0e:	4d 89 4a 60          	mov    %r9,0x60(%r10)
+    18968b12:	e8 e9 5e b0 fe       	call   1746ea00 <nlddwrite>
+    18968b17:	48 83 c4 70          	add    $0x70,%rsp
+    18968b1b:	e9 94 7b ff ff       	jmp    189606b4 <nsdo+0x2a4>
+    18968b20:	f6 45 a0 01          	testb  $0x1,-0x60(%rbp)
+    18968b24:	0f 84 8a 7b ff ff    	je     189606b4 <nsdo+0x2a4>
+    18968b2a:	4c 8b 4d 98          	mov    -0x68(%rbp),%r9
+    18968b2e:	41 80 79 08 06       	cmpb   $0x6,0x8(%r9)
+    18968b33:	0f 82 7b 7b ff ff    	jb     189606b4 <nsdo+0x2a4>
+    18968b39:	4c 8d 15 c0 c4 c0 05 	lea    0x5c0c4c0(%rip),%r10        # 1e575000 <nstrcarray>
+    18968b40:	48 8d 35 f5 a0 69 03 	lea    0x369a0f5(%rip),%rsi        # 1c002c3c <nsdoattnmsg.8210.0.8+0x20>
+    18968b47:	33 c0                	xor    %eax,%eax
+    18968b49:	4c 89 cf             	mov    %r9,%rdi
+    18968b4c:	49 8b 92 f0 06 00 00 	mov    0x6f0(%r10),%rdx
+    18968b53:	8b 8b d0 01 00 00    	mov    0x1d0(%rbx),%ecx
+    18968b59:	44 8b 43 08          	mov    0x8(%rbx),%r8d
+    18968b5d:	44 8b 8b b8 02 00 00 	mov    0x2b8(%rbx),%r9d
+    18968b64:	e8 c7 73 b0 fe       	call   1746ff30 <nldtwrite>
+    18968b69:	e9 46 7b ff ff       	jmp    189606b4 <nsdo+0x2a4>
+    18968b6e:	41 c7 86 bc 00 00 00 	movl   $0x3144,0xbc(%r14)
+    18968b75:	44 31 00 00 
+    18968b79:	45 84 ed             	test   %r13b,%r13b
+    18968b7c:	0f 84 7c 02 00 00    	je     18968dfe <nsdo+0x89ee>
+    18968b82:	f6 45 a0 40          	testb  $0x40,-0x60(%rbp)
+    18968b86:	0f 84 45 02 00 00    	je     18968dd1 <nsdo+0x89c1>
+    18968b8c:	48 8b 45 98          	mov    -0x68(%rbp),%rax
+    18968b90:	33 db                	xor    %ebx,%ebx
+    18968b92:	48 8b 50 28          	mov    0x28(%rax),%rdx
+    18968b96:	48 85 d2             	test   %rdx,%rdx
+    18968b99:	74 10                	je     18968bab <nsdo+0x879b>
+    18968b9b:	b8 04 00 00 00       	mov    $0x4,%eax
+    18968ba0:	80 ba 8a 02 00 00 0f 	cmpb   $0xf,0x28a(%rdx)
+    18968ba7:	48 0f 43 d8          	cmovae %rax,%rbx
+    18968bab:	f6 02 04             	testb  $0x4,(%rdx)
+    18968bae:	48 8d 43 38          	lea    0x38(%rbx),%rax
+    18968bb2:	49 bc 00 00 00 02 00 	movabs $0xa000002000000,%r12
+    18968bb9:	00 0a 00 
+    18968bbc:	48 0f 45 d8          	cmovne %rax,%rbx
+    18968bc0:	48 8b bd 08 ff ff ff 	mov    -0xf8(%rbp),%rdi
+    18968bc7:	4c 0b e3             	or     %rbx,%r12
+    18968bca:	48 8d 9d e0 fb ff ff 	lea    -0x420(%rbp),%rbx
+    18968bd1:	48 89 3b             	mov    %rdi,(%rbx)
+    18968bd4:	48 c7 43 48 00 00 00 	movq   $0x0,0x48(%rbx)
+    18968bdb:	00 
+    18968bdc:	c7 43 08 03 00 05 08 	movl   $0x8050003,0x8(%rbx)
+    18968be3:	c7 43 0c 00 00 00 00 	movl   $0x0,0xc(%rbx)
+    18968bea:	c7 43 10 0f 00 00 00 	movl   $0xf,0x10(%rbx)
+    18968bf1:	48 85 ff             	test   %rdi,%rdi
+    18968bf4:	0f 84 c5 00 00 00    	je     18968cbf <nsdo+0x88af>
+    18968bfa:	83 7f 14 00          	cmpl   $0x0,0x14(%rdi)
+    18968bfe:	75 0a                	jne    18968c0a <nsdo+0x87fa>
+    18968c00:	f6 47 10 04          	testb  $0x4,0x10(%rdi)
+    18968c04:	0f 84 b5 00 00 00    	je     18968cbf <nsdo+0x88af>
+    18968c0a:	48 8b 77 08          	mov    0x8(%rdi),%rsi
+    18968c0e:	48 c7 85 00 fc ff ff 	movq   $0x1,-0x400(%rbp)
+    18968c15:	01 00 00 00 
+    18968c19:	48 85 f6             	test   %rsi,%rsi
+    18968c1c:	74 65                	je     18968c83 <nsdo+0x8873>
+    18968c1e:	f6 06 08             	testb  $0x8,(%rsi)
+    18968c21:	74 60                	je     18968c83 <nsdo+0x8873>
+    18968c23:	f6 46 08 01          	testb  $0x1,0x8(%rsi)
+    18968c27:	74 5a                	je     18968c83 <nsdo+0x8873>
+    18968c29:	f6 46 10 01          	testb  $0x1,0x10(%rsi)
+    18968c2d:	74 54                	je     18968c83 <nsdo+0x8873>
+    18968c2f:	f6 46 18 01          	testb  $0x1,0x18(%rsi)
+    18968c33:	74 4e                	je     18968c83 <nsdo+0x8873>
+    18968c35:	48 83 c4 e0          	add    $0xffffffffffffffe0,%rsp
+    18968c39:	4c 8d 85 d0 fb ff ff 	lea    -0x430(%rbp),%r8
+    18968c40:	4c 8d 0d f5 9f 69 03 	lea    0x3699ff5(%rip),%r9        # 1c002c3c <nsdoattnmsg.8210.0.8+0x20>
+    18968c47:	ba 01 00 16 01       	mov    $0x1160001,%edx
+    18968c4c:	b9 03 00 05 08       	mov    $0x8050003,%ecx
+    18968c51:	33 c0                	xor    %eax,%eax
+    18968c53:	48 8d 1d ea 9f 69 03 	lea    0x3699fea(%rip),%rbx        # 1c002c44 <nsdoattnmsg.8210.0.8+0x28>
+    18968c5a:	48 89 1c 24          	mov    %rbx,(%rsp)
+    18968c5e:	c7 44 24 08 a9 03 00 	movl   $0x3a9,0x8(%rsp)
+    18968c65:	00 
+    18968c66:	48 c7 44 24 10 00 00 	movq   $0x0,0x10(%rsp)
+    18968c6d:	00 00 
+    18968c6f:	e8 8c 4f f3 ff       	call   1889dc00 <dbgdChkEventIntV>
+    18968c74:	48 83 c4 20          	add    $0x20,%rsp
+    18968c78:	85 c0                	test   %eax,%eax
+    18968c7a:	75 10                	jne    18968c8c <nsdo+0x887c>
+    18968c7c:	48 8b bd e0 fb ff ff 	mov    -0x420(%rbp),%rdi
+    18968c83:	4c 89 a5 f8 fb ff ff 	mov    %r12,-0x408(%rbp)
+    18968c8a:	eb 45                	jmp    18968cd1 <nsdo+0x88c1>
+    18968c8c:	be 03 00 05 08       	mov    $0x8050003,%esi
+    18968c91:	ba 0f 00 00 00       	mov    $0xf,%edx
+    18968c96:	4c 89 e1             	mov    %r12,%rcx
+    18968c99:	48 8b bd 08 ff ff ff 	mov    -0xf8(%rbp),%rdi
+    18968ca0:	4c 8b 85 d0 fb ff ff 	mov    -0x430(%rbp),%r8
+    18968ca7:	e8 c4 12 ed ff       	call   18839f70 <dbgtCtrl_intEvalCtrlEvent>
+    18968cac:	49 89 c4             	mov    %rax,%r12
+    18968caf:	4c 89 a5 f8 fb ff ff 	mov    %r12,-0x408(%rbp)
+    18968cb6:	48 8b bd e0 fb ff ff 	mov    -0x420(%rbp),%rdi
+    18968cbd:	eb 12                	jmp    18968cd1 <nsdo+0x88c1>
+    18968cbf:	48 c7 85 00 fc ff ff 	movq   $0x1,-0x400(%rbp)
+    18968cc6:	01 00 00 00 
+    18968cca:	4c 89 a5 f8 fb ff ff 	mov    %r12,-0x408(%rbp)
+    18968cd1:	49 f7 c4 06 00 00 00 	test   $0x6,%r12
+    18968cd8:	74 6d                	je     18968d47 <nsdo+0x8937>
+    18968cda:	48 85 ff             	test   %rdi,%rdi
+    18968cdd:	74 71                	je     18968d50 <nsdo+0x8940>
+    18968cdf:	83 7f 14 00          	cmpl   $0x0,0x14(%rdi)
+    18968ce3:	75 0f                	jne    18968cf4 <nsdo+0x88e4>
+    18968ce5:	48 85 ff             	test   %rdi,%rdi
+    18968ce8:	74 66                	je     18968d50 <nsdo+0x8940>
+    18968cea:	f6 47 10 04          	testb  $0x4,0x10(%rdi)
+    18968cee:	0f 84 0a 01 00 00    	je     18968dfe <nsdo+0x89ee>
+    18968cf4:	49 0f ba e4 3e       	bt     $0x3e,%r12
+    18968cf9:	73 70                	jae    18968d6b <nsdo+0x895b>
+    18968cfb:	68 a9 03 00 00       	push   $0x3a9
+    18968d00:	48 8d 1d 3d 9f 69 03 	lea    0x3699f3d(%rip),%rbx        # 1c002c44 <nsdoattnmsg.8210.0.8+0x28>
+    18968d07:	4d 89 e1             	mov    %r12,%r9
+    18968d0a:	53                   	push   %rbx
+    18968d0b:	48 8d 1d 2a 9f 69 03 	lea    0x3699f2a(%rip),%rbx        # 1c002c3c <nsdoattnmsg.8210.0.8+0x20>
+    18968d12:	53                   	push   %rbx
+    18968d13:	4c 8d a5 e8 fb ff ff 	lea    -0x418(%rbp),%r12
+    18968d1a:	41 8b 14 24          	mov    (%r12),%edx
+    18968d1e:	41 8b 4c 24 04       	mov    0x4(%r12),%ecx
+    18968d23:	45 8b 44 24 08       	mov    0x8(%r12),%r8d
+    18968d28:	ff b5 00 fc ff ff    	push   -0x400(%rbp)
+    18968d2e:	49 8b 74 24 40       	mov    0x40(%r12),%rsi
+    18968d33:	e8 a8 94 4a ed       	call   5e121e0 <dbgtCtrl_intEvalTraceFilters>
+    18968d38:	48 83 c4 20          	add    $0x20,%rsp
+    18968d3c:	85 c0                	test   %eax,%eax
+    18968d3e:	75 32                	jne    18968d72 <nsdo+0x8962>
+    18968d40:	48 8b bd e0 fb ff ff 	mov    -0x420(%rbp),%rdi
+    18968d47:	48 85 ff             	test   %rdi,%rdi
+    18968d4a:	0f 85 ae 00 00 00    	jne    18968dfe <nsdo+0x89ee>
+    18968d50:	48 83 bd 28 fc ff ff 	cmpq   $0x0,-0x3d8(%rbp)
+    18968d57:	00 
+    18968d58:	0f 84 a0 00 00 00    	je     18968dfe <nsdo+0x89ee>
+    18968d5e:	f6 85 f8 fb ff ff 04 	testb  $0x4,-0x408(%rbp)
+    18968d65:	0f 84 93 00 00 00    	je     18968dfe <nsdo+0x89ee>
+    18968d6b:	48 8d 1d ca 9e 69 03 	lea    0x3699eca(%rip),%rbx        # 1c002c3c <nsdoattnmsg.8210.0.8+0x20>
+    18968d72:	48 83 c4 90          	add    $0xffffffffffffff90,%rsp
+    18968d76:	48 89 df             	mov    %rbx,%rdi
+    18968d79:	48 89 e2             	mov    %rsp,%rdx
+    18968d7c:	48 8d 0d 7d c2 c0 05 	lea    0x5c0c27d(%rip),%rcx        # 1e575000 <nstrcarray>
+    18968d83:	48 8d 9d 40 fc ff ff 	lea    -0x3c0(%rbp),%rbx
+    18968d8a:	48 8b 03             	mov    (%rbx),%rax
+    18968d8d:	0f 10 53 c0          	movups -0x40(%rbx),%xmm2
+    18968d91:	0f 10 43 a0          	movups -0x60(%rbx),%xmm0
+    18968d95:	0f 10 4b b0          	movups -0x50(%rbx),%xmm1
+    18968d99:	0f 10 5b d0          	movups -0x30(%rbx),%xmm3
+    18968d9d:	0f 10 63 e0          	movups -0x20(%rbx),%xmm4
+    18968da1:	0f 10 6b f0          	movups -0x10(%rbx),%xmm5
+    18968da5:	48 89 42 60          	mov    %rax,0x60(%rdx)
+    18968da9:	33 c0                	xor    %eax,%eax
+    18968dab:	48 8b 71 20          	mov    0x20(%rcx),%rsi
+    18968daf:	0f 11 02             	movups %xmm0,(%rdx)
+    18968db2:	0f 11 4a 10          	movups %xmm1,0x10(%rdx)
+    18968db6:	0f 11 52 20          	movups %xmm2,0x20(%rdx)
+    18968dba:	0f 11 5a 30          	movups %xmm3,0x30(%rdx)
+    18968dbe:	0f 11 62 40          	movups %xmm4,0x40(%rdx)
+    18968dc2:	0f 11 6a 50          	movups %xmm5,0x50(%rdx)
+    18968dc6:	e8 35 5c b0 fe       	call   1746ea00 <nlddwrite>
+    18968dcb:	48 83 c4 70          	add    $0x70,%rsp
+    18968dcf:	eb 2d                	jmp    18968dfe <nsdo+0x89ee>
+    18968dd1:	f6 45 a0 01          	testb  $0x1,-0x60(%rbp)
+    18968dd5:	74 27                	je     18968dfe <nsdo+0x89ee>
+    18968dd7:	48 8b 45 98          	mov    -0x68(%rbp),%rax
+    18968ddb:	80 78 08 0f          	cmpb   $0xf,0x8(%rax)
+    18968ddf:	72 1d                	jb     18968dfe <nsdo+0x89ee>
+    18968de1:	48 8d 05 18 c2 c0 05 	lea    0x5c0c218(%rip),%rax        # 1e575000 <nstrcarray>
+    18968de8:	48 8d 35 4d 9e 69 03 	lea    0x3699e4d(%rip),%rsi        # 1c002c3c <nsdoattnmsg.8210.0.8+0x20>
+    18968def:	48 8b 7d 98          	mov    -0x68(%rbp),%rdi
+    18968df3:	48 8b 50 20          	mov    0x20(%rax),%rdx
+    18968df7:	33 c0                	xor    %eax,%eax
+    18968df9:	e8 32 71 b0 fe       	call   1746ff30 <nldtwrite>
+    18968dfe:	33 c0                	xor    %eax,%eax
+    18968e00:	ff c8                	dec    %eax
+    18968e02:	48 8d 65 d8          	lea    -0x28(%rbp),%rsp
+    18968e06:	5b                   	pop    %rbx
+    18968e07:	41 5f                	pop    %r15
+    18968e09:	41 5e                	pop    %r14
+    18968e0b:	41 5d                	pop    %r13
+    18968e0d:	41 5c                	pop    %r12
+    18968e0f:	5d                   	pop    %rbp
+    18968e10:	c3                   	ret
+    18968e11:	4c 89 cf             	mov    %r9,%rdi
+    18968e14:	48 8d 95 30 ff ff ff 	lea    -0xd0(%rbp),%rdx
+    18968e1b:	49 8b 76 28          	mov    0x28(%r14),%rsi
+    18968e1f:	e8 5c 25 c4 ee       	call   75ab380 <snsbitcl_ts>
+    18968e24:	e9 60 78 ff ff       	jmp    18960689 <nsdo+0x279>
+    18968e29:	45 33 ff             	xor    %r15d,%r15d
+    18968e2c:	41 ff cf             	dec    %r15d
+    18968e2f:	e9 37 78 ff ff       	jmp    1896066b <nsdo+0x25b>
+    18968e34:	f6 45 a0 40          	testb  $0x40,-0x60(%rbp)
+    18968e38:	0f 84 7c 02 00 00    	je     189690ba <nsdo+0x8caa>
+    18968e3e:	4c 8b 4d 98          	mov    -0x68(%rbp),%r9
+    18968e42:	45 33 d2             	xor    %r10d,%r10d
+    18968e45:	4d 8b 59 28          	mov    0x28(%r9),%r11
+    18968e49:	4d 85 db             	test   %r11,%r11
+    18968e4c:	74 15                	je     18968e63 <nsdo+0x8a53>
+    18968e4e:	41 ba 04 00 00 00    	mov    $0x4,%r10d
+    18968e54:	45 33 c9             	xor    %r9d,%r9d
+    18968e57:	41 80 bb 8a 02 00 00 	cmpb   $0x6,0x28a(%r11)
+    18968e5e:	06 
+    18968e5f:	4d 0f 42 d1          	cmovb  %r9,%r10
+    18968e63:	41 f6 03 04          	testb  $0x4,(%r11)
+    18968e67:	4d 8d 4a 38          	lea    0x38(%r10),%r9
+    18968e6b:	49 bb 00 00 00 02 00 	movabs $0x9000002000000,%r11
+    18968e72:	00 09 00 
+    18968e75:	4d 0f 45 d1          	cmovne %r9,%r10
+    18968e79:	48 8b bd 08 ff ff ff 	mov    -0xf8(%rbp),%rdi
+    18968e80:	4d 0b da             	or     %r10,%r11
+    18968e83:	4c 8d 95 e0 fb ff ff 	lea    -0x420(%rbp),%r10
+    18968e8a:	49 89 3a             	mov    %rdi,(%r10)
+    18968e8d:	49 c7 42 48 00 00 00 	movq   $0x0,0x48(%r10)
+    18968e94:	00 
+    18968e95:	41 c7 42 08 03 00 05 	movl   $0x8050003,0x8(%r10)
+    18968e9c:	08 
+    18968e9d:	41 c7 42 0c 00 00 00 	movl   $0x0,0xc(%r10)
+    18968ea4:	00 
+    18968ea5:	41 c7 42 10 06 00 00 	movl   $0x6,0x10(%r10)
+    18968eac:	00 
+    18968ead:	4c 89 9d d0 fb ff ff 	mov    %r11,-0x430(%rbp)
+    18968eb4:	48 85 ff             	test   %rdi,%rdi
+    18968eb7:	0f 84 d7 00 00 00    	je     18968f94 <nsdo+0x8b84>
+    18968ebd:	83 7f 14 00          	cmpl   $0x0,0x14(%rdi)
+    18968ec1:	75 0a                	jne    18968ecd <nsdo+0x8abd>
+    18968ec3:	f6 47 10 04          	testb  $0x4,0x10(%rdi)
+    18968ec7:	0f 84 c7 00 00 00    	je     18968f94 <nsdo+0x8b84>
+    18968ecd:	48 8b 77 08          	mov    0x8(%rdi),%rsi
+    18968ed1:	48 c7 85 00 fc ff ff 	movq   $0x1,-0x400(%rbp)
+    18968ed8:	01 00 00 00 
+    18968edc:	48 85 f6             	test   %rsi,%rsi
+    18968edf:	74 65                	je     18968f46 <nsdo+0x8b36>
+    18968ee1:	f6 06 08             	testb  $0x8,(%rsi)
+    18968ee4:	74 60                	je     18968f46 <nsdo+0x8b36>
+    18968ee6:	f6 46 08 01          	testb  $0x1,0x8(%rsi)
+    18968eea:	74 5a                	je     18968f46 <nsdo+0x8b36>
+    18968eec:	f6 46 10 01          	testb  $0x1,0x10(%rsi)
+    18968ef0:	74 54                	je     18968f46 <nsdo+0x8b36>
+    18968ef2:	f6 46 18 01          	testb  $0x1,0x18(%rsi)
+    18968ef6:	74 4e                	je     18968f46 <nsdo+0x8b36>
+    18968ef8:	48 83 c4 e0          	add    $0xffffffffffffffe0,%rsp
+    18968efc:	4c 8d 85 e8 fc ff ff 	lea    -0x318(%rbp),%r8
+    18968f03:	4c 8d 0d 32 9d 69 03 	lea    0x3699d32(%rip),%r9        # 1c002c3c <nsdoattnmsg.8210.0.8+0x20>
+    18968f0a:	ba 01 00 16 01       	mov    $0x1160001,%edx
+    18968f0f:	b9 03 00 05 08       	mov    $0x8050003,%ecx
+    18968f14:	33 c0                	xor    %eax,%eax
+    18968f16:	4c 8d 15 27 9d 69 03 	lea    0x3699d27(%rip),%r10        # 1c002c44 <nsdoattnmsg.8210.0.8+0x28>
+    18968f1d:	4c 89 14 24          	mov    %r10,(%rsp)
+    18968f21:	c7 44 24 08 90 03 00 	movl   $0x390,0x8(%rsp)
+    18968f28:	00 
+    18968f29:	48 c7 44 24 10 00 00 	movq   $0x0,0x10(%rsp)
+    18968f30:	00 00 
+    18968f32:	e8 c9 4c f3 ff       	call   1889dc00 <dbgdChkEventIntV>
+    18968f37:	48 83 c4 20          	add    $0x20,%rsp
+    18968f3b:	85 c0                	test   %eax,%eax
+    18968f3d:	75 17                	jne    18968f56 <nsdo+0x8b46>
+    18968f3f:	48 8b bd e0 fb ff ff 	mov    -0x420(%rbp),%rdi
+    18968f46:	4c 8b 8d d0 fb ff ff 	mov    -0x430(%rbp),%r9
+    18968f4d:	4c 89 8d f8 fb ff ff 	mov    %r9,-0x408(%rbp)
+    18968f54:	eb 53                	jmp    18968fa9 <nsdo+0x8b99>
+    18968f56:	be 03 00 05 08       	mov    $0x8050003,%esi
+    18968f5b:	ba 06 00 00 00       	mov    $0x6,%edx
+    18968f60:	48 8b bd 08 ff ff ff 	mov    -0xf8(%rbp),%rdi
+    18968f67:	48 8b 8d d0 fb ff ff 	mov    -0x430(%rbp),%rcx
+    18968f6e:	4c 8b 85 e8 fc ff ff 	mov    -0x318(%rbp),%r8
+    18968f75:	e8 f6 0f ed ff       	call   18839f70 <dbgtCtrl_intEvalCtrlEvent>
+    18968f7a:	48 89 85 d0 fb ff ff 	mov    %rax,-0x430(%rbp)
+    18968f81:	49 89 c1             	mov    %rax,%r9
+    18968f84:	48 8b bd e0 fb ff ff 	mov    -0x420(%rbp),%rdi
+    18968f8b:	4c 89 8d f8 fb ff ff 	mov    %r9,-0x408(%rbp)
+    18968f92:	eb 15                	jmp    18968fa9 <nsdo+0x8b99>
+    18968f94:	4d 89 d9             	mov    %r11,%r9
+    18968f97:	48 c7 85 00 fc ff ff 	movq   $0x1,-0x400(%rbp)
+    18968f9e:	01 00 00 00 
+    18968fa2:	4c 89 8d f8 fb ff ff 	mov    %r9,-0x408(%rbp)
+    18968fa9:	48 f7 85 d0 fb ff ff 	testq  $0x6,-0x430(%rbp)
+    18968fb0:	06 00 00 00 
+    18968fb4:	74 68                	je     1896901e <nsdo+0x8c0e>
+    18968fb6:	48 85 ff             	test   %rdi,%rdi
+    18968fb9:	74 6c                	je     18969027 <nsdo+0x8c17>
+    18968fbb:	83 7f 14 00          	cmpl   $0x0,0x14(%rdi)
+    18968fbf:	75 0f                	jne    18968fd0 <nsdo+0x8bc0>
+    18968fc1:	48 85 ff             	test   %rdi,%rdi
+    18968fc4:	74 61                	je     18969027 <nsdo+0x8c17>
+    18968fc6:	f6 47 10 04          	testb  $0x4,0x10(%rdi)
+    18968fca:	0f 84 79 76 ff ff    	je     18960649 <nsdo+0x239>
+    18968fd0:	49 0f ba e1 3e       	bt     $0x3e,%r9
+    18968fd5:	73 6b                	jae    18969042 <nsdo+0x8c32>
+    18968fd7:	68 90 03 00 00       	push   $0x390
+    18968fdc:	4c 8d 15 61 9c 69 03 	lea    0x3699c61(%rip),%r10        # 1c002c44 <nsdoattnmsg.8210.0.8+0x28>
+    18968fe3:	4c 8d 1d 52 9c 69 03 	lea    0x3699c52(%rip),%r11        # 1c002c3c <nsdoattnmsg.8210.0.8+0x20>
+    18968fea:	41 52                	push   %r10
+    18968fec:	41 53                	push   %r11
+    18968fee:	ff b5 00 fc ff ff    	push   -0x400(%rbp)
+    18968ff4:	4c 8d 9d 28 fc ff ff 	lea    -0x3d8(%rbp),%r11
+    18968ffb:	49 8b 33             	mov    (%r11),%rsi
+    18968ffe:	41 8b 53 c0          	mov    -0x40(%r11),%edx
+    18969002:	41 8b 4b c4          	mov    -0x3c(%r11),%ecx
+    18969006:	45 8b 43 c8          	mov    -0x38(%r11),%r8d
+    1896900a:	e8 d1 91 4a ed       	call   5e121e0 <dbgtCtrl_intEvalTraceFilters>
+    1896900f:	48 83 c4 20          	add    $0x20,%rsp
+    18969013:	85 c0                	test   %eax,%eax
+    18969015:	75 2b                	jne    18969042 <nsdo+0x8c32>
+    18969017:	48 8b bd e0 fb ff ff 	mov    -0x420(%rbp),%rdi
+    1896901e:	48 85 ff             	test   %rdi,%rdi
+    18969021:	0f 85 22 76 ff ff    	jne    18960649 <nsdo+0x239>
+    18969027:	48 83 bd 28 fc ff ff 	cmpq   $0x0,-0x3d8(%rbp)
+    1896902e:	00 
+    1896902f:	0f 84 14 76 ff ff    	je     18960649 <nsdo+0x239>
+    18969035:	f6 85 f8 fb ff ff 04 	testb  $0x4,-0x408(%rbp)
+    1896903c:	0f 84 07 76 ff ff    	je     18960649 <nsdo+0x239>
+    18969042:	48 83 c4 90          	add    $0xffffffffffffff90,%rsp
+    18969046:	48 8d 3d ef 9b 69 03 	lea    0x3699bef(%rip),%rdi        # 1c002c3c <nsdoattnmsg.8210.0.8+0x20>
+    1896904d:	49 89 e2             	mov    %rsp,%r10
+    18969050:	33 c0                	xor    %eax,%eax
+    18969052:	48 8d 8d e0 fb ff ff 	lea    -0x420(%rbp),%rcx
+    18969059:	0f 10 01             	movups (%rcx),%xmm0
+    1896905c:	0f 10 49 10          	movups 0x10(%rcx),%xmm1
+    18969060:	0f 10 51 20          	movups 0x20(%rcx),%xmm2
+    18969064:	0f 10 59 30          	movups 0x30(%rcx),%xmm3
+    18969068:	0f 10 61 40          	movups 0x40(%rcx),%xmm4
+    1896906c:	0f 10 69 50          	movups 0x50(%rcx),%xmm5
+    18969070:	4c 8d 1d 89 bf c0 05 	lea    0x5c0bf89(%rip),%r11        # 1e575000 <nstrcarray>
+    18969077:	4c 8b 49 60          	mov    0x60(%rcx),%r9
+    1896907b:	49 8d 12             	lea    (%r10),%rdx
+    1896907e:	0f 11 02             	movups %xmm0,(%rdx)
+    18969081:	0f 11 4a 10          	movups %xmm1,0x10(%rdx)
+    18969085:	0f 11 52 20          	movups %xmm2,0x20(%rdx)
+    18969089:	0f 11 5a 30          	movups %xmm3,0x30(%rdx)
+    1896908d:	0f 11 62 40          	movups %xmm4,0x40(%rdx)
+    18969091:	0f 11 6a 50          	movups %xmm5,0x50(%rdx)
+    18969095:	4c 89 4a 60          	mov    %r9,0x60(%rdx)
+    18969099:	49 8b b3 e8 06 00 00 	mov    0x6e8(%r11),%rsi
+    189690a0:	8b 95 18 fe ff ff    	mov    -0x1e8(%rbp),%edx
+    189690a6:	8b 8b 84 03 00 00    	mov    0x384(%rbx),%ecx
+    189690ac:	e8 4f 59 b0 fe       	call   1746ea00 <nlddwrite>
+    189690b1:	48 83 c4 70          	add    $0x70,%rsp
+    189690b5:	e9 8f 75 ff ff       	jmp    18960649 <nsdo+0x239>
+    189690ba:	f6 45 a0 01          	testb  $0x1,-0x60(%rbp)
+    189690be:	0f 84 85 75 ff ff    	je     18960649 <nsdo+0x239>
+    189690c4:	4c 8b 4d 98          	mov    -0x68(%rbp),%r9
+    189690c8:	41 80 79 08 06       	cmpb   $0x6,0x8(%r9)
+    189690cd:	0f 82 76 75 ff ff    	jb     18960649 <nsdo+0x239>
+    189690d3:	4c 8d 0d 26 bf c0 05 	lea    0x5c0bf26(%rip),%r9        # 1e575000 <nstrcarray>
+    189690da:	48 8d 35 5b 9b 69 03 	lea    0x3699b5b(%rip),%rsi        # 1c002c3c <nsdoattnmsg.8210.0.8+0x20>
+    189690e1:	33 c0                	xor    %eax,%eax
+    189690e3:	48 8b 7d 98          	mov    -0x68(%rbp),%rdi
+    189690e7:	8b 8d 18 fe ff ff    	mov    -0x1e8(%rbp),%ecx
+    189690ed:	49 8b 91 e8 06 00 00 	mov    0x6e8(%r9),%rdx
+    189690f4:	44 8b 83 84 03 00 00 	mov    0x384(%rbx),%r8d
+    189690fb:	e8 30 6e b0 fe       	call   1746ff30 <nldtwrite>
+    18969100:	e9 44 75 ff ff       	jmp    18960649 <nsdo+0x239>
+    18969105:	45 33 c0             	xor    %r8d,%r8d
+    18969108:	48 8d 95 30 ff ff ff 	lea    -0xd0(%rbp),%rdx
+    1896910f:	4c 89 cf             	mov    %r9,%rdi
+    18969112:	48 8d 8d 2c ff ff ff 	lea    -0xd4(%rbp),%rcx
+    18969119:	49 8b 76 28          	mov    0x28(%r14),%rsi
+    1896911d:	e8 6e 0d c4 ee       	call   75a9e90 <snsbitts_ts>
+    18969122:	44 0f bf 8d 2c ff ff 	movswl -0xd4(%rbp),%r9d
+    18969129:	ff 
+    1896912a:	e9 07 75 ff ff       	jmp    18960636 <nsdo+0x226>
+    1896912f:	4c 8b 8b 08 02 00 00 	mov    0x208(%rbx),%r9
+    18969136:	4c 89 8d 58 ff ff ff 	mov    %r9,-0xa8(%rbp)
+    1896913d:	e9 72 75 ff ff       	jmp    189606b4 <nsdo+0x2a4>
+    18969142:	f6 45 a0 40          	testb  $0x40,-0x60(%rbp)
+    18969146:	0f 84 a4 02 00 00    	je     189693f0 <nsdo+0x8fe0>
+    1896914c:	4c 8b 4d 98          	mov    -0x68(%rbp),%r9
+    18969150:	45 33 d2             	xor    %r10d,%r10d
+    18969153:	4d 8b 59 28          	mov    0x28(%r9),%r11
+    18969157:	4d 85 db             	test   %r11,%r11
+    1896915a:	74 15                	je     18969171 <nsdo+0x8d61>
+    1896915c:	41 ba 04 00 00 00    	mov    $0x4,%r10d
+    18969162:	45 33 c9             	xor    %r9d,%r9d
+    18969165:	41 80 bb 8a 02 00 00 	cmpb   $0x6,0x28a(%r11)
+    1896916c:	06 
+    1896916d:	4d 0f 42 d1          	cmovb  %r9,%r10
+    18969171:	41 f6 03 04          	testb  $0x4,(%r11)
+    18969175:	4d 8d 4a 38          	lea    0x38(%r10),%r9
+    18969179:	49 bb 00 00 00 02 00 	movabs $0x9000002000000,%r11
+    18969180:	00 09 00 
+    18969183:	4d 0f 45 d1          	cmovne %r9,%r10
+    18969187:	48 8b bd 08 ff ff ff 	mov    -0xf8(%rbp),%rdi
+    1896918e:	4d 0b da             	or     %r10,%r11
+    18969191:	4c 8d 95 e0 fb ff ff 	lea    -0x420(%rbp),%r10
+    18969198:	49 89 3a             	mov    %rdi,(%r10)
+    1896919b:	49 c7 42 48 00 00 00 	movq   $0x0,0x48(%r10)
+    189691a2:	00 
+    189691a3:	41 c7 42 08 03 00 05 	movl   $0x8050003,0x8(%r10)
+    189691aa:	08 
+    189691ab:	41 c7 42 0c 00 00 00 	movl   $0x0,0xc(%r10)
+    189691b2:	00 
+    189691b3:	41 c7 42 10 06 00 00 	movl   $0x6,0x10(%r10)
+    189691ba:	00 
+    189691bb:	4c 89 9d d0 fb ff ff 	mov    %r11,-0x430(%rbp)
+    189691c2:	48 85 ff             	test   %rdi,%rdi
+    189691c5:	0f 84 d7 00 00 00    	je     189692a2 <nsdo+0x8e92>
+    189691cb:	83 7f 14 00          	cmpl   $0x0,0x14(%rdi)
+    189691cf:	75 0a                	jne    189691db <nsdo+0x8dcb>
+    189691d1:	f6 47 10 04          	testb  $0x4,0x10(%rdi)
+    189691d5:	0f 84 c7 00 00 00    	je     189692a2 <nsdo+0x8e92>
+    189691db:	48 8b 77 08          	mov    0x8(%rdi),%rsi
+    189691df:	48 c7 85 00 fc ff ff 	movq   $0x1,-0x400(%rbp)
+    189691e6:	01 00 00 00 
+    189691ea:	48 85 f6             	test   %rsi,%rsi
+    189691ed:	74 65                	je     18969254 <nsdo+0x8e44>
+    189691ef:	f6 06 08             	testb  $0x8,(%rsi)
+    189691f2:	74 60                	je     18969254 <nsdo+0x8e44>
+    189691f4:	f6 46 08 01          	testb  $0x1,0x8(%rsi)
+    189691f8:	74 5a                	je     18969254 <nsdo+0x8e44>
+    189691fa:	f6 46 10 01          	testb  $0x1,0x10(%rsi)
+    189691fe:	74 54                	je     18969254 <nsdo+0x8e44>
+    18969200:	f6 46 18 01          	testb  $0x1,0x18(%rsi)
+    18969204:	74 4e                	je     18969254 <nsdo+0x8e44>
+    18969206:	48 83 c4 e0          	add    $0xffffffffffffffe0,%rsp
+    1896920a:	4c 8d 85 e0 fc ff ff 	lea    -0x320(%rbp),%r8
+    18969211:	4c 8d 0d 24 9a 69 03 	lea    0x3699a24(%rip),%r9        # 1c002c3c <nsdoattnmsg.8210.0.8+0x20>
+    18969218:	ba 01 00 16 01       	mov    $0x1160001,%edx
+    1896921d:	b9 03 00 05 08       	mov    $0x8050003,%ecx
+    18969222:	33 c0                	xor    %eax,%eax
+    18969224:	4c 8d 15 19 9a 69 03 	lea    0x3699a19(%rip),%r10        # 1c002c44 <nsdoattnmsg.8210.0.8+0x28>
+    1896922b:	4c 89 14 24          	mov    %r10,(%rsp)
+    1896922f:	c7 44 24 08 6f 03 00 	movl   $0x36f,0x8(%rsp)
+    18969236:	00 
+    18969237:	48 c7 44 24 10 00 00 	movq   $0x0,0x10(%rsp)
+    1896923e:	00 00 
+    18969240:	e8 bb 49 f3 ff       	call   1889dc00 <dbgdChkEventIntV>
+    18969245:	48 83 c4 20          	add    $0x20,%rsp
+    18969249:	85 c0                	test   %eax,%eax
+    1896924b:	75 17                	jne    18969264 <nsdo+0x8e54>
+    1896924d:	48 8b bd e0 fb ff ff 	mov    -0x420(%rbp),%rdi
+    18969254:	4c 8b 8d d0 fb ff ff 	mov    -0x430(%rbp),%r9
+    1896925b:	4c 89 8d f8 fb ff ff 	mov    %r9,-0x408(%rbp)
+    18969262:	eb 53                	jmp    189692b7 <nsdo+0x8ea7>
+    18969264:	be 03 00 05 08       	mov    $0x8050003,%esi
+    18969269:	ba 06 00 00 00       	mov    $0x6,%edx
+    1896926e:	48 8b bd 08 ff ff ff 	mov    -0xf8(%rbp),%rdi
+    18969275:	48 8b 8d d0 fb ff ff 	mov    -0x430(%rbp),%rcx
+    1896927c:	4c 8b 85 e0 fc ff ff 	mov    -0x320(%rbp),%r8
+    18969283:	e8 e8 0c ed ff       	call   18839f70 <dbgtCtrl_intEvalCtrlEvent>
+    18969288:	48 89 85 d0 fb ff ff 	mov    %rax,-0x430(%rbp)
+    1896928f:	49 89 c1             	mov    %rax,%r9
+    18969292:	48 8b bd e0 fb ff ff 	mov    -0x420(%rbp),%rdi
+    18969299:	4c 89 8d f8 fb ff ff 	mov    %r9,-0x408(%rbp)
+    189692a0:	eb 15                	jmp    189692b7 <nsdo+0x8ea7>
+    189692a2:	4d 89 d9             	mov    %r11,%r9
+    189692a5:	48 c7 85 00 fc ff ff 	movq   $0x1,-0x400(%rbp)
+    189692ac:	01 00 00 00 
+    189692b0:	4c 89 8d f8 fb ff ff 	mov    %r9,-0x408(%rbp)
+    189692b7:	48 f7 85 d0 fb ff ff 	testq  $0x6,-0x430(%rbp)
+    189692be:	06 00 00 00 
+    189692c2:	74 68                	je     1896932c <nsdo+0x8f1c>
+    189692c4:	48 85 ff             	test   %rdi,%rdi
+    189692c7:	74 6c                	je     18969335 <nsdo+0x8f25>
+    189692c9:	83 7f 14 00          	cmpl   $0x0,0x14(%rdi)
+    189692cd:	75 0f                	jne    189692de <nsdo+0x8ece>
+    189692cf:	48 85 ff             	test   %rdi,%rdi
+    189692d2:	74 61                	je     18969335 <nsdo+0x8f25>
+    189692d4:	f6 47 10 04          	testb  $0x4,0x10(%rdi)
+    189692d8:	0f 84 83 01 00 00    	je     18969461 <nsdo+0x9051>
+    189692de:	49 0f ba e1 3e       	bt     $0x3e,%r9
+    189692e3:	73 6b                	jae    18969350 <nsdo+0x8f40>
+    189692e5:	68 6f 03 00 00       	push   $0x36f
+    189692ea:	4c 8d 15 53 99 69 03 	lea    0x3699953(%rip),%r10        # 1c002c44 <nsdoattnmsg.8210.0.8+0x28>
+    189692f1:	4c 8d 1d 44 99 69 03 	lea    0x3699944(%rip),%r11        # 1c002c3c <nsdoattnmsg.8210.0.8+0x20>
+    189692f8:	41 52                	push   %r10
+    189692fa:	41 53                	push   %r11
+    189692fc:	ff b5 00 fc ff ff    	push   -0x400(%rbp)
+    18969302:	4c 8d 9d 28 fc ff ff 	lea    -0x3d8(%rbp),%r11
+    18969309:	49 8b 33             	mov    (%r11),%rsi
+    1896930c:	41 8b 53 c0          	mov    -0x40(%r11),%edx
+    18969310:	41 8b 4b c4          	mov    -0x3c(%r11),%ecx
+    18969314:	45 8b 43 c8          	mov    -0x38(%r11),%r8d
+    18969318:	e8 c3 8e 4a ed       	call   5e121e0 <dbgtCtrl_intEvalTraceFilters>
+    1896931d:	48 83 c4 20          	add    $0x20,%rsp
+    18969321:	85 c0                	test   %eax,%eax
+    18969323:	75 2b                	jne    18969350 <nsdo+0x8f40>
+    18969325:	48 8b bd e0 fb ff ff 	mov    -0x420(%rbp),%rdi
+    1896932c:	48 85 ff             	test   %rdi,%rdi
+    1896932f:	0f 85 2c 01 00 00    	jne    18969461 <nsdo+0x9051>
+    18969335:	48 83 bd 28 fc ff ff 	cmpq   $0x0,-0x3d8(%rbp)
+    1896933c:	00 
+    1896933d:	0f 84 1e 01 00 00    	je     18969461 <nsdo+0x9051>
+    18969343:	f6 85 f8 fb ff ff 04 	testb  $0x4,-0x408(%rbp)
+    1896934a:	0f 84 11 01 00 00    	je     18969461 <nsdo+0x9051>
+    18969350:	48 83 c4 80          	add    $0xffffffffffffff80,%rsp
+    18969354:	48 8d 3d e1 98 69 03 	lea    0x36998e1(%rip),%rdi        # 1c002c3c <nsdoattnmsg.8210.0.8+0x20>
+    1896935b:	49 89 e3             	mov    %rsp,%r11
+    1896935e:	44 89 e1             	mov    %r12d,%ecx
+    18969361:	48 8d b5 e0 fb ff ff 	lea    -0x420(%rbp),%rsi
+    18969368:	0f 10 06             	movups (%rsi),%xmm0
+    1896936b:	33 c0                	xor    %eax,%eax
+    1896936d:	0f 10 4e 10          	movups 0x10(%rsi),%xmm1
+    18969371:	0f 10 56 20          	movups 0x20(%rsi),%xmm2
+    18969375:	0f 10 5e 30          	movups 0x30(%rsi),%xmm3
+    18969379:	0f 10 66 40          	movups 0x40(%rsi),%xmm4
+    1896937d:	0f 10 6e 50          	movups 0x50(%rsi),%xmm5
+    18969381:	4c 8b 56 60          	mov    0x60(%rsi),%r10
+    18969385:	49 8d 13             	lea    (%r11),%rdx
+    18969388:	0f 11 02             	movups %xmm0,(%rdx)
+    1896938b:	0f 11 4a 10          	movups %xmm1,0x10(%rdx)
+    1896938f:	0f 11 52 20          	movups %xmm2,0x20(%rdx)
+    18969393:	0f 11 5a 30          	movups %xmm3,0x30(%rdx)
+    18969397:	0f 11 62 40          	movups %xmm4,0x40(%rdx)
+    1896939b:	0f 11 6a 50          	movups %xmm5,0x50(%rdx)
+    1896939f:	4c 89 52 60          	mov    %r10,0x60(%rdx)
+    189693a3:	44 8b 95 b0 fc ff ff 	mov    -0x350(%rbp),%r10d
+    189693aa:	44 8b 5d 10          	mov    0x10(%rbp),%r11d
+    189693ae:	4c 8b 8d a8 fd ff ff 	mov    -0x258(%rbp),%r9
+    189693b5:	44 89 54 24 68       	mov    %r10d,0x68(%rsp)
+    189693ba:	44 89 5c 24 70       	mov    %r11d,0x70(%rsp)
+    189693bf:	48 8d 15 3a bc c0 05 	lea    0x5c0bc3a(%rip),%rdx        # 1e575000 <nstrcarray>
+    189693c6:	4c 8b 95 a8 fc ff ff 	mov    -0x358(%rbp),%r10
+    189693cd:	45 0f b6 09          	movzbl (%r9),%r9d
+    189693d1:	48 8b b2 e0 06 00 00 	mov    0x6e0(%rdx),%rsi
+    189693d8:	41 8b 96 a8 00 00 00 	mov    0xa8(%r14),%edx
+    189693df:	45 8b 02             	mov    (%r10),%r8d
+    189693e2:	e8 19 56 b0 fe       	call   1746ea00 <nlddwrite>
+    189693e7:	48 81 c4 80 00 00 00 	add    $0x80,%rsp
+    189693ee:	eb 71                	jmp    18969461 <nsdo+0x9051>
+    189693f0:	f6 45 a0 01          	testb  $0x1,-0x60(%rbp)
+    189693f4:	74 6b                	je     18969461 <nsdo+0x9051>
+    189693f6:	4c 8b 4d 98          	mov    -0x68(%rbp),%r9
+    189693fa:	41 80 79 08 06       	cmpb   $0x6,0x8(%r9)
+    189693ff:	72 60                	jb     18969461 <nsdo+0x9051>
+    18969401:	4c 8b 95 a8 fd ff ff 	mov    -0x258(%rbp),%r10
+    18969408:	48 83 c4 e0          	add    $0xffffffffffffffe0,%rsp
+    1896940c:	4c 8d 0d ed bb c0 05 	lea    0x5c0bbed(%rip),%r9        # 1e575000 <nstrcarray>
+    18969413:	48 8d 35 22 98 69 03 	lea    0x3699822(%rip),%rsi        # 1c002c3c <nsdoattnmsg.8210.0.8+0x20>
+    1896941a:	45 89 e0             	mov    %r12d,%r8d
+    1896941d:	33 c0                	xor    %eax,%eax
+    1896941f:	45 0f b6 1a          	movzbl (%r10),%r11d
+    18969423:	44 89 1c 24          	mov    %r11d,(%rsp)
+    18969427:	44 8b 95 b0 fc ff ff 	mov    -0x350(%rbp),%r10d
+    1896942e:	44 8b 5d 10          	mov    0x10(%rbp),%r11d
+    18969432:	44 89 54 24 08       	mov    %r10d,0x8(%rsp)
+    18969437:	44 89 5c 24 10       	mov    %r11d,0x10(%rsp)
+    1896943c:	49 8b 91 e0 06 00 00 	mov    0x6e0(%r9),%rdx
+    18969443:	4c 8b 8d a8 fc ff ff 	mov    -0x358(%rbp),%r9
+    1896944a:	48 8b 7d 98          	mov    -0x68(%rbp),%rdi
+    1896944e:	41 8b 8e a8 00 00 00 	mov    0xa8(%r14),%ecx
+    18969455:	45 8b 09             	mov    (%r9),%r9d
+    18969458:	e8 d3 6a b0 fe       	call   1746ff30 <nldtwrite>
+    1896945d:	48 83 c4 20          	add    $0x20,%rsp
+    18969461:	44 8b 8b e8 01 00 00 	mov    0x1e8(%rbx),%r9d
+    18969468:	44 8b 55 10          	mov    0x10(%rbp),%r10d
+    1896946c:	41 83 e1 04          	and    $0x4,%r9d
+    18969470:	44 89 4d c0          	mov    %r9d,-0x40(%rbp)
+    18969474:	41 83 e2 02          	and    $0x2,%r10d
+    18969478:	44 89 55 c8          	mov    %r10d,-0x38(%rbp)
+    1896947c:	0f 85 77 71 ff ff    	jne    189605f9 <nsdo+0x1e9>
+    18969482:	4c 8b 8b 08 02 00 00 	mov    0x208(%rbx),%r9
+    18969489:	4c 89 8d 58 ff ff ff 	mov    %r9,-0xa8(%rbp)
+    18969490:	e9 fe f3 ff ff       	jmp    18968893 <nsdo+0x8483>
+    18969495:	4c 8d 8d 2b ff ff ff 	lea    -0xd5(%rbp),%r9
+    1896949c:	4c 89 8d a8 fd ff ff 	mov    %r9,-0x258(%rbp)
+    189694a3:	e9 fb 70 ff ff       	jmp    189605a3 <nsdo+0x193>
+    189694a8:	f6 45 a0 40          	testb  $0x40,-0x60(%rbp)
+    189694ac:	0f 84 6c 02 00 00    	je     1896971e <nsdo+0x930e>
+    189694b2:	4c 8b 4d 98          	mov    -0x68(%rbp),%r9
+    189694b6:	45 33 d2             	xor    %r10d,%r10d
+    189694b9:	4d 8b 59 28          	mov    0x28(%r9),%r11
+    189694bd:	4d 85 db             	test   %r11,%r11
+    189694c0:	74 15                	je     189694d7 <nsdo+0x90c7>
+    189694c2:	41 ba 04 00 00 00    	mov    $0x4,%r10d
+    189694c8:	45 33 c9             	xor    %r9d,%r9d
+    189694cb:	41 80 bb 8a 02 00 00 	cmpb   $0xf,0x28a(%r11)
+    189694d2:	0f 
+    189694d3:	4d 0f 42 d1          	cmovb  %r9,%r10
+    189694d7:	41 f6 03 04          	testb  $0x4,(%r11)
+    189694db:	4d 8d 4a 38          	lea    0x38(%r10),%r9
+    189694df:	49 bb 00 00 00 02 00 	movabs $0xa000002000000,%r11
+    189694e6:	00 0a 00 
+    189694e9:	4d 0f 45 d1          	cmovne %r9,%r10
+    189694ed:	48 8b bd 08 ff ff ff 	mov    -0xf8(%rbp),%rdi
+    189694f4:	4d 0b da             	or     %r10,%r11
+    189694f7:	4c 8d 95 e0 fb ff ff 	lea    -0x420(%rbp),%r10
+    189694fe:	49 89 3a             	mov    %rdi,(%r10)
+    18969501:	49 c7 42 48 00 00 00 	movq   $0x0,0x48(%r10)
+    18969508:	00 
+    18969509:	41 c7 42 08 03 00 05 	movl   $0x8050003,0x8(%r10)
+    18969510:	08 
+    18969511:	41 c7 42 0c 00 00 00 	movl   $0x0,0xc(%r10)
+    18969518:	00 
+    18969519:	41 c7 42 10 0f 00 00 	movl   $0xf,0x10(%r10)
+    18969520:	00 
+    18969521:	4c 89 9d d0 fb ff ff 	mov    %r11,-0x430(%rbp)
+    18969528:	48 85 ff             	test   %rdi,%rdi
+    1896952b:	0f 84 d7 00 00 00    	je     18969608 <nsdo+0x91f8>
+    18969531:	83 7f 14 00          	cmpl   $0x0,0x14(%rdi)
+    18969535:	75 0a                	jne    18969541 <nsdo+0x9131>
+    18969537:	f6 47 10 04          	testb  $0x4,0x10(%rdi)
+    1896953b:	0f 84 c7 00 00 00    	je     18969608 <nsdo+0x91f8>
+    18969541:	48 8b 77 08          	mov    0x8(%rdi),%rsi
+    18969545:	48 c7 85 00 fc ff ff 	movq   $0x1,-0x400(%rbp)
+    1896954c:	01 00 00 00 
+    18969550:	48 85 f6             	test   %rsi,%rsi
+    18969553:	74 65                	je     189695ba <nsdo+0x91aa>
+    18969555:	f6 06 08             	testb  $0x8,(%rsi)
+    18969558:	74 60                	je     189695ba <nsdo+0x91aa>
+    1896955a:	f6 46 08 01          	testb  $0x1,0x8(%rsi)
+    1896955e:	74 5a                	je     189695ba <nsdo+0x91aa>
+    18969560:	f6 46 10 01          	testb  $0x1,0x10(%rsi)
+    18969564:	74 54                	je     189695ba <nsdo+0x91aa>
+    18969566:	f6 46 18 01          	testb  $0x1,0x18(%rsi)
+    1896956a:	74 4e                	je     189695ba <nsdo+0x91aa>
+    1896956c:	48 83 c4 e0          	add    $0xffffffffffffffe0,%rsp
+    18969570:	4c 8d 85 d8 fc ff ff 	lea    -0x328(%rbp),%r8
+    18969577:	4c 8d 0d be 96 69 03 	lea    0x36996be(%rip),%r9        # 1c002c3c <nsdoattnmsg.8210.0.8+0x20>
+    1896957e:	ba 01 00 16 01       	mov    $0x1160001,%edx
+    18969583:	b9 03 00 05 08       	mov    $0x8050003,%ecx
+    18969588:	33 c0                	xor    %eax,%eax
+    1896958a:	4c 8d 15 b3 96 69 03 	lea    0x36996b3(%rip),%r10        # 1c002c44 <nsdoattnmsg.8210.0.8+0x28>
+    18969591:	4c 89 14 24          	mov    %r10,(%rsp)
+    18969595:	c7 44 24 08 54 03 00 	movl   $0x354,0x8(%rsp)
+    1896959c:	00 
+    1896959d:	48 c7 44 24 10 00 00 	movq   $0x0,0x10(%rsp)
+    189695a4:	00 00 
+    189695a6:	e8 55 46 f3 ff       	call   1889dc00 <dbgdChkEventIntV>
+    189695ab:	48 83 c4 20          	add    $0x20,%rsp
+    189695af:	85 c0                	test   %eax,%eax
+    189695b1:	75 17                	jne    189695ca <nsdo+0x91ba>
+    189695b3:	48 8b bd e0 fb ff ff 	mov    -0x420(%rbp),%rdi
+    189695ba:	4c 8b 8d d0 fb ff ff 	mov    -0x430(%rbp),%r9
+    189695c1:	4c 89 8d f8 fb ff ff 	mov    %r9,-0x408(%rbp)
+    189695c8:	eb 53                	jmp    1896961d <nsdo+0x920d>
+    189695ca:	be 03 00 05 08       	mov    $0x8050003,%esi
+    189695cf:	ba 0f 00 00 00       	mov    $0xf,%edx
+    189695d4:	48 8b bd 08 ff ff ff 	mov    -0xf8(%rbp),%rdi
+    189695db:	48 8b 8d d0 fb ff ff 	mov    -0x430(%rbp),%rcx
+    189695e2:	4c 8b 85 d8 fc ff ff 	mov    -0x328(%rbp),%r8
+    189695e9:	e8 82 09 ed ff       	call   18839f70 <dbgtCtrl_intEvalCtrlEvent>
+    189695ee:	48 89 85 d0 fb ff ff 	mov    %rax,-0x430(%rbp)
+    189695f5:	49 89 c1             	mov    %rax,%r9
+    189695f8:	48 8b bd e0 fb ff ff 	mov    -0x420(%rbp),%rdi
+    189695ff:	4c 89 8d f8 fb ff ff 	mov    %r9,-0x408(%rbp)
+    18969606:	eb 15                	jmp    1896961d <nsdo+0x920d>
+    18969608:	4d 89 d9             	mov    %r11,%r9
+    1896960b:	48 c7 85 00 fc ff ff 	movq   $0x1,-0x400(%rbp)
+    18969612:	01 00 00 00 
+    18969616:	4c 89 8d f8 fb ff ff 	mov    %r9,-0x408(%rbp)
+    1896961d:	48 f7 85 d0 fb ff ff 	testq  $0x6,-0x430(%rbp)
+    18969624:	06 00 00 00 
+    18969628:	74 68                	je     18969692 <nsdo+0x9282>
+    1896962a:	48 85 ff             	test   %rdi,%rdi
+    1896962d:	74 6c                	je     1896969b <nsdo+0x928b>
+    1896962f:	83 7f 14 00          	cmpl   $0x0,0x14(%rdi)
+    18969633:	75 0f                	jne    18969644 <nsdo+0x9234>
+    18969635:	48 85 ff             	test   %rdi,%rdi
+    18969638:	74 61                	je     1896969b <nsdo+0x928b>
+    1896963a:	f6 47 10 04          	testb  $0x4,0x10(%rdi)
+    1896963e:	0f 84 38 6f ff ff    	je     1896057c <nsdo+0x16c>
+    18969644:	49 0f ba e1 3e       	bt     $0x3e,%r9
+    18969649:	73 6b                	jae    189696b6 <nsdo+0x92a6>
+    1896964b:	68 54 03 00 00       	push   $0x354
+    18969650:	4c 8d 15 ed 95 69 03 	lea    0x36995ed(%rip),%r10        # 1c002c44 <nsdoattnmsg.8210.0.8+0x28>
+    18969657:	4c 8d 1d de 95 69 03 	lea    0x36995de(%rip),%r11        # 1c002c3c <nsdoattnmsg.8210.0.8+0x20>
+    1896965e:	41 52                	push   %r10
+    18969660:	41 53                	push   %r11
+    18969662:	ff b5 00 fc ff ff    	push   -0x400(%rbp)
+    18969668:	4c 8d 9d 28 fc ff ff 	lea    -0x3d8(%rbp),%r11
+    1896966f:	49 8b 33             	mov    (%r11),%rsi
+    18969672:	41 8b 53 c0          	mov    -0x40(%r11),%edx
+    18969676:	41 8b 4b c4          	mov    -0x3c(%r11),%ecx
+    1896967a:	45 8b 43 c8          	mov    -0x38(%r11),%r8d
+    1896967e:	e8 5d 8b 4a ed       	call   5e121e0 <dbgtCtrl_intEvalTraceFilters>
+    18969683:	48 83 c4 20          	add    $0x20,%rsp
+    18969687:	85 c0                	test   %eax,%eax
+    18969689:	75 2b                	jne    189696b6 <nsdo+0x92a6>
+    1896968b:	48 8b bd e0 fb ff ff 	mov    -0x420(%rbp),%rdi
+    18969692:	48 85 ff             	test   %rdi,%rdi
+    18969695:	0f 85 e1 6e ff ff    	jne    1896057c <nsdo+0x16c>
+    1896969b:	48 83 bd 28 fc ff ff 	cmpq   $0x0,-0x3d8(%rbp)
+    189696a2:	00 
+    189696a3:	0f 84 d3 6e ff ff    	je     1896057c <nsdo+0x16c>
+    189696a9:	f6 85 f8 fb ff ff 04 	testb  $0x4,-0x408(%rbp)
+    189696b0:	0f 84 c6 6e ff ff    	je     1896057c <nsdo+0x16c>
+    189696b6:	48 83 c4 90          	add    $0xffffffffffffff90,%rsp
+    189696ba:	48 8d 3d 7b 95 69 03 	lea    0x369957b(%rip),%rdi        # 1c002c3c <nsdoattnmsg.8210.0.8+0x20>
+    189696c1:	49 89 e2             	mov    %rsp,%r10
+    189696c4:	33 c0                	xor    %eax,%eax
+    189696c6:	4c 8d 1d 33 b9 c0 05 	lea    0x5c0b933(%rip),%r11        # 1e575000 <nstrcarray>
+    189696cd:	48 8d 8d e0 fb ff ff 	lea    -0x420(%rbp),%rcx
+    189696d4:	0f 10 01             	movups (%rcx),%xmm0
+    189696d7:	0f 10 49 10          	movups 0x10(%rcx),%xmm1
+    189696db:	0f 10 51 20          	movups 0x20(%rcx),%xmm2
+    189696df:	0f 10 59 30          	movups 0x30(%rcx),%xmm3
+    189696e3:	0f 10 61 40          	movups 0x40(%rcx),%xmm4
+    189696e7:	0f 10 69 50          	movups 0x50(%rcx),%xmm5
+    189696eb:	4c 8b 49 60          	mov    0x60(%rcx),%r9
+    189696ef:	49 8b 33             	mov    (%r11),%rsi
+    189696f2:	49 8d 12             	lea    (%r10),%rdx
+    189696f5:	0f 11 02             	movups %xmm0,(%rdx)
+    189696f8:	0f 11 4a 10          	movups %xmm1,0x10(%rdx)
+    189696fc:	0f 11 52 20          	movups %xmm2,0x20(%rdx)
+    18969700:	0f 11 5a 30          	movups %xmm3,0x30(%rdx)
+    18969704:	0f 11 62 40          	movups %xmm4,0x40(%rdx)
+    18969708:	0f 11 6a 50          	movups %xmm5,0x50(%rdx)
+    1896970c:	4c 89 4a 60          	mov    %r9,0x60(%rdx)
+    18969710:	e8 eb 52 b0 fe       	call   1746ea00 <nlddwrite>
+    18969715:	48 83 c4 70          	add    $0x70,%rsp
+    18969719:	e9 5e 6e ff ff       	jmp    1896057c <nsdo+0x16c>
+    1896971e:	f6 45 a0 01          	testb  $0x1,-0x60(%rbp)
+    18969722:	0f 84 54 6e ff ff    	je     1896057c <nsdo+0x16c>
+    18969728:	4c 8b 4d 98          	mov    -0x68(%rbp),%r9
+    1896972c:	41 80 79 08 0f       	cmpb   $0xf,0x8(%r9)
+    18969731:	0f 82 45 6e ff ff    	jb     1896057c <nsdo+0x16c>
+    18969737:	4c 8d 0d c2 b8 c0 05 	lea    0x5c0b8c2(%rip),%r9        # 1e575000 <nstrcarray>
+    1896973e:	48 8d 35 f7 94 69 03 	lea    0x36994f7(%rip),%rsi        # 1c002c3c <nsdoattnmsg.8210.0.8+0x20>
+    18969745:	33 c0                	xor    %eax,%eax
+    18969747:	48 8b 7d 98          	mov    -0x68(%rbp),%rdi
+    1896974b:	49 8b 11             	mov    (%r9),%rdx
+    1896974e:	e8 dd 67 b0 fe       	call   1746ff30 <nldtwrite>
+    18969753:	e9 24 6e ff ff       	jmp    1896057c <nsdo+0x16c>
+    18969758:	48 c7 45 98 00 00 00 	movq   $0x0,-0x68(%rbp)
+    1896975f:	00 
+    18969760:	c6 45 a0 00          	movb   $0x0,-0x60(%rbp)
+    18969764:	48 c7 85 08 ff ff ff 	movq   $0x0,-0xf8(%rbp)
+    1896976b:	00 00 00 00 
+    1896976f:	e9 fa 6d ff ff       	jmp    1896056e <nsdo+0x15e>
+    18969774:	41 83 fc 54          	cmp    $0x54,%r12d
+    18969778:	0f 85 06 6d ff ff    	jne    18960484 <nsdo+0x74>
+    1896977e:	c7 85 d8 fb ff ff 01 	movl   $0x1,-0x428(%rbp)
+    18969785:	00 00 00 
+    18969788:	e9 01 6d ff ff       	jmp    1896048e <nsdo+0x7e>
+    1896978d:	0f 1f 00             	nopl   (%rax)
+    18969790:	90                   	nop
+    18969791:	90                   	nop
+    18969792:	90                   	nop
+    18969793:	90                   	nop
+    18969794:	90                   	nop
+    18969795:	90                   	nop
+    18969796:	90                   	nop
+    18969797:	90                   	nop
+    18969798:	90                   	nop
+    18969799:	90                   	nop
+    1896979a:	90                   	nop
+    1896979b:	90                   	nop
+    1896979c:	90                   	nop
+    1896979d:	90                   	nop
+    1896979e:	90                   	nop
+    1896979f:	90                   	nop

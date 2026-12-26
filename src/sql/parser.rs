@@ -27,6 +27,7 @@ const KNOWN_FUNCTIONS: &[&str] = &[
     "CURRENT_TIMESTAMP", "DECODE", "FLOOR", "GREATEST", "INITCAP", "INSTR",
     "LEAST", "LENGTH", "LOWER", "LPAD", "MAX", "MIN", "MOD", "NULLIF", "NVL",
     "NVL2", "POWER", "RANK", "REPLACE", "ROUND", "ROW_NUMBER", "RPAD", "SQRT", "STDDEV", "SUBSTR", "SUM", "VARIANCE",
+    "ADD_MONTHS", "EXTRACT", "LISTAGG", "MEDIAN", "MONTHS_BETWEEN", "TRANSLATE", "UID", "USER",
     "SYSDATE", "SYSTIMESTAMP", "TO_CHAR", "TO_DATE", "TO_NUMBER", "TRIM",
     "TRUNC", "UPPER",
 ];
@@ -163,7 +164,14 @@ impl Parser {
                 }
                 if self.eat_kw("VALUES") {
                     let vals = self.values_list();
-                    Statement::Insert(table, cols, vals)
+                    if self.eat_kw("RETURNING") {
+                        let mut returning = Vec::new();
+                        loop { returning.push(self.condition()); if !self.eat_punct(',') { break; } }
+                        if self.eat_kw("INTO") { self.skip_until_comma_or_paren(); } // INTO targets not supported
+                        Statement::InsertReturning(table, cols, vals, returning)
+                    } else {
+                        Statement::Insert(table, cols, vals)
+                    }
                 } else if matches!(self.peek(), Tok::Ident(s) if s == "SELECT" || s == "WITH") {
                     let query = if self.eat_kw("WITH") { self.parse_with() } else { self.parse_select_query() };
                     Statement::InsertSelect(table, cols, Box::new(query))
@@ -787,6 +795,15 @@ impl Parser {
             if matches!(self.peek(), Tok::Op(o) if matches!(o.as_str(), "=" | "!=" | "<>" | "<" | ">" | "<=" | ">=" | "==")) {
                 let op = match self.next() { Tok::Op(o) => o, _ => break };
                 let op = if op == "==" { "=".to_string() } else { op };
+                let quantified_all = if self.eat_kw("ALL") { Some(true) }
+                    else if self.eat_kw("ANY") || self.eat_kw("SOME") { Some(false) } else { None };
+                if let Some(all) = quantified_all {
+                    self.eat_punct('(');
+                    let query = self.parse_select_query();
+                    self.eat_punct(')');
+                    left = Expr::Quantified { op, left: Box::new(left), subquery: Box::new(query), all };
+                    continue;
+                }
                 let right = self.additive();
                 left = Expr::Bin { op, left: Box::new(left), right: Box::new(right) };
                 continue;
@@ -875,6 +892,16 @@ impl Parser {
                 // DATE / TIMESTAMP literal: DATE '2024-01-15'
                 if (s == "DATE" || s == "TIMESTAMP") && matches!(self.peek(), Tok::Str(_)) {
                     if let Tok::Str(v) = self.next() { return Expr::Lit(Value::Text(v)); }
+                }
+                // EXTRACT(part FROM expr): the field name is not an
+                // expression, so it is parsed as a literal part tag.
+                if s == "EXTRACT" && self.at_punct('(') {
+                    self.next();
+                    let part = match self.next() { Tok::Ident(n) => n.to_uppercase(), _ => String::new() };
+                    self.eat_kw("FROM");
+                    let inner = self.condition();
+                    self.eat_punct(')');
+                    return Expr::Call { name: "EXTRACT".into(), args: vec![Expr::Lit(Value::Text(part)), inner], distinct: false };
                 }
                 if self.at_punct('(') {
                     self.next();

@@ -64,7 +64,7 @@ subset only; **done** = implemented and tested.
 | `BETWEEN` / `NOT BETWEEN` | done | supported |
 | `IS [NOT] NULL`, `IS [NOT] DISTINCT FROM` | done | null-safe DistinctFrom (M11h) |
 | `EXISTS (subquery)` | done | resolved before row eval (M11b) |
-| `ANY` / `ALL` / `SOME` quantified comparisons | missing | no parser support |
+| `ANY` / `ALL` / `SOME` quantified comparisons | done | resolved to value sets, three-valued logic (M11k) |
 | `||` concatenation | done | via `Op`/`Bin` |
 | Modulo `%`, exponent `**`/`POWER` | done | lexer + eval_bin (M11h) |
 | `CASE WHEN … THEN … ELSE … END`, `CASE expr WHEN …` | missing | no parser branch at all |
@@ -82,13 +82,13 @@ Implemented: `UPPER`, `LOWER`, `TRIM`, `LENGTH`, `ABS`, `MOD`, `ROUND`,
 Missing (all silently evaluate to `NULL` via the `_` arm — a correctness
 trap, not a parse error): `DECODE`, `NULLIF`, `NVL2`, `TO_CHAR`, `TO_DATE`,
 `TO_NUMBER`, `FLOOR`, `CEIL`, `TRUNC`, `POWER`, `SQRT`, `LPAD`/`RPAD`,
-`INSTR`, `REPLACE`, `REGEXP_*`, `CHR`, `ASCII`, `INITCAP`, `TRANSLATE`,
-`GREATEST`/`LEAST`, `ADD_MONTHS`, `MONTHS_BETWEEN`, `NEXT_DAY`, `LAST_DAY`,
-`EXTRACT`, `CAST`/`CONVERT`, `SYS_CONTEXT`, `USER`, `UID`, `SYSDATE` with
+`INSTR`, `REPLACE`, `REGEXP_*`, `CHR`, `ASCII`, `INITCAP`, `TRANSLATE` (done M11k),
+`GREATEST`/`LEAST`, `ADD_MONTHS` (done M11k), `MONTHS_BETWEEN` (done M11k), `NEXT_DAY`, `LAST_DAY`,
+`EXTRACT` (done M11k), `CAST`/`CONVERT`, `SYS_CONTEXT`, `USER` (done M11k), `UID` (done M11k), `SYSDATE` with
 timezone, `DBMS_*` packages.
 
 Aggregates implemented: `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`.
-Done: `STDDEV`/`VARIANCE` (sample, M11h). Missing: `LISTAGG`, `XMLAGG`, `MEDIAN`, `CORR`,
+Done: `STDDEV`/`VARIANCE` (sample, M11h), `LISTAGG`, `MEDIAN` (M11k). Missing: `XMLAGG`, `CORR`,
 `REGR_*`, `COUNT(DISTINCT …)` (see §2).
 
 ## 6. DML
@@ -97,7 +97,7 @@ Done: `STDDEV`/`VARIANCE` (sample, M11h). Missing: `LISTAGG`, `XMLAGG`, `MEDIAN`
 |---|---|---|
 | `INSERT INTO … VALUES (…)` multi-row | done | supported |
 | `INSERT INTO … SELECT …` | done | query result mapped by column list or position (M11d) |
-| `INSERT … RETURNING` | missing | no parser support |
+| `INSERT … RETURNING` | done | returning expressions evaluated per inserted row (M11k) |
 | `INSERT ALL` / `INSERT FIRST` | missing | no parser support |
 | `UPDATE … SET … WHERE` | done | supported |
 | `UPDATE` with `FROM` join / subquery | missing | plain table only |

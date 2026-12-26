@@ -136,6 +136,25 @@ fn current_date_text() -> String {
     format!("{:04}-{:02}-{:02}", y, m, d)
 }
 
+/// Parse a `YYYY-MM-DD` date (an optional ` HH:MM:SS` time part is ignored).
+fn parse_ymd(text: &str) -> Option<(i64, u32, u32)> {
+    let date_part = text.split([' ', 'T']).next()?;
+    let mut parts = date_part.split('-');
+    Some((parts.next()?.parse().ok()?,
+          parts.next()?.parse().ok()?,
+          parts.next()?.parse().ok()?))
+}
+
+/// Number of days in the given month (proleptic Gregorian calendar).
+fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 { 29 } else { 28 },
+        _ => 0,
+    }
+}
+
 fn eval_un(op: &str, v: Value) -> Value {
     match op {
         "not" => if v.is_null() { Value::Null } else { Value::Bool(!truthy(v)) },
@@ -434,11 +453,78 @@ pub fn eval_call(name: &str, args: &[Expr], row: &RowCtx) -> Value {
             Some(v) if !v.is_null() => Value::Text(v.to_text()),
             _ => Value::Null,
         },
+        "USER" => Value::Text("SYS".to_string()),
+        "UID" => Value::Int(0),
+        "TRANSLATE" => {
+            let (src, from, to) = (
+                args.get(0).map(|e| eval(e, row)),
+                args.get(1).map(|e| eval(e, row)),
+                args.get(2).map(|e| eval(e, row)),
+            );
+            match (src, from, to) {
+                (Some(Value::Text(s)), Some(Value::Text(f)), Some(Value::Text(t))) => {
+                    let from_chars: Vec<char> = f.chars().collect();
+                    let to_chars: Vec<char> = t.chars().collect();
+                    Value::Text(s.chars().map(|c| match from_chars.iter().position(|&fc| fc == c) {
+                        Some(i) if i < to_chars.len() => to_chars[i],
+                        Some(_) => '\0', // mapped past the end of `to`: delete
+                        None => c,
+                    }).filter(|&c| c != '\0').collect())
+                }
+                _ => Value::Null,
+            }
+        }
+        "EXTRACT" => {
+            // args[0] is the literal part tag written by the parser.
+            let part = match args.first() { Some(Expr::Lit(Value::Text(t))) => t.to_uppercase(), _ => return Value::Null };
+            let text = match args.get(1).map(|e| eval(e, row)) { Some(Value::Text(t)) if !t.is_empty() => t, _ => return Value::Null };
+            let (year, month, day) = match parse_ymd(&text) { Some(d) => d, None => return Value::Null };
+            match part.as_str() {
+                "YEAR" => Value::Int(year),
+                "MONTH" => Value::Int(month as i64),
+                "DAY" => Value::Int(day as i64),
+                "HOUR" | "MINUTE" | "SECOND" => {
+                    let clock = text.split([' ', 'T']).nth(1).unwrap_or("");
+                    let mut parts = clock.split(':');
+                    let pick = |idx: usize| parts.clone().nth(idx).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+                    let n = match part.as_str() { "HOUR" => pick(0), "MINUTE" => pick(1), _ => pick(2) };
+                    Value::Int(n)
+                }
+                _ => Value::Null,
+            }
+        }
+        "ADD_MONTHS" => {
+            let (date, months) = (args.get(0).map(|e| eval(e, row)), args.get(1).map(|e| eval(e, row)));
+            match (date, months) {
+                (Some(Value::Text(t)), Some(Value::Int(n))) => {
+                    let (y, m, d) = match parse_ymd(&t) { Some(v) => v, None => return Value::Null };
+                    let total = y * 12 + (m as i64 - 1) + n;
+                    let (ny, nm) = (total.div_euclid(12), total.rem_euclid(12) as u32 + 1);
+                    let nd = d.min(days_in_month(ny, nm));
+                    Value::Text(format!("{:04}-{:02}-{:02}", ny, nm, nd))
+                }
+                _ => Value::Null,
+            }
+        }
+        "MONTHS_BETWEEN" => {
+            let (first, second) = (args.get(0).map(|e| eval(e, row)), args.get(1).map(|e| eval(e, row)));
+            match (first, second) {
+                (Some(Value::Text(a)), Some(Value::Text(b))) => {
+                    let (y1, m1, d1) = match parse_ymd(&a) { Some(v) => v, None => return Value::Null };
+                    let (y2, m2, d2) = match parse_ymd(&b) { Some(v) => v, None => return Value::Null };
+                    // Same day-of-month: whole months. Otherwise Oracle
+                    // approximates the partial month with a 31-day divisor.
+                    let whole = (y1 - y2) * 12 + (m1 as i64 - m2 as i64);
+                    if d1 == d2 { Value::Int(whole) } else { Value::Float(whole as f64 + (d1 as f64 - d2 as f64) / 31.0) }
+                }
+                _ => Value::Null,
+            }
+        }
         _ => Value::Null,
     }
 }
 
-pub fn is_agg(name: &str) -> bool { matches!(name, "COUNT" | "SUM" | "AVG" | "MIN" | "MAX" | "STDDEV" | "VARIANCE") }
+pub fn is_agg(name: &str) -> bool { matches!(name, "COUNT" | "SUM" | "AVG" | "MIN" | "MAX" | "STDDEV" | "VARIANCE" | "MEDIAN" | "LISTAGG") }
 
 /// Aggregate evaluation over a group of rows. COUNT(*) is detected via the
 /// Lit(Text("*")) argument the parser emits for `COUNT(*)`.
@@ -472,6 +558,23 @@ pub fn eval_agg(name: &str, args: &[Expr], distinct: bool, rows: &[Vec<Value>], 
                 Some(if take { v.clone() } else { b })
             }
         }).unwrap_or(Value::Null),
+        "MEDIAN" => {
+            let mut nums: Vec<f64> = values.iter().filter_map(|v| match v {
+                Value::Int(x) => Some(*x as f64), Value::Float(x) => Some(*x), _ => None }).collect();
+            if nums.is_empty() { return Value::Null; }
+            nums.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let mid = nums.len() / 2;
+            if nums.len() % 2 == 1 { Value::Float(nums[mid]) }
+            else { Value::Float((nums[mid - 1] + nums[mid]) / 2.0) }
+        }
+        "LISTAGG" => {
+            // Delimiter is the second argument (default ','); the joined
+            // values keep row order.
+            let delimiter = args.get(1).and_then(|e| rows.first().map(|r| eval(e, &RowCtx::new(cols, r, tables))))
+                .map(|v| v.to_text()).unwrap_or_else(|| ",".to_string());
+            if values.is_empty() { return Value::Null; }
+            Value::Text(values.iter().map(|v| v.to_text()).collect::<Vec<_>>().join(&delimiter))
+        }
         // Sample statistics (Oracle STDDEV/VARIANCE divide by n - 1).
         "STDDEV" | "VARIANCE" => {
             let nums: Vec<f64> = values.iter().filter_map(|v| match v {
@@ -591,7 +694,24 @@ pub fn eval(expr: &Expr, row: &RowCtx) -> Value {
         }
         Expr::Cast { expr, ty } => cast_value(&eval(expr, row), ty),
         Expr::Bind(_) => Value::Null,
-        Expr::Subquery(_) | Expr::InSubquery { .. } | Expr::Exists(_) | Expr::Window { .. } => Value::Null,
+        Expr::QuantifiedValues { op, left, values, all } => {
+            // Three-valued: ANY is true as soon as one comparison is true,
+            // ALL is false as soon as one is false. A NULL comparison is
+            // UNKNOWN: it only decides the result when no decisive value
+            // exists. Empty set: ALL is true, ANY is false.
+            let left_value = eval(left, row);
+            let mut saw_unknown = false;
+            for candidate in values {
+                match eval_bin(op, left_value.clone(), candidate.clone()) {
+                    Value::Bool(true) if !all => return Value::Bool(true),
+                    Value::Bool(false) if *all => return Value::Bool(false),
+                    Value::Null => saw_unknown = true,
+                    _ => {}
+                }
+            }
+            if saw_unknown { Value::Null } else { Value::Bool(*all) }
+        }
+        Expr::Subquery(_) | Expr::InSubquery { .. } | Expr::Exists(_) | Expr::Quantified { .. } | Expr::Window { .. } => Value::Null,
     }
 }
 
@@ -955,6 +1075,42 @@ pub fn sort_and_limit_rows(cols: &[String], rows: &mut Vec<Vec<Value>>, order: &
     if let Some(n) = limit { if n >= 0 { rows.truncate(n as usize); } }
 }
 
+/// Build, validate and append every VALUES row. Returns the inserted rows
+/// so callers (plain INSERT, INSERT ... RETURNING) can report on them.
+/// All rows are validated before any of them is written.
+fn insert_values(store: &mut Store, table: &str, cols: &[String], rows: &[Vec<Expr>]) -> Result<Vec<Vec<Value>>, String> {
+    let target = match store.db.table(table) {
+        Some(t) => t.clone(),
+        None => return Err(format!("ORA-00942: table or view does not exist ({})", table)),
+    };
+    let mut new_rows: Vec<Vec<Value>> = Vec::new();
+    for row_exprs in rows {
+        let mut full = vec![Value::Null; target.cols.len()];
+        let mut supplied = vec![false; target.cols.len()];
+        if cols.is_empty() {
+            for (i, e) in row_exprs.iter().enumerate() {
+                if i < target.cols.len() { full[i] = eval(e, &RowCtx::new(&target.cols, &[], &[])); supplied[i] = true; }
+            }
+        } else {
+            for (ci, cn) in cols.iter().enumerate() {
+                if let Some(idx) = col_index(&target, cn) {
+                    full[idx] = row_exprs.get(ci).map(|e| eval(e, &RowCtx::new(&target.cols, &[], &[]))).unwrap_or(Value::Null);
+                    supplied[idx] = true;
+                }
+            }
+        }
+        apply_defaults(&target, &mut full, &supplied);
+        let mut existing: Vec<Vec<Value>> = target.rows.clone();
+        existing.extend(new_rows.iter().cloned());
+        validate_candidate(store, &target, &full, &existing, None)?;
+        new_rows.push(full);
+    }
+    store.begin();
+    if let Some(tb) = store.db.table_mut(table) { tb.rows.extend(new_rows.clone()); }
+    let _ = store.commit();
+    Ok(new_rows)
+}
+
 pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
     match stmt {
         Statement::CreateDatabase(name) => { store.mutate(|db| { db.tables.retain(|t| t.name != *name); }); let _ = store.commit(); "Database created".to_string() }
@@ -1056,36 +1212,22 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
             let _ = store.commit();
             "Column added".to_string()
         }
-        Statement::Insert(table, cols, rows) => {
+        Statement::Insert(table, cols, rows) => match insert_values(store, table, cols, rows) {
+            Ok(inserted) => format!("{} row{} inserted", inserted.len(), if inserted.len() == 1 { "" } else { "s" }),
+            Err(message) => message,
+        },
+        Statement::InsertReturning(table, cols, rows, returning) => {
             let target = match store.db.table(table) { Some(t) => t.clone(), None => return format!("ORA-00942: table or view does not exist ({})", table) };
-            // Build and validate every row first; only then write them back.
-            let mut new_rows: Vec<Vec<Value>> = Vec::new();
-            for row_exprs in rows {
-                let mut full = vec![Value::Null; target.cols.len()];
-                let mut supplied = vec![false; target.cols.len()];
-                if cols.is_empty() {
-                    for (i, e) in row_exprs.iter().enumerate() {
-                        if i < target.cols.len() { full[i] = eval(e, &RowCtx::new(&target.cols, &[], &[])); supplied[i] = true; }
-                    }
-                } else {
-                    for (ci, cn) in cols.iter().enumerate() {
-                        if let Some(idx) = col_index(&target, cn) {
-                            full[idx] = row_exprs.get(ci).map(|e| eval(e, &RowCtx::new(&target.cols, &[], &[]))).unwrap_or(Value::Null);
-                            supplied[idx] = true;
-                        }
-                    }
-                }
-                apply_defaults(&target, &mut full, &supplied);
-                let mut existing: Vec<Vec<Value>> = target.rows.clone();
-                existing.extend(new_rows.iter().cloned());
-                if let Err(e) = validate_candidate(store, &target, &full, &existing, None) { return e; }
-                new_rows.push(full);
+            let inserted = match insert_values(store, table, cols, rows) { Ok(r) => r, Err(e) => return e };
+            // RETURNING expressions are evaluated against each inserted row.
+            let mut lines: Vec<String> = Vec::new();
+            for inserted_row in &inserted {
+                let row_ctx = RowCtx::new(&target.cols, inserted_row, &[]);
+                lines.push(returning.iter().map(|e| eval(e, &row_ctx).to_text()).collect::<Vec<_>>().join(", "));
             }
-            let n = new_rows.len();
-            store.begin();
-            if let Some(tb) = store.db.table_mut(table) { tb.rows.extend(new_rows); }
-            let _ = store.commit();
-            format!("{} row{} inserted", n, if n == 1 { "" } else { "s" })
+            let mut out = format!("{} row{} inserted", inserted.len(), if inserted.len() == 1 { "" } else { "s" });
+            if !lines.is_empty() { out.push('\n'); out.push_str(&lines.join("\n")); }
+            out
         }
         Statement::InsertSelect(table, cols, query) => exec_insert_select(table, cols, query, store),
         Statement::Merge { .. } => exec_merge(stmt, store),
@@ -1602,6 +1744,39 @@ mod tests {
         let out = run_sql_with("SELECT name FROM emp WHERE id = 5", &mut st);
         assert!(out.contains("0 rows selected"), "savepoint rollback: {}", out);
         assert!(run_sql_with("ROLLBACK TO SAVEPOINT nope", &mut st).contains("ORA-01086"), "unknown savepoint must error");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn m11_quantified_functions_returning() {
+        let root = "work/test-m11-k";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        // ANY: sal greater than some eng salary (100, 200) -> bob (200) and carol (300)
+        let out = run_sql_with("SELECT name FROM emp WHERE sal > ANY (SELECT sal FROM emp WHERE dept = 'eng') ORDER BY name", &mut st);
+        assert!(out.contains("bob") && out.contains("carol") && !out.contains("alice"), "ANY: {}", out);
+        // ALL: sal greater than every eng salary -> only carol
+        let out = run_sql_with("SELECT name FROM emp WHERE sal > ALL (SELECT sal FROM emp WHERE dept = 'eng')", &mut st);
+        assert!(out.contains("carol") && !out.contains("bob"), "ALL: {}", out);
+        // MEDIAN / LISTAGG over the three known salaries (100, 200, 300)
+        let out = run_sql_with("SELECT MEDIAN(sal) FROM emp", &mut st);
+        assert!(out.contains("200"), "MEDIAN: {}", out);
+        let out = run_sql_with("SELECT LISTAGG(name, ',') FROM emp WHERE sal IS NOT NULL", &mut st);
+        assert!(out.contains("alice,bob,carol"), "LISTAGG: {}", out);
+        // EXTRACT / ADD_MONTHS / MONTHS_BETWEEN on the DATE text form
+        let out = run_sql_with("SELECT EXTRACT(YEAR FROM hired), EXTRACT(MONTH FROM hired) FROM emp WHERE id = 1", &mut st);
+        assert!(out.contains("2020") && out.contains("1"), "EXTRACT: {}", out);
+        let out = run_sql_with("SELECT ADD_MONTHS(DATE '2020-01-31', 1) FROM emp WHERE id = 1", &mut st);
+        assert!(out.contains("2020-02-29"), "ADD_MONTHS clamp: {}", out);
+        let out = run_sql_with("SELECT MONTHS_BETWEEN(DATE '2021-06-01', DATE '2020-06-01') FROM emp WHERE id = 1", &mut st);
+        assert!(out.contains("12"), "MONTHS_BETWEEN: {}", out);
+        // TRANSLATE maps characters positionally
+        let out = run_sql_with("SELECT TRANSLATE('abc', 'ab', 'XY') FROM emp WHERE id = 1", &mut st);
+        assert!(out.contains("XYc"), "TRANSLATE: {}", out);
+        // INSERT ... RETURNING echoes the inserted row's values
+        let out = run_sql_with("INSERT INTO emp VALUES (5, 'dave', 'eng', 400, NULL) RETURNING id, name", &mut st);
+        assert!(out.contains("1 row inserted") && out.contains("5") && out.contains("dave"), "RETURNING: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
 

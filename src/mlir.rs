@@ -349,6 +349,23 @@ fn resolve_subqueries(expr: &Expr, store: &mut Store) -> Result<Expr, String> {
             let (_cols, rows) = select_rows(store, query)?;
             Ok(Expr::Lit(Value::Bool(!rows.is_empty())))
         }
+        Expr::Quantified { op, left, subquery, all } => {
+            // Collect the first column of each subquery row; the comparison
+            // itself is evaluated per row in `eval`.
+            let (_cols, rows) = select_rows(store, subquery)?;
+            Ok(Expr::QuantifiedValues {
+                op: op.clone(),
+                left: Box::new(resolve_subqueries(left, store)?),
+                values: rows.iter().map(|r| r.first().cloned().unwrap_or(Value::Null)).collect(),
+                all: *all,
+            })
+        }
+        Expr::QuantifiedValues { op, left, values, all } => Ok(Expr::QuantifiedValues {
+            op: op.clone(),
+            left: Box::new(resolve_subqueries(left, store)?),
+            values: values.clone(),
+            all: *all,
+        }),
         Expr::Bin { op, left, right } => Ok(Expr::Bin {
             op: op.clone(),
             left: Box::new(resolve_subqueries(left, store)?),
