@@ -1,6 +1,7 @@
 pub mod ast;
 pub mod lexer;
 pub mod parser;
+pub mod plsql;
 
 // sql/mod.rs — SQL execution over the from-scratch store.
 //
@@ -63,7 +64,7 @@ pub fn run_sql_with(sql: &str, store: &mut Store) -> String {
 }
 
 /// WHERE keeps only TRUE rows: FALSE and UNKNOWN (NULL) are both excluded.
-fn truthy(v: Value) -> bool {
+pub(crate) fn truthy(v: Value) -> bool {
     match &v {
         Value::Null => false,
         Value::Int(0) => false,
@@ -155,7 +156,7 @@ fn days_in_month(year: i64, month: u32) -> u32 {
     }
 }
 
-fn eval_un(op: &str, v: Value) -> Value {
+pub(crate) fn eval_un(op: &str, v: Value) -> Value {
     match op {
         "not" => if v.is_null() { Value::Null } else { Value::Bool(!truthy(v)) },
         "-" => match v { Value::Int(n) => Value::Int(-n), Value::Float(f) => Value::Float(-f), _ => Value::Null },
@@ -800,7 +801,7 @@ pub fn eval(expr: &Expr, row: &RowCtx) -> Value {
 
 /// CAST conversion: NUMBER -> Int/Float, VARCHAR2/CHAR -> Text, DATE keeps
 /// the text representation used by DATE literals in this clone.
-fn cast_value(v: &Value, ty: &str) -> Value {
+pub(crate) fn cast_value(v: &Value, ty: &str) -> Value {
     match ty {
         "NUMBER" | "INT" | "INTEGER" | "SMALLINT" | "BIGINT" => match v {
             Value::Int(_) => v.clone(),
@@ -1389,6 +1390,20 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
         }
         Statement::Error(msg) => msg.clone(),
         Statement::Empty => "Empty".to_string(),
+        Statement::PlBlock(block) => crate::sql::plsql::execute_pl_block(block, store),
+        Statement::CreateRoutine(routine) => {
+            store.db.routines.retain(|r| !r.name.eq_ignore_ascii_case(&routine.name));
+            store.db.routines.push((**routine).clone());
+            crate::sql::plsql::register_routine_name(&routine.name);
+            if routine.is_function { "Function created".to_string() } else { "Procedure created".to_string() }
+        }
+        Statement::CallRoutine { name, args } => crate::sql::plsql::execute_call(name, args, store),
+        Statement::DropRoutine(name) => {
+            let before = store.db.routines.len();
+            store.db.routines.retain(|r| !r.name.eq_ignore_ascii_case(name));
+            if store.db.routines.len() < before { "Routine dropped".to_string() }
+            else { "ORA-04043: object does not exist".to_string() }
+        }
     }
 }
 #[cfg(test)]
@@ -1910,6 +1925,88 @@ mod tests {
         // Privileged / session no-ops succeed without engine state
         assert!(run_sql_with("GRANT SELECT ON emp TO public", &mut st).contains("Grant"));
         assert!(run_sql_with("SET TRANSACTION READ ONLY", &mut st).contains("SET TRANSACTION"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn m12_anonymous_block_variables_and_output() {
+        let root = "work/test-m12-block";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        let out = run_sql_with("DECLARE v_name VARCHAR2(20); v_sal NUMBER := 0; BEGIN SELECT name, sal INTO v_name, v_sal FROM emp WHERE id = 2; DBMS_OUTPUT.PUT_LINE('name=' || v_name); DBMS_OUTPUT.PUT_LINE('sal=' || v_sal); END;", &mut st);
+        assert!(out.contains("name=bob") && out.contains("sal=200"), "SELECT INTO + PUT_LINE: {}", out);
+        let out = run_sql_with("DECLARE v_value NUMBER := 5; v_label VARCHAR2(20); BEGIN IF v_value > 10 THEN v_label := 'big'; ELSIF v_value > 3 THEN v_label := 'medium'; ELSE v_label := 'small'; END IF; DBMS_OUTPUT.PUT_LINE(v_label); END;", &mut st);
+        assert!(out.contains("medium"), "IF/ELSIF/ELSE: {}", out);
+        let out = run_sql_with("DECLARE v_pi NUMBER CONSTANT := 3; v_msg VARCHAR2(20) DEFAULT 'hi'; BEGIN DBMS_OUTPUT.PUT_LINE(v_msg); END;", &mut st);
+        assert!(out.contains("hi"), "CONSTANT / DEFAULT: {}", out);
+        let out = run_sql_with("DECLARE v_name VARCHAR2(20); BEGIN SELECT name INTO v_name FROM emp WHERE id = 999; DBMS_OUTPUT.PUT_LINE('should not print'); EXCEPTION WHEN NO_DATA_FOUND THEN DBMS_OUTPUT.PUT_LINE('not found'); END;", &mut st);
+        assert!(out.contains("not found") && !out.contains("should not print"), "NO_DATA_FOUND handler: {}", out);
+        let out = run_sql_with("DECLARE v_name VARCHAR2(20); BEGIN SELECT name INTO v_name FROM emp WHERE dept = 'eng'; EXCEPTION WHEN TOO_MANY_ROWS THEN DBMS_OUTPUT.PUT_LINE('too many'); END;", &mut st);
+        assert!(out.contains("too many"), "TOO_MANY_ROWS handler: {}", out);
+        let out = run_sql_with("BEGIN DBMS_OUTPUT.PUT_LINE(1 / 0); EXCEPTION WHEN ZERO_DIVIDE THEN DBMS_OUTPUT.PUT_LINE('zero divide caught'); END;", &mut st);
+        assert!(out.contains("zero divide caught"), "ZERO_DIVIDE handler: {}", out);
+        let out = run_sql_with("DECLARE my_err EXCEPTION; BEGIN RAISE my_err; EXCEPTION WHEN my_err THEN DBMS_OUTPUT.PUT_LINE('my handler'); END;", &mut st);
+        assert!(out.contains("my handler"), "user exception handler: {}", out);
+        let out = run_sql_with("DECLARE v_total NUMBER := 0; v_i NUMBER := 1; BEGIN WHILE v_i <= 3 LOOP v_total := v_total + v_i; v_i := v_i + 1; END LOOP; DBMS_OUTPUT.PUT_LINE('total=' || v_total); FOR i IN 1..3 LOOP DBMS_OUTPUT.PUT_LINE('fwd=' || i); END LOOP; FOR j IN REVERSE 1..3 LOOP DBMS_OUTPUT.PUT_LINE('rev=' || j); END LOOP; END;", &mut st);
+        assert!(out.contains("total=6"), "WHILE loop: {}", out);
+        assert!(out.contains("fwd=1") && out.contains("fwd=3"), "FOR loop: {}", out);
+        assert!(out.find("rev=3").unwrap() < out.find("rev=1").unwrap(), "FOR REVERSE order: {}", out);
+        let out = run_sql_with("DECLARE v_n NUMBER := 0; BEGIN LOOP v_n := v_n + 1; EXIT WHEN v_n >= 3; END LOOP; DBMS_OUTPUT.PUT_LINE(v_n); END;", &mut st);
+        assert!(out.contains("3"), "LOOP / EXIT WHEN: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn m12_procedure_and_function() {
+        let root = "work/test-m12-routines";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        let created = run_sql_with("CREATE PROCEDURE add_sal(p_id NUMBER, p_amount NUMBER) IS BEGIN UPDATE emp SET sal = sal + p_amount WHERE id = p_id; END;", &mut st);
+        assert!(created.contains("created"), "create procedure: {}", created);
+        let called = run_sql_with("CALL add_sal(1, 50);", &mut st);
+        assert!(called.contains("completed") || called.contains("Procedure"), "CALL procedure: {}", called);
+        let out = run_sql_with("SELECT sal FROM emp WHERE id = 1", &mut st);
+        assert!(out.contains("150"), "procedure UPDATE effect: {}", out);
+        let created = run_sql_with("CREATE PROCEDURE get_sal(p_id IN NUMBER, p_sal OUT NUMBER) IS BEGIN SELECT sal INTO p_sal FROM emp WHERE id = p_id; END;", &mut st);
+        assert!(created.contains("created"), "create OUT procedure: {}", created);
+        let out = run_sql_with("DECLARE v_sal NUMBER; BEGIN get_sal(2, v_sal); DBMS_OUTPUT.PUT_LINE(v_sal); END;", &mut st);
+        assert!(out.contains("200"), "IN/OUT procedure call: {}", out);
+        let created = run_sql_with("CREATE OR REPLACE FUNCTION double_it(p_value NUMBER) RETURN NUMBER IS v_result NUMBER; BEGIN v_result := p_value * 2; RETURN v_result; END;", &mut st);
+        assert!(created.contains("created"), "create function: {}", created);
+        let out = run_sql_with("BEGIN DBMS_OUTPUT.PUT_LINE(double_it(21)); END;", &mut st);
+        assert!(out.contains("42"), "function call in block: {}", out);
+        let out = run_sql_with("BEGIN DBMS_OUTPUT.PUT_LINE(double_it(10) + 1); END;", &mut st);
+        assert!(out.contains("21"), "function call inside expression: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn m12_cursor_fetch_loop() {
+        let root = "work/test-m12-cursor";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        let out = run_sql_with("DECLARE cur_emp CURSOR IS SELECT id, name FROM emp ORDER BY id; v_id NUMBER; v_name VARCHAR2(20); BEGIN OPEN cur_emp; LOOP FETCH cur_emp INTO v_id, v_name; EXIT WHEN cur_emp%NOTFOUND; DBMS_OUTPUT.PUT_LINE(v_name); END LOOP; CLOSE cur_emp; DBMS_OUTPUT.PUT_LINE('isopen=' || cur_emp%ISOPEN); END;", &mut st);
+        assert!(out.contains("alice") && out.contains("bob") && out.contains("carol"), "cursor fetch loop: {}", out);
+        assert!(out.contains("isopen=false"), "cursor %ISOPEN after CLOSE: {}", out);
+        let out = run_sql_with("DECLARE cur_one CURSOR IS SELECT name FROM emp WHERE id = 1; v_name VARCHAR2(20); BEGIN OPEN cur_one; FETCH cur_one INTO v_name; DBMS_OUTPUT.PUT_LINE('found=' || cur_one%FOUND); DBMS_OUTPUT.PUT_LINE('count=' || cur_one%ROWCOUNT); CLOSE cur_one; END;", &mut st);
+        assert!(out.contains("found=true") && out.contains("count=1"), "cursor %FOUND / %ROWCOUNT: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn m12_sql_rowcount_and_nested_blocks() {
+        let root = "work/test-m12-rowcount";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        let out = run_sql_with("BEGIN INSERT INTO emp VALUES (5, 'dave', 'eng', 400, DATE '2023-01-01'); DBMS_OUTPUT.PUT_LINE('inserted=' || SQL%ROWCOUNT); UPDATE emp SET sal = sal + 1 WHERE dept = 'eng'; DBMS_OUTPUT.PUT_LINE('updated=' || SQL%ROWCOUNT); END;", &mut st);
+        assert!(out.contains("inserted=1"), "SQL%ROWCOUNT after INSERT: {}", out);
+        assert!(out.contains("updated=3"), "SQL%ROWCOUNT after UPDATE: {}", out);
+        let out = run_sql_with("DECLARE v_x NUMBER := 1; BEGIN DECLARE v_x NUMBER := 2; BEGIN DBMS_OUTPUT.PUT_LINE(v_x); END; DBMS_OUTPUT.PUT_LINE(v_x); END;", &mut st);
+        assert!(out.contains("2") && out.contains("1"), "nested block shadowing: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
 

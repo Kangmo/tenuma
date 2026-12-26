@@ -50,26 +50,32 @@ pub struct Parser {
     aliases: Vec<(String, String)>,
     /// first unrecoverable construct, surfaced as Statement::Error.
     err: Option<String>,
+    /// True while parsing a PL/SQL body: unknown function names are kept
+    /// (they may be user-defined routines) instead of raising ORA-00904.
+    in_plsql: bool,
 }
 
 impl Parser {
-    pub fn new(toks: Vec<Tok>) -> Self { Parser { toks, i: 0, aliases: Vec::new(), err: None } }
+    pub fn new(toks: Vec<Tok>) -> Self { Parser { toks, i: 0, aliases: Vec::new(), err: None, in_plsql: false } }
 
-    fn peek(&self) -> &Tok { self.toks.get(self.i).unwrap_or(&Tok::Eof) }
-    fn peek_at(&self, k: usize) -> &Tok { self.toks.get(self.i + k).unwrap_or(&Tok::Eof) }
-    fn next(&mut self) -> Tok { let t = self.peek().clone(); if self.i < self.toks.len() { self.i += 1; } t }
-    fn at_op(&self, op: &str) -> bool { matches!(self.peek(), Tok::Op(o) if o == op) }
-    fn eat_op(&mut self, op: &str) -> bool { if self.at_op(op) { self.next(); true } else { false } }
-    fn at_punct(&self, c: char) -> bool { matches!(self.peek(), Tok::Punct(x) if *x == c) }
-    fn eat_punct(&mut self, c: char) -> bool { if self.at_punct(c) { self.next(); true } else { false } }
-    fn is_kw(&self, k: &str) -> bool { matches!(self.peek(), Tok::Ident(s) if s == k) }
-    fn eat_kw(&mut self, k: &str) -> bool { if self.is_kw(k) { self.next(); true } else { false } }
+    pub(crate) fn set_plsql_context(&mut self, enabled: bool) { self.in_plsql = enabled; }
+    pub(crate) fn in_plsql_context(&self) -> bool { self.in_plsql }
+
+    pub(crate) fn peek(&self) -> &Tok { self.toks.get(self.i).unwrap_or(&Tok::Eof) }
+    pub(crate) fn peek_at(&self, k: usize) -> &Tok { self.toks.get(self.i + k).unwrap_or(&Tok::Eof) }
+    pub(crate) fn next(&mut self) -> Tok { let t = self.peek().clone(); if self.i < self.toks.len() { self.i += 1; } t }
+    pub(crate) fn at_op(&self, op: &str) -> bool { matches!(self.peek(), Tok::Op(o) if o == op) }
+    pub(crate) fn eat_op(&mut self, op: &str) -> bool { if self.at_op(op) { self.next(); true } else { false } }
+    pub(crate) fn at_punct(&self, c: char) -> bool { matches!(self.peek(), Tok::Punct(x) if *x == c) }
+    pub(crate) fn eat_punct(&mut self, c: char) -> bool { if self.at_punct(c) { self.next(); true } else { false } }
+    pub(crate) fn is_kw(&self, k: &str) -> bool { matches!(self.peek(), Tok::Ident(s) if s == k) }
+    pub(crate) fn eat_kw(&mut self, k: &str) -> bool { if self.is_kw(k) { self.next(); true } else { false } }
     /// Consume tokens to end of statement (for statements whose body has
     /// no engine effect, e.g. GRANT ... ON ... TO ...).
     fn consume_rest(&mut self) { while !matches!(self.peek(), Tok::Eof) { self.next(); } }
 
-    fn ident(&mut self) -> String { match self.next() { Tok::Ident(s) | Tok::QuotedIdent(s) => s, _ => String::new() } }
-    fn number(&mut self) -> i64 { match self.next() { Tok::Number(v) => v, _ => 0 } }
+    pub(crate) fn ident(&mut self) -> String { match self.next() { Tok::Ident(s) | Tok::QuotedIdent(s) => s, _ => String::new() } }
+    pub(crate) fn number(&mut self) -> i64 { match self.next() { Tok::Number(v) => v, _ => 0 } }
 
     fn resolve_alias(&self, t: &str) -> String {
         self.aliases.iter().find(|(a, _)| a == t).map(|(_, r)| r.clone()).unwrap_or_else(|| t.to_string())
@@ -94,19 +100,33 @@ impl Parser {
         let stmt = self.parse_stmt();
         if matches!(stmt, Statement::Error(_)) { return stmt; }
         if let Some(e) = self.err.take() { return Statement::Error(e); }
+        self.eat_punct(';');
         if !matches!(self.peek(), Tok::Eof) {
             return Statement::Error("ORA-00911: invalid character".to_string());
         }
         stmt
     }
 
-    fn parse_stmt(&mut self) -> Statement {
+    pub(crate) fn parse_stmt(&mut self) -> Statement {
         // Parenthesized query: (SELECT ...) [UNION ...]
         if self.at_punct('(') && matches!(self.peek_at(1), Tok::Ident(s) if s == "SELECT" || s == "WITH") {
             return self.parse_select_query();
         }
         let kw = match self.peek() { Tok::Ident(s) => s.clone(), _ => return Statement::Empty };
         match kw.as_str() {
+            "DECLARE" | "BEGIN" => crate::sql::plsql::parse_pl_block_statement(self),
+            "CALL" => {
+                self.next();
+                let name = self.ident();
+                let mut args = Vec::new();
+                if self.eat_punct('(') {
+                    if !self.at_punct(')') {
+                        loop { args.push(self.condition()); if !self.eat_punct(',') { break; } }
+                    }
+                    self.eat_punct(')');
+                }
+                Statement::CallRoutine { name, args }
+            }
             "SELECT" => self.parse_select_query(),
             "WITH" => self.parse_with(),
             "VALUES" => { self.next(); Statement::Values(self.values_list()) }
@@ -151,10 +171,20 @@ impl Parser {
                     }
                     Statement::CreateSequence(name, start, increment)
                 }
+                else if self.eat_kw("OR") {
+                    self.eat_kw("REPLACE");
+                    if self.is_kw("PROCEDURE") || self.is_kw("FUNCTION") {
+                        crate::sql::plsql::parse_create_routine(self)
+                    } else { Statement::Empty }
+                }
+                else if self.is_kw("PROCEDURE") || self.is_kw("FUNCTION") {
+                    crate::sql::plsql::parse_create_routine(self)
+                }
                 else { Statement::Empty } }
             "DROP" => { self.next();
                 if self.eat_kw("DATABASE") { let name = self.ident(); Statement::DropDatabase(name) }
                 else if self.eat_kw("VIEW") { Statement::DropView(self.ident()) }
+                else if self.eat_kw("PROCEDURE") || self.eat_kw("FUNCTION") { Statement::DropRoutine(self.ident()) }
                 else if self.eat_kw("TABLE") {
                     let if_exists = self.eat_kw("IF") && self.eat_kw("EXISTS");
                     let name = self.ident();
@@ -288,7 +318,7 @@ impl Parser {
         if self.eat_kw("WHERE") { Some(self.condition()) } else { None }
     }
 
-    fn column_type(&mut self) -> ColTy {
+    pub(crate) fn column_type(&mut self) -> ColTy {
         if self.eat_kw("NUMBER") || self.eat_kw("INT") || self.eat_kw("INTEGER") || self.eat_kw("SMALLINT") || self.eat_kw("BIGINT") { ColTy::Int }
         else if self.eat_kw("FLOAT") || self.eat_kw("REAL") || self.eat_kw("BINARY_FLOAT") || self.eat_kw("BINARY_DOUBLE") || self.eat_kw("DECIMAL") || self.eat_kw("NUMERIC") || self.eat_kw("DOUBLE") { ColTy::Float }
         else if self.eat_kw("DATE") || self.eat_kw("TIMESTAMP") { ColTy::Date }
@@ -296,7 +326,7 @@ impl Parser {
     }
 
     /// Skip a balanced (...) group, including the opening punct if present.
-    fn skip_parens(&mut self) {
+    pub(crate) fn skip_parens(&mut self) {
         if self.eat_punct('(') {
             let mut depth = 1;
             while depth > 0 {
@@ -474,7 +504,7 @@ impl Parser {
     }
 
     /// One SELECT plus any chained set operators (UNION/INTERSECT/MINUS/EXCEPT).
-    fn parse_select_query(&mut self) -> Statement {
+    pub(crate) fn parse_select_query(&mut self) -> Statement {
         let mut left = self.parse_query_primary();
         loop {
             let op = if self.eat_kw("UNION") { "UNION" }
@@ -574,6 +604,12 @@ impl Parser {
     }
 
     fn parse_select(&mut self) -> Statement {
+        self.parse_select_with_into().0
+    }
+
+    /// Like `parse_select`, but also returns any `INTO` targets found
+    /// between the select list and `FROM` (PL/SQL `SELECT ... INTO`).
+    pub(crate) fn parse_select_with_into(&mut self) -> (Statement, Option<Vec<String>>) {
         self.next(); // SELECT
         let distinct = if self.eat_kw("DISTINCT") { true } else { self.eat_kw("ALL"); false };
 
@@ -610,6 +646,11 @@ impl Parser {
         let mut tables: Vec<String> = Vec::new();
         let mut joins: Vec<JoinSpec> = Vec::new();
         let mut derived: Vec<(String, Box<Statement>)> = Vec::new();
+        let into_targets = if self.eat_kw("INTO") {
+            let mut targets = Vec::new();
+            loop { targets.push(self.ident()); if !self.eat_punct(',') { break; } }
+            Some(targets)
+        } else { None };
         if self.eat_kw("FROM") {
             let (t0, a0, d0) = self.parse_table_source();
             if let Some((alias, query)) = d0 { derived.push((alias.clone(), Box::new(query))); tables.push(alias); }
@@ -709,7 +750,7 @@ impl Parser {
         }
         let for_update = if self.eat_kw("FOR") { self.eat_kw("UPDATE"); true } else { false };
 
-        Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived, offset, fetch_with_ties }
+        (Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived, offset, fetch_with_ties }, into_targets)
     }
 
     /// `CASE [base] WHEN v THEN r ... [ELSE r] END`.
@@ -873,7 +914,7 @@ impl Parser {
 
     fn additive(&mut self) -> Expr {
         let mut left = self.multiplicative();
-        while matches!(self.peek(), Tok::Op(o) if o == "+" || o == "-") {
+        while matches!(self.peek(), Tok::Op(o) if o == "+" || o == "-" || o == "||") {
             let op = match self.next() { Tok::Op(o) => o, _ => break };
             let right = self.multiplicative();
             left = Expr::Bin { op, left: Box::new(left), right: Box::new(right) };
@@ -944,7 +985,10 @@ impl Parser {
                         }
                     }
                     self.eat_punct(')');
-                    if !KNOWN_FUNCTIONS.contains(&s.as_str()) {
+                    if !KNOWN_FUNCTIONS.contains(&s.as_str())
+                        && !self.in_plsql_context()
+                        && !crate::sql::plsql::is_known_routine_name(&s)
+                    {
                         self.err.get_or_insert_with(|| format!("ORA-00904: invalid identifier: {}", s));
                     }
                     if self.eat_kw("OVER") {
@@ -964,6 +1008,20 @@ impl Parser {
                         return Expr::Window { func: s, args, partition_by, order_by };
                     }
                     return Expr::Call { name: s, args, distinct };
+                }
+                if self.at_op("%") {
+                    self.next();
+                    if let Tok::Ident(attr) = self.next() {
+                        // Cursor / SQL attributes: c%ISOPEN, c%FOUND,
+                        // SQL%ROWCOUNT, ... Interpreted by the PL/SQL
+                        // evaluator; plain SQL evaluation yields NULL.
+                        return Expr::Call {
+                            name: "PL_ATTRIBUTE".into(),
+                            args: vec![Expr::Col(s), Expr::Lit(Value::Text(attr))],
+                            distinct: false,
+                        };
+                    }
+                    return Expr::Col(s);
                 }
                 if self.at_punct('.') {
                     self.next();

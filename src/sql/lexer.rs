@@ -78,7 +78,9 @@ impl<'a> Lexer<'a> {
                 if c == '.' {
                     self.pos += 1;
                 }
-                while self.pos < self.src.len() && (self.a().is_ascii_digit() || self.a() == '.') {
+                while self.pos < self.src.len()
+                    && (self.a().is_ascii_digit() || (self.a() == '.' && self.peek(1).is_ascii_digit()))
+                {
                     self.pos += 1;
                 }
                 if matches!(self.a(), 'e' | 'E') && (self.peek(1).is_ascii_digit()
@@ -131,7 +133,7 @@ impl<'a> Lexer<'a> {
             } else {
                 // operators (structural punctuation like ( ) , . stays Punct;
                 // comparison/arithmetic/concat operators are Op; multi-char first)
-                let ops = ["<=", ">=", "<>", "!=", "==", "||", "**", "<", ">", "*", "/", "%", "=", "+", "-"];
+                let ops = [":=", "..", "<=", ">=", "<>", "!=", "==", "||", "**", "<", ">", "*", "/", "%", "=", "+", "-"];
                 let mut matched = false;
                 for op in ops {
                     if self.src[self.pos..].starts_with(op.as_bytes()) {

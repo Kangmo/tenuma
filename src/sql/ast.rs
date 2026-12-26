@@ -262,6 +262,14 @@ pub enum Statement {
     Describe(String),
     Show(Option<String>, Option<String>),
     Empty,
+    /// Anonymous PL/SQL block: `DECLARE ... BEGIN ... [EXCEPTION ...] END`.
+    PlBlock(Box<crate::sql::plsql::PlBlock>),
+    /// `CREATE [OR REPLACE] PROCEDURE|FUNCTION ...` — stored session-scoped.
+    CreateRoutine(Box<crate::sql::plsql::PlRoutine>),
+    /// Top-level `CALL name(args);`.
+    CallRoutine { name: String, args: Vec<Expr> },
+    /// `DROP PROCEDURE|FUNCTION name`.
+    DropRoutine(String),
 }
 /// Source of a MERGE: a plain table or a subquery.
 #[derive(Debug, Clone)]

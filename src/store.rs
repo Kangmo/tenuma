@@ -8,6 +8,8 @@ pub struct Db {
     pub tables: Vec<Table>,
     /// Session-scoped view definitions (name, query). Not persisted.
     pub views: Vec<(String, crate::sql::ast::Statement)>,
+    /// Session-scoped PL/SQL routines (name, definition). Not persisted.
+    pub routines: Vec<crate::sql::plsql::PlRoutine>,
 }
 
 impl Db {
@@ -193,7 +195,7 @@ fn parse_db(txt: &str) -> std::io::Result<Db> {
         let val = &txt[start..i];
         if let Ok(t) = decode_table(val) { tables.push(t); }
     }
-    Ok(Db { tables, views: Vec::new() })
+    Ok(Db { tables, views: Vec::new(), routines: Vec::new() })
 }
 
 fn parse_json_string(b: &[u8], i: &mut usize) -> Option<String> {
@@ -345,7 +347,7 @@ mod store_tests {
         let db = Db { tables: vec![Table { name: "items".into(),
             cols: vec![Column { name: "id".into(), ty: ColTy::Int, len: 0, ..Default::default() }, Column { name: "label".into(), ty: ColTy::Text, len: 0, ..Default::default() }],
             rows: vec![vec![Value::Int(2), Value::Text("BETA".into())]], ..Default::default() }],
-            views: Vec::new() };
+            views: Vec::new(), routines: Vec::new() };
         let enc = encode_db(&db);
         println!("ENC: {}", enc);
         let parsed = parse_db(&enc).unwrap();

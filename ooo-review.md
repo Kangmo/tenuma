@@ -360,3 +360,52 @@ Mental trace:
   Standalone VALUES evaluates each row expression and formats like a
   one-shot query result.
 - Tests: `m11_sequences_regexp_values_national`. 31/31 green.
+
+## M12 — PL/SQL anonymous blocks, procedures/functions, cursors, exceptions
+
+Mental trace:
+- Lexer: `:=` and `..` are single `Tok::Op` values (previously `:=`
+  tokenized as `:` + `=` and `1..3` was swallowed as one number); number
+  scanning now stops before a `.` not followed by a digit.
+- AST: `Statement::PlBlock`, `CreateRoutine`, `CallRoutine`, and
+  `DropRoutine`; PL/SQL AST types (`PlBlock`, `PlStmt`, `PlDeclaration`,
+  `PlRoutine`, `PlParam`, `PlHandler`) live in the new `src/sql/plsql.rs`.
+  `Db.routines` holds routines session-scoped, exactly like views, and is
+  not persisted.
+- Parser: `parse_stmt` dispatches `DECLARE`/`BEGIN` to
+  `plsql::parse_pl_block_statement`, `CALL` to a top-level call, and
+  `CREATE [OR REPLACE] PROCEDURE|FUNCTION` / `DROP PROCEDURE|FUNCTION`
+  to `plsql::parse_create_routine`. PL/SQL parsing drives the shared
+  `Parser` (`condition`, `parse_select_with_into`, `parse_stmt` for
+  embedded DML) so expressions and queries reuse the SQL grammar; the
+  parser carries an `in_plsql` flag so user-function calls parse without
+  ORA-00904, and a thread-local routine-name registry lets later
+  top-level parses accept already-created function names.
+  `parse_select` was refactored into `parse_select_with_into` so
+  `SELECT ... INTO` can capture targets between the select list and
+  `FROM`; `name%ATTR` in `atom` becomes a `PL_ATTRIBUTE` call.
+  `additive` now also handles `||` (eval already supported it; the
+  parser previously dropped everything after a concat operand).
+  `parse()` tolerates one trailing `;`.
+- Interpreter (`plsql.rs`): `PlExecutor` walks `PlBlock` with a
+  scope-chain environment (frames, shadowing, CONSTANT checks).
+  Embedded DML is variable-substituted and run through the normal
+  `exec_stmt`; `SELECT INTO` and cursor `OPEN` run through
+  `mlir::select_rows` (0 rows -> `NO_DATA_FOUND`, >1 -> `TOO_MANY_ROWS`).
+  Expressions are evaluated by `eval_pl`, which resolves variables,
+  detects division by zero, dispatches user functions, and otherwise
+  pre-evaluates arguments to literals and reuses `eval_call`, so scalar
+  functions need no second implementation. Handlers match by name
+  or `OTHERS`; unhandled exceptions surface as ORA-01403 / ORA-01422 /
+  ORA-01476 / ORA-06502 / ORA-06510 strings. `SQL%ROWCOUNT` /
+  `SQL%FOUND` track the last DML row count; cursor attributes track
+  open state, found, and rowcount. `DBMS_OUTPUT.PUT_LINE` lines are
+  collected and returned as the statement result; an empty output
+  yields the Oracle success message.
+- Routines: parameters bind `IN` (evaluated), `OUT` (NULL, written
+  back to a bare caller variable), and `IN OUT` (both); functions
+  return through `PlFlow::Return`. Call depth and loop iterations
+  are capped to keep a runaway block from hanging the engine.
+- Tests: `m12_anonymous_block_variables_and_output`,
+  `m12_procedure_and_function`, `m12_cursor_fetch_loop`,
+  `m12_sql_rowcount_and_nested_blocks`. 35/35 green.
