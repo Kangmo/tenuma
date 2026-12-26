@@ -96,12 +96,22 @@ impl Parser {
     }
 
     fn parse_stmt(&mut self) -> Statement {
+        // Parenthesized query: (SELECT ...) [UNION ...]
+        if self.at_punct('(') && matches!(self.peek_at(1), Tok::Ident(s) if s == "SELECT" || s == "WITH") {
+            return self.parse_select_query();
+        }
         let kw = match self.peek() { Tok::Ident(s) => s.clone(), _ => return Statement::Empty };
         match kw.as_str() {
             "SELECT" => self.parse_select_query(),
             "WITH" => self.parse_with(),
             "CREATE" => { self.next();
                 if self.eat_kw("DATABASE") { let name = self.ident(); Statement::CreateDatabase(name) }
+                else if self.eat_kw("VIEW") {
+                    let name = self.ident();
+                    self.eat_kw("AS");
+                    let query = if self.eat_kw("WITH") { self.parse_with() } else { self.parse_select_query() };
+                    Statement::CreateView(name, Box::new(query))
+                }
                 else if self.eat_kw("TABLE") {
                     let name = self.ident();
                     if self.eat_kw("AS") {
@@ -114,6 +124,7 @@ impl Parser {
                 else { Statement::Empty } }
             "DROP" => { self.next();
                 if self.eat_kw("DATABASE") { let name = self.ident(); Statement::DropDatabase(name) }
+                else if self.eat_kw("VIEW") { Statement::DropView(self.ident()) }
                 else if self.eat_kw("TABLE") {
                     let if_exists = self.eat_kw("IF") && self.eat_kw("EXISTS");
                     let name = self.ident();
@@ -167,7 +178,10 @@ impl Parser {
                 Statement::Update(table, assigns, cond) }
             "DELETE" => { self.next(); self.eat_kw("FROM"); let table = self.ident(); let cond = self.opt_where(); Statement::Delete(table, cond) }
             "COMMIT" => { self.next(); Statement::Commit }
-            "ROLLBACK" => { self.next(); Statement::Rollback }
+            "SAVEPOINT" => { self.next(); Statement::Savepoint(self.ident()) }
+            "ROLLBACK" => { self.next();
+                if self.eat_kw("TO") { self.eat_kw("SAVEPOINT"); Statement::RollbackTo(self.ident()) }
+                else { Statement::Rollback } }
             "DESCRIBE" | "DESC" | "EXPLAIN" => { self.next(); let name = self.ident(); Statement::Describe(name) }
             "SHOW" => { self.next(); let kind = self.opt_kind(); let name = self.opt_name(); Statement::Show(kind, name) }
             "WITH" => { self.next(); Statement::Error("ORA-00928: missing SELECT (WITH factoring is not supported in this clone)".into()) }
@@ -424,7 +438,7 @@ impl Parser {
 
     /// One SELECT plus any chained set operators (UNION/INTERSECT/MINUS/EXCEPT).
     fn parse_select_query(&mut self) -> Statement {
-        let mut left = self.parse_select();
+        let mut left = self.parse_query_primary();
         loop {
             let op = if self.eat_kw("UNION") { "UNION" }
                 else if self.eat_kw("INTERSECT") { "INTERSECT" }
@@ -433,10 +447,65 @@ impl Parser {
                 else { break };
             let all = self.eat_kw("ALL");
             if !all { self.eat_kw("DISTINCT"); }
-            let right = self.parse_select();
-            left = Statement::Compound { op: op.to_string(), all, left: Box::new(left), right: Box::new(right) };
+            let right = self.parse_query_primary();
+            left = Statement::Compound { op: op.to_string(), all, left: Box::new(left), right: Box::new(right), order: Vec::new(), limit: None };
+        }
+        // A trailing ORDER BY after a lone parenthesized select belongs to it.
+        if matches!(left, Statement::Select { .. }) && self.is_kw("ORDER") {
+            let order = self.parse_order_keys();
+            if let Statement::Select { order: so, limit: sl, .. } = &mut left {
+                if so.is_empty() { *so = order; }
+                if self.eat_kw("LIMIT") { *sl = Some(self.number()); }
+            }
+            return left;
+        }
+        // Compound-level ORDER BY / LIMIT apply to the whole set result.
+        if matches!(left, Statement::Compound { .. }) && self.is_kw("ORDER") {
+            let order = self.parse_order_keys();
+            let mut limit = None;
+            if self.eat_kw("LIMIT") { limit = Some(self.number()); }
+            if self.eat_kw("FETCH") {
+                self.eat_kw("FIRST"); self.eat_kw("NEXT");
+                limit = Some(self.number());
+                self.eat_kw("ROW"); self.eat_kw("ROWS"); self.eat_kw("ONLY");
+            }
+            if let Statement::Compound { order: co, limit: cl, .. } = &mut left {
+                *co = order; *cl = limit;
+            }
         }
         left
+    }
+
+    /// A query primary: `(SELECT ...)` (possibly nested) or a plain SELECT.
+    fn parse_query_primary(&mut self) -> Statement {
+        if self.at_punct('(') && matches!(self.peek_at(1), Tok::Ident(s) if s == "SELECT" || s == "WITH") {
+            self.next(); // (
+            let inner = self.parse_select_query();
+            self.eat_punct(')');
+            inner
+        } else {
+            self.parse_select()
+        }
+    }
+
+    /// `ORDER BY key [ASC|DESC] [NULLS FIRST|LAST] [, ...]` — shared by
+    /// plain selects and compound-level ordering.
+    fn parse_order_keys(&mut self) -> Vec<(String, bool, bool)> {
+        let mut order = Vec::new();
+        if self.eat_kw("ORDER") {
+            self.eat_kw("BY");
+            loop {
+                let key = if let Tok::Number(n) = self.peek().clone() { self.next(); n.to_string() }
+                    else { let e = self.condition(); default_col_name(&e) };
+                let asc = if self.eat_kw("DESC") { false } else { self.eat_kw("ASC"); true };
+                let nulls_first = if self.eat_kw("NULLS") {
+                    if self.eat_kw("FIRST") { true } else { self.eat_kw("LAST"); false }
+                } else { !asc };
+                order.push((key, asc, nulls_first));
+                if !self.eat_punct(',') { break; }
+            }
+        }
+        order
     }
 
     /// `WITH name AS (query) [, ...] <main query>` — CTEs are attached to the
@@ -527,6 +596,11 @@ impl Parser {
                     continue;
                 }
                 let kind = if self.eat_kw("CROSS") { self.eat_kw("JOIN"); "CROSS".to_string() }
+                    else if self.eat_kw("NATURAL") {
+                        let dir = if self.is_kw("LEFT") || self.is_kw("RIGHT") || self.is_kw("FULL") { self.ident() } else { String::new() };
+                        self.eat_kw("OUTER"); self.eat_kw("JOIN");
+                        format!("NATURAL{}", if dir.is_empty() { String::new() } else { format!("_{}", dir) })
+                    }
                     else if self.is_kw("INNER") || self.is_kw("LEFT") || self.is_kw("RIGHT") || self.is_kw("FULL") {
                         let k = self.ident(); self.eat_kw("OUTER"); self.eat_kw("JOIN"); k
                     }
@@ -580,20 +654,7 @@ impl Parser {
         let mut group_by = Vec::new();
         if self.eat_kw("GROUP") { self.eat_kw("BY"); loop { group_by.push(self.condition()); if !self.eat_punct(',') { break; } } }
         let having = if self.eat_kw("HAVING") { Some(self.condition()) } else { None };
-        let mut order = Vec::new();
-        if self.eat_kw("ORDER") {
-            self.eat_kw("BY");
-            loop {
-                let key = if let Tok::Number(n) = self.peek().clone() { self.next(); n.to_string() }
-                    else { let e = self.condition(); default_col_name(&e) };
-                let asc = if self.eat_kw("DESC") { false } else { self.eat_kw("ASC"); true };
-                let nulls_first = if self.eat_kw("NULLS") {
-                    if self.eat_kw("FIRST") { true } else { self.eat_kw("LAST"); false }
-                } else { !asc }; // Oracle default: NULLS LAST for ASC, NULLS FIRST for DESC
-                order.push((key, asc, nulls_first));
-                if !self.eat_punct(',') { break; }
-            }
-        }
+        let order = self.parse_order_keys();
         let mut limit = None;
         let mut offset = None;
         let mut fetch_with_ties = false;

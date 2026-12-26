@@ -226,12 +226,26 @@ fn build_base(store: &Store, tables: &[String], joins: &[JoinSpec]) -> Result<(V
             Some(rt.cols.iter().position(|c| c.name.eq_ignore_ascii_case(&spec.rhs_col))
                 .ok_or_else(|| format!("ORA-00904: invalid identifier: {}", spec.rhs_col))?)
         };
+        // NATURAL JOIN matches on every column name present on both sides.
+        let natural_pairs: Vec<(usize, usize)> = if spec.kind.starts_with("NATURAL") {
+            col_defs.iter().enumerate().filter_map(|(li, c)| {
+                rt.cols.iter().position(|rc| rc.name.eq_ignore_ascii_case(&c.name)).map(|ri| (li, ri))
+            }).collect()
+        } else { Vec::new() };
+        let is_natural = spec.kind.starts_with("NATURAL");
         let mut next: Vec<Vec<Value>> = Vec::new();
         let mut right_used = vec![false; rt.rows.len()];
         for lrow in &rows {
             let mut matched = false;
             for (ri, rrow) in rt.rows.iter().enumerate() {
-                let ok = if let Some(on) = &spec.on_expr {
+                let ok = if is_natural {
+                    !natural_pairs.is_empty() && natural_pairs.iter().all(|&(a, b)| {
+                        match (lrow.get(a), rrow.get(b)) {
+                            (Some(x), Some(y)) => x.to_text() == y.to_text(),
+                            _ => false,
+                        }
+                    })
+                } else if let Some(on) = &spec.on_expr {
                     let mut combined_row = lrow.clone();
                     combined_row.extend(rrow.iter().cloned());
                     crate::sql::truthy_expr(on, &crate::sql::RowCtx { cols: &combined_defs, vals: &combined_row, tables: &combined_tabs, rownum: 0 })
@@ -253,13 +267,13 @@ fn build_base(store: &Store, tables: &[String], joins: &[JoinSpec]) -> Result<(V
                     right_used[ri] = true;
                 }
             }
-            if !matched && (spec.kind == "LEFT" || spec.kind == "FULL") {
+            if !matched && (spec.kind == "LEFT" || spec.kind == "FULL" || spec.kind == "NATURAL_LEFT" || spec.kind == "NATURAL_FULL") {
                 let mut row = lrow.clone();
                 row.extend(std::iter::repeat(Value::Null).take(rt.cols.len()));
                 next.push(row);
             }
         }
-        if spec.kind == "RIGHT" || spec.kind == "FULL" {
+        if spec.kind == "RIGHT" || spec.kind == "FULL" || spec.kind == "NATURAL_RIGHT" || spec.kind == "NATURAL_FULL" {
             for (ri, rrow) in rt.rows.iter().enumerate() {
                 if !right_used[ri] {
                     let mut row = vec![Value::Null; left_w];
@@ -548,7 +562,19 @@ pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, 
             // the query; materialized tables are removed on every exit path.
             let mut materialized: Vec<String> = Vec::new();
             let result = (|| -> Result<(Vec<String>, Vec<Vec<Value>>), String> {
-                for (name, query) in derived {
+                // Views referenced by this query are materialized like derived
+                // tables (in FROM and JOIN positions), then cleaned up below.
+                let mut all_derived: Vec<(String, Box<Statement>)> = derived.clone();
+                let mut view_names: Vec<String> = tables.clone();
+                view_names.extend(joins.iter().map(|j| j.rhs_table.clone()));
+                for view_name in view_names {
+                    if store.db.table(&view_name).is_none() {
+                        if let Some((_, view_query)) = store.db.views.iter().find(|(n, _)| n.eq_ignore_ascii_case(&view_name)) {
+                            all_derived.push((view_name.clone(), Box::new(view_query.clone())));
+                        }
+                    }
+                }
+                for (name, query) in &all_derived {
                     let (dcols, drows) = select_rows(store, query)?;
                     let dcol_defs: Vec<Column> = dcols.iter().map(|c| {
                         let ty = drows.iter().find_map(|r| r.first().and_then(|v| match v { Value::Int(_) => Some(ColTy::Int), Value::Float(_) => Some(ColTy::Float), _ => None })).unwrap_or(ColTy::Text);
@@ -666,11 +692,13 @@ pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, 
             }
             result
         }
-        Statement::Compound { op, all, left, right } => {
+        Statement::Compound { op, all, left, right, order, limit } => {
             let (lc, lr) = select_rows(store, left)?;
             let (rc, rr) = select_rows(store, right)?;
             if lc.len() != rc.len() { return Err("ORA-01789: Query has wrong number of result columns".to_string()); }
-            Ok((lc, sqlmod::combine_sets(op, *all, lr, rr)))
+            let mut rows = sqlmod::combine_sets(op, *all, lr, rr);
+            sqlmod::sort_and_limit_rows(&lc, &mut rows, order, *limit);
+            Ok((lc, rows))
         }
         Statement::Error(msg) => Err(msg.clone()),
         _ => Err("ORA-00900: invalid SQL statement".to_string()),

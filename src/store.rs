@@ -4,7 +4,11 @@ use std::fs;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Default)]
-pub struct Db { pub tables: Vec<Table> }
+pub struct Db {
+    pub tables: Vec<Table>,
+    /// Session-scoped view definitions (name, query). Not persisted.
+    pub views: Vec<(String, crate::sql::ast::Statement)>,
+}
 
 impl Db {
     pub fn table(&self, name: &str) -> Option<&Table> { self.tables.iter().find(|t| t.name == name) }
@@ -22,13 +26,15 @@ pub struct Store {
     pub db: Db,
     pub root: PathBuf,
     pub journal: Option<String>,
+    /// Savepoints: (name, encoded Db snapshot), oldest first.
+    savepoints: Vec<(String, String)>,
 }
 
 impl Store {
     pub fn new(root: impl AsRef<std::path::Path>) -> Self {
         let root = root.as_ref().to_path_buf();
         fs::create_dir_all(&root).ok();
-        Self { db: Db::default(), root, journal: None }
+        Self { db: Db::default(), root, journal: None, savepoints: Vec::new() }
     }
     pub fn load(&mut self) {
         let db_path = self.root.join("db.json");
@@ -55,6 +61,24 @@ impl Store {
     pub fn commit(&mut self) -> std::io::Result<()> {
         self.journal = None;
         self.save()
+    }
+    pub fn savepoint(&mut self, name: &str) {
+        self.savepoints.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+        self.savepoints.push((name.to_string(), encode_db(&self.db)));
+    }
+    /// Restore the named savepoint (and drop later savepoints). False if unknown.
+    pub fn rollback_to_savepoint(&mut self, name: &str) -> bool {
+        let pos = self.savepoints.iter().rposition(|(n, _)| n.eq_ignore_ascii_case(name));
+        match pos {
+            Some(i) => {
+                let snap = self.savepoints[i].1.clone();
+                self.savepoints.truncate(i + 1);
+                if let Ok(db) = parse_db(&snap) { self.db = db; }
+                let _ = self.save();
+                true
+            }
+            None => false,
+        }
     }
     pub fn rollback(&mut self) -> std::io::Result<()> {
         if let Some(snap) = self.journal.take() {
@@ -169,7 +193,7 @@ fn parse_db(txt: &str) -> std::io::Result<Db> {
         let val = &txt[start..i];
         if let Ok(t) = decode_table(val) { tables.push(t); }
     }
-    Ok(Db { tables })
+    Ok(Db { tables, views: Vec::new() })
 }
 
 fn parse_json_string(b: &[u8], i: &mut usize) -> Option<String> {
@@ -320,7 +344,8 @@ mod store_tests {
     fn encode_parse_roundtrip() {
         let db = Db { tables: vec![Table { name: "items".into(),
             cols: vec![Column { name: "id".into(), ty: ColTy::Int, len: 0, ..Default::default() }, Column { name: "label".into(), ty: ColTy::Text, len: 0, ..Default::default() }],
-            rows: vec![vec![Value::Int(2), Value::Text("BETA".into())]], ..Default::default() }] };
+            rows: vec![vec![Value::Int(2), Value::Text("BETA".into())]], ..Default::default() }],
+            views: Vec::new() };
         let enc = encode_db(&db);
         println!("ENC: {}", enc);
         let parsed = parse_db(&enc).unwrap();

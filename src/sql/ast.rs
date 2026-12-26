@@ -187,6 +187,11 @@ pub enum Statement {
     /// `ALTER TABLE t MODIFY [ ( ] c TYPE [ ) ]` — retime the column.
     ModifyColumn(String, String, ColTy),
     Truncate(String),
+    /// `CREATE VIEW name AS SELECT ...` (session-scoped definition).
+    CreateView(String, Box<Statement>),
+    DropView(String),
+    Savepoint(String),
+    RollbackTo(String),
     /// `CREATE TABLE name AS SELECT ...` — columns and rows from the query.
     CreateTableAs(String, Box<Statement>),
     Insert(String, Vec<String>, Vec<Vec<Expr>>),
@@ -229,7 +234,9 @@ pub enum Statement {
         derived: Vec<(String, Box<Statement>)>,
     },
     /// Compound query: `left <op> [ALL] right` (UNION / INTERSECT / MINUS / EXCEPT).
-    Compound { op: String, all: bool, left: Box<Statement>, right: Box<Statement> },
+    Compound { op: String, all: bool, left: Box<Statement>, right: Box<Statement>,
+               /// Compound-level ORDER BY / LIMIT (after all set operations).
+               order: Vec<(String, bool, bool)>, limit: Option<i64> },
     /// Syntax recognized but not executable in this clone; carries the user-facing message.
     Error(String),
     Update(String, Vec<(String, Expr)>, Option<Expr>),

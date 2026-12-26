@@ -295,3 +295,24 @@ Mental trace:
   clears rows only; DROP COLUMN removes the column and the matching
   element of every row; MODIFY retimes the column definition.
 - Tests: `m11_ddl_truncate_ctas_alter_drop`. 28/28 green.
+
+## M11j — parenthesized compounds, compound ORDER BY/LIMIT, NATURAL JOIN, views, SAVEPOINT
+
+Mental trace:
+- `parse_select_query` now works on query primaries: `(SELECT ...)` or a
+  plain SELECT, chained by set operators. A lone parenthesized SELECT may
+  take a trailing ORDER BY/LIMIT; a compound takes compound-level
+  ORDER BY/LIMIT applied after set combination (`sort_and_limit_rows`,
+  shared by both Compound execution paths). Top-level parse entry also
+  accepts a leading `(`.
+- NATURAL [LEFT|RIGHT|FULL] [OUTER] JOIN: `build_base` matches on every
+  common column name (NULL never matches); outer variants pad unmatched
+  sides like their non-NATURAL counterparts.
+- Views are session-scoped definitions in `Db.views`. `select_rows`
+  materializes any view named in FROM/JOIN positions exactly like derived
+  tables (definition order, removed on all exits). CREATE/DROP VIEW parse
+  and execute; DROP of a missing view is ORA-04043.
+- SAVEPOINT / ROLLBACK TO [SAVEPOINT]: `Store` keeps encoded-Db snapshots
+  (oldest first, same-name replaces); rollback restores and drops later
+  savepoints, unknown name is ORA-01086.
+- Tests: `m11_compounds_views_savepoints_natural`. 29/29 green.

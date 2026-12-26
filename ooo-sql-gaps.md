@@ -38,7 +38,7 @@ subset only; **done** = implemented and tested.
 | `HAVING` without `GROUP BY` | done | supported |
 | `DISTINCT` on aggregates (`COUNT(DISTINCT x)`) | done | dedupe non-NULL values before aggregating (M11h) |
 | `SELECT … INTO` (PL/SQL) | missing | no parser support |
-| `FOR UPDATE [NOWAIT\|SKIP LOCKED]` | partial | flag parsed, ignored by executor |
+| `FOR UPDATE [NOWAIT\|SKIP LOCKED]` | done (intentional no-op) | single-user engine has no row locking; flag parsed and ignored by design |
 | `SAMPLE` / `TABLESAMPLE` | missing | no parser support |
 | Lateral / `LATERAL VIEW`, table functions `TABLE(...)` | missing | `table_ref` takes plain names only |
 | `VALUES` as a query source | missing | `VALUES` only parsed after `INSERT` |
@@ -49,11 +49,11 @@ subset only; **done** = implemented and tested.
 |---|---|---|
 | `ON` with arbitrary boolean expression | done | full condition expression evaluated on the combined row (M11e) |
 | `USING (a, b)` multi-column | done | AND of qualified equalities (M11e) |
-| `NATURAL JOIN` | missing | no parser branch |
+| `NATURAL JOIN` | done | matches on all common column names, incl. outer variants (M11j) |
 | `JOIN … ON` with mixed AND/OR conditions | done | via general ON expression (M11e) |
 | Set operators `UNION [ALL]`, `INTERSECT`, `MINUS`, `EXCEPT` | done | implemented in `exec_stmt` Compound branch |
-| Parenthesized compound queries `(SELECT …) UNION (SELECT …)` | missing | `parse_select` has no parenthesized-query entry |
-| Set op with `ORDER BY`/`LIMIT` on the compound | partial | order/limit parsed per-branch only |
+| Parenthesized compound queries `(SELECT …) UNION (SELECT …)` | done | query primaries, incl. trailing ORDER BY on a lone parenthesized select (M11j) |
+| Set op with `ORDER BY`/`LIMIT` on the compound | done | compound-level ordering/limit after combination (M11j) |
 
 ## 4. Expressions & predicates
 
@@ -105,7 +105,7 @@ Done: `STDDEV`/`VARIANCE` (sample, M11h). Missing: `LISTAGG`, `XMLAGG`, `MEDIAN`
 | `DELETE` with `USING` / join | missing | no parser support |
 | `MERGE INTO … USING … ON … WHEN MATCHED/NOT MATCHED` | done | table or subquery source, UPDATE/DELETE/INSERT arms, ORA-30926 multi-match (M11d) |
 | `TRUNCATE TABLE` | done | rows cleared, table kept (M11i) |
-| `SAVEPOINT` / `SET TRANSACTION` | missing | `COMMIT`/`ROLLBACK` only |
+| `SAVEPOINT` / `SET TRANSACTION` | done (subset) | SAVEPOINT + ROLLBACK TO (M11j); SET TRANSACTION still missing |
 
 ## 7. DDL
 
@@ -116,7 +116,7 @@ Done: `STDDEV`/`VARIANCE` (sample, M11h). Missing: `LISTAGG`, `XMLAGG`, `MEDIAN`
 | `CREATE INDEX` | done (subset) | multi-column + UNIQUE + USING trailer (M11g); metadata only, no B-tree, no function-based indexes |
 | `ALTER TABLE ADD COLUMN` | done (subset) | ADD/DROP/MODIFY done (M11i); RENAME still missing |
 | `DROP TABLE` | done | IF EXISTS + CASCADE CONSTRAINTS accepted (M11i) |
-| `CREATE VIEW` / `DROP VIEW` | missing | `VIEW` token only in `.g4` |
+| `CREATE VIEW` / `DROP VIEW` | done | session-scoped definitions, materialized per query (M11j) |
 | `CREATE SEQUENCE` | missing | no parser or store support |
 | `CREATE SYNONYM`, `CREATE TYPE`, `CREATE PROCEDURE/FUNCTION` | missing | no parser support |
 | `GRANT` / `REVOKE` / `COMMENT ON` | missing | tokens only in `.g4` |

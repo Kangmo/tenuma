@@ -932,6 +932,29 @@ fn validate_candidate(store: &Store, table: &Table, candidate: &[Value], existin
     Ok(())
 }
 
+/// Sort compound-query rows by `(column name | position, asc, nulls_first)`
+/// keys, then apply LIMIT. Shared by the two Compound execution paths.
+pub fn sort_and_limit_rows(cols: &[String], rows: &mut Vec<Vec<Value>>, order: &[(String, bool, bool)], limit: Option<i64>) {
+    for (key, asc, nulls_first) in order {
+        let idx = if let Ok(n) = key.parse::<usize>() { if n == 0 { continue; } n - 1 }
+            else { match cols.iter().position(|c| c.eq_ignore_ascii_case(key)) { Some(i) => i, None => continue } };
+        if idx >= cols.len() { continue; }
+        let (asc, nulls_first) = (*asc, *nulls_first);
+        rows.sort_by(|a, b| {
+            let av = a.get(idx).cloned().unwrap_or(Value::Null);
+            let bv = b.get(idx).cloned().unwrap_or(Value::Null);
+            if av.is_null() || bv.is_null() {
+                if av.is_null() && bv.is_null() { return std::cmp::Ordering::Equal; }
+                return if av.is_null() { if nulls_first { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater } }
+                       else if nulls_first { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less };
+            }
+            let o = cmp_val(&av, &bv);
+            if asc { o } else { o.reverse() }
+        });
+    }
+    if let Some(n) = limit { if n >= 0 { rows.truncate(n as usize); } }
+}
+
 pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
     match stmt {
         Statement::CreateDatabase(name) => { store.mutate(|db| { db.tables.retain(|t| t.name != *name); }); let _ = store.commit(); "Database created".to_string() }
@@ -974,6 +997,22 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
             store.mutate(|db| { db.add_table(Table { name: name.clone(), cols, rows: query_rows, ..Default::default() }); });
             let _ = store.commit();
             format!("Table {} created", name)
+        }
+        Statement::CreateView(name, query) => {
+            if store.db.table(name).is_some() { return format!("ORA-00955: name is already used by an existing table ({})", name); }
+            store.db.views.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+            store.db.views.push((name.clone(), (**query).clone()));
+            format!("View {} created", name)
+        }
+        Statement::DropView(name) => {
+            let before = store.db.views.len();
+            store.db.views.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+            if store.db.views.len() < before { "View dropped".to_string() } else { "ORA-04043: object does not exist".to_string() }
+        }
+        Statement::Savepoint(name) => { store.savepoint(name); format!("Savepoint {} created", name) }
+        Statement::RollbackTo(name) => {
+            if store.rollback_to_savepoint(name) { format!("Rolled back to savepoint {}", name) }
+            else { format!("ORA-01086: savepoint {} does not exist", name) }
         }
         Statement::DropColumn(table, colname) => {
             let mut found = false;
@@ -1051,11 +1090,12 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
         Statement::InsertSelect(table, cols, query) => exec_insert_select(table, cols, query, store),
         Statement::Merge { .. } => exec_merge(stmt, store),
         Statement::Select { .. } => mlir::execute_select(store, stmt),
-        Statement::Compound { op, all, left, right } => {
+        Statement::Compound { op, all, left, right, order, limit } => {
             let (lc, lr) = match mlir::select_rows(store, left) { Ok(x) => x, Err(e) => return e };
             let (rc, rr) = match mlir::select_rows(store, right) { Ok(x) => x, Err(e) => return e };
             if lc.len() != rc.len() { return "ORA-01789: Query has wrong number of result columns".to_string(); }
-            let rows = combine_sets(op, *all, lr, rr);
+            let mut rows = combine_sets(op, *all, lr, rr);
+            sort_and_limit_rows(&lc, &mut rows, order, *limit);
             mlir::format_result(&lc, &rows)
         }
         Statement::Update(table, assigns, cond) => {
@@ -1530,6 +1570,38 @@ mod tests {
         assert!(run_sql_with("DROP TABLE IF EXISTS nope", &mut st).contains("dropped"));
         assert!(run_sql_with("DROP TABLE nope", &mut st).contains("ORA-00942"));
         assert!(run_sql_with("DROP TABLE emp CASCADE CONSTRAINTS", &mut st).contains("4 rows dropped"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn m11_compounds_views_savepoints_natural() {
+        let root = "work/test-m11-j";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        // Parenthesized compound with compound-level ORDER BY / LIMIT
+        let out = run_sql_with("(SELECT name FROM emp) ORDER BY name DESC", &mut st);
+        assert!(out.contains("carol") && out.contains("alice"), "paren UNION: {}", out);
+        let out = run_sql_with("(SELECT name FROM emp) MINUS (SELECT name FROM emp WHERE dept = 'eng') ORDER BY 1 LIMIT 1", &mut st);
+        assert!(out.contains("carol") && !out.contains("alice"), "compound LIMIT: {}", out);
+        // NATURAL JOIN matches on the common column (dept)
+        run_sql_with("CREATE TABLE dept_names (dept VARCHAR2(10), label VARCHAR2(10))", &mut st);
+        run_sql_with("INSERT INTO dept_names VALUES ('eng', 'Engineering'), ('ops', 'Operations')", &mut st);
+        let out = run_sql_with("SELECT name, label FROM emp NATURAL JOIN dept_names WHERE name IS NOT NULL ORDER BY name", &mut st);
+        assert!(out.contains("Engineering") && out.contains("Operations"), "NATURAL JOIN: {}", out);
+        // VIEW materializes on each query
+        run_sql_with("CREATE VIEW eng_emp AS SELECT id, name, sal FROM emp WHERE dept = 'eng'", &mut st);
+        let out = run_sql_with("SELECT name FROM eng_emp ORDER BY name", &mut st);
+        assert!(out.contains("alice") && out.contains("bob") && !out.contains("carol"), "VIEW: {}", out);
+        assert!(run_sql_with("DROP VIEW eng_emp", &mut st).contains("dropped"));
+        assert!(run_sql_with("SELECT name FROM eng_emp", &mut st).contains("ORA-00942"), "dropped view must fail");
+        // SAVEPOINT / ROLLBACK TO
+        run_sql_with("SAVEPOINT sp1", &mut st);
+        run_sql_with("INSERT INTO emp VALUES (5, 'dave', 'eng', 400, NULL)", &mut st);
+        assert!(run_sql_with("ROLLBACK TO SAVEPOINT sp1", &mut st).contains("Rolled back"));
+        let out = run_sql_with("SELECT name FROM emp WHERE id = 5", &mut st);
+        assert!(out.contains("0 rows selected"), "savepoint rollback: {}", out);
+        assert!(run_sql_with("ROLLBACK TO SAVEPOINT nope", &mut st).contains("ORA-01086"), "unknown savepoint must error");
         let _ = std::fs::remove_dir_all(root);
     }
 
