@@ -1068,7 +1068,7 @@ mod tests {
         ]), &mut st);
         let out = exec_stmt(&Statement::Select {
             tables: vec!["orders".to_string(), "customers".to_string()],
-            joins: vec![JoinSpec { kind: "INNER".into(), lhs_table: "orders".into(), lhs_col: "customer_id".into(), rhs_table: "customers".into(), rhs_col: "id".into() }],
+            joins: vec![JoinSpec { kind: "INNER".into(), lhs_table: "orders".into(), lhs_col: "customer_id".into(), rhs_table: "customers".into(), rhs_col: "id".into(), on_expr: None }],
             cols: vec!["*".to_string()],
             select_exprs: vec![],
             where_expr: None,
@@ -1223,6 +1223,31 @@ mod tests {
         assert!(out.contains("2 rows inserted"), "INSERT SELECT: {}", out);
         let out = run_sql_with("SELECT name FROM hi ORDER BY name", &mut st);
         assert!(out.contains("alice") && out.contains("carol"), "INSERT SELECT result: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn m11_general_on_and_using_multi() {
+        let root = "work/test-m11-on";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        run_sql_with("CREATE TABLE depts (id NUMBER, name VARCHAR2(10))", &mut st);
+        run_sql_with("INSERT INTO depts VALUES (1, 'eng'), (2, 'ops')", &mut st);
+        run_sql_with("CREATE TABLE staff (id NUMBER, dept_id NUMBER, name VARCHAR2(10))", &mut st);
+        run_sql_with("INSERT INTO staff VALUES (1, 1, 'alice'), (2, 2, 'bob'), (3, 9, 'carol')", &mut st);
+        // General ON: equality plus a range condition on the other side.
+        let out = run_sql_with("SELECT name FROM staff s JOIN depts d ON s.dept_id = d.id AND d.id < 2", &mut st);
+        assert!(out.contains("alice") && !out.contains("bob") && !out.contains("carol"), "ON range: {}", out);
+        // ON with OR across two keys.
+        let out = run_sql_with("SELECT name FROM staff s JOIN depts d ON s.dept_id = d.id OR s.id = 3", &mut st);
+        assert!(out.contains("carol") && out.contains("alice"), "ON OR: {}", out);
+        // Multi-column USING.
+        run_sql_with("CREATE TABLE a (x NUMBER, y NUMBER, v VARCHAR2(5))", &mut st);
+        run_sql_with("INSERT INTO a VALUES (1, 1, 'a1'), (1, 2, 'a2')", &mut st);
+        run_sql_with("CREATE TABLE b (x NUMBER, y NUMBER, w VARCHAR2(5))", &mut st);
+        run_sql_with("INSERT INTO b VALUES (1, 1, 'b1'), (1, 2, 'b2')", &mut st);
+        let out = run_sql_with("SELECT v, w FROM a JOIN b USING (x, y) ORDER BY v", &mut st);
+        assert!(out.contains("a1") && out.contains("b1") && out.contains("a2") && out.contains("b2"), "USING multi: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
 

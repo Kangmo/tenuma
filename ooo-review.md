@@ -210,3 +210,19 @@ Mental trace:
   Only on success are the cloned rows written back under one `begin`/`commit`.
 - Tests: `m11_merge_and_insert_select` (update+insert, DELETE WHERE,
   INSERT ... SELECT with column list). 23/23 green.
+
+## M11e — general ON expressions, multi-column USING
+
+Mental trace:
+- AST: `JoinSpec.on_expr: Option<Expr>` — a general boolean condition used
+  when present, replacing the single `lhs_col = rhs_col` fast path.
+- Parser: `ON` now parses a full `condition()` (AND/OR, ranges, function
+  calls). `USING (a, b, ...)` with one column keeps the old equality path;
+  with several columns it builds an AND of qualified equalities between the
+  previous table and the new right table.
+- Executor (`build_base`): when `on_expr` is present, each candidate pair is
+  tested by evaluating the expression on the combined row with alias-tagged
+  `combined_defs`/`combined_tabs`; three-valued logic applies (UNKNOWN does
+  not join). The legacy equality path is unchanged when no `on_expr`.
+- Tests: `m11_general_on_and_using_multi` — `ON ... AND d.id < 2`,
+  `ON ... OR ...`, multi-column `USING (x, y)`. 24/24 green.

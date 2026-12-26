@@ -115,6 +115,9 @@ pub struct JoinSpec {
     pub lhs_col: String,
     pub rhs_table: String,
     pub rhs_col: String,
+    /// General `ON <condition>` expression, when present. Takes precedence
+    /// over the single `lhs_col = rhs_col` equality above.
+    pub on_expr: Option<Expr>,
 }
 
 #[derive(Debug, Clone)]

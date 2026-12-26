@@ -47,10 +47,10 @@ subset only; **done** = implemented and tested.
 
 | Feature | Status | Gap |
 |---|---|---|
-| `ON` with arbitrary boolean expression | partial | only single `lhs = rhs` column equality (`col_ref = col_ref`) |
-| `USING (a, b)` multi-column | partial | single column only |
+| `ON` with arbitrary boolean expression | done | full condition expression evaluated on the combined row (M11e) |
+| `USING (a, b)` multi-column | done | AND of qualified equalities (M11e) |
 | `NATURAL JOIN` | missing | no parser branch |
-| `JOIN … ON` with mixed AND/OR conditions | missing | see above |
+| `JOIN … ON` with mixed AND/OR conditions | done | via general ON expression (M11e) |
 | Set operators `UNION [ALL]`, `INTERSECT`, `MINUS`, `EXCEPT` | done | implemented in `exec_stmt` Compound branch |
 | Parenthesized compound queries `(SELECT …) UNION (SELECT …)` | missing | `parse_select` has no parenthesized-query entry |
 | Set op with `ORDER BY`/`LIMIT` on the compound | partial | order/limit parsed per-branch only |

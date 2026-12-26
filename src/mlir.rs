@@ -210,8 +210,13 @@ fn build_base(store: &Store, tables: &[String], joins: &[JoinSpec]) -> Result<(V
         let rt = store.db.table(&rhs_name)
             .ok_or_else(|| format!("ORA-00942: table or view does not exist ({})", rhs_name))?;
         let left_w = col_defs.len();
-        let lhs_idx = if spec.lhs_col.is_empty() { None } else { Some(resolve_col(&col_defs, &tabs, &spec.lhs_table, &spec.lhs_col)?) };
-        let rhs_idx = if spec.rhs_col.is_empty() { None } else {
+        // Combined definitions for evaluating a general ON expression.
+        let mut combined_defs = col_defs.clone();
+        combined_defs.extend(rt.cols.iter().cloned());
+        let mut combined_tabs = tabs.clone();
+        combined_tabs.extend(std::iter::repeat(rhs_name.clone()).take(rt.cols.len()));
+        let lhs_idx = if spec.on_expr.is_some() || spec.lhs_col.is_empty() { None } else { Some(resolve_col(&col_defs, &tabs, &spec.lhs_table, &spec.lhs_col)?) };
+        let rhs_idx = if spec.on_expr.is_some() || spec.rhs_col.is_empty() { None } else {
             Some(rt.cols.iter().position(|c| c.name.eq_ignore_ascii_case(&spec.rhs_col))
                 .ok_or_else(|| format!("ORA-00904: invalid identifier: {}", spec.rhs_col))?)
         };
@@ -220,13 +225,19 @@ fn build_base(store: &Store, tables: &[String], joins: &[JoinSpec]) -> Result<(V
         for lrow in &rows {
             let mut matched = false;
             for (ri, rrow) in rt.rows.iter().enumerate() {
-                let ok = match (lhs_idx, rhs_idx) {
-                    (Some(a), Some(b)) => match (lrow.get(a), rrow.get(b)) {
-                        // NULL never joins (Oracle: NULL = NULL is UNKNOWN).
-                        (Some(x), Some(y)) => x.to_text() == y.to_text(),
-                        _ => false,
-                    },
-                    _ => true, // CROSS / no usable condition
+                let ok = if let Some(on) = &spec.on_expr {
+                    let mut combined_row = lrow.clone();
+                    combined_row.extend(rrow.iter().cloned());
+                    crate::sql::truthy_expr(on, &crate::sql::RowCtx { cols: &combined_defs, vals: &combined_row, tables: &combined_tabs, rownum: 0 })
+                } else {
+                    match (lhs_idx, rhs_idx) {
+                        (Some(a), Some(b)) => match (lrow.get(a), rrow.get(b)) {
+                            // NULL never joins (Oracle: NULL = NULL is UNKNOWN).
+                            (Some(x), Some(y)) => x.to_text() == y.to_text(),
+                            _ => false,
+                        },
+                        _ => true, // CROSS / no usable condition
+                    }
                 };
                 if ok {
                     let mut row = lrow.clone();

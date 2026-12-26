@@ -400,13 +400,13 @@ impl Parser {
                     if let Some((alias, query)) = d {
                         derived.push((alias.clone(), Box::new(query)));
                         tables.push(alias.clone());
-                        joins.push(JoinSpec { kind: "CROSS".into(), lhs_table: String::new(), lhs_col: String::new(), rhs_table: alias, rhs_col: String::new() });
+                        joins.push(JoinSpec { kind: "CROSS".into(), lhs_table: String::new(), lhs_col: String::new(), rhs_table: alias, rhs_col: String::new(), on_expr: None });
                         continue;
                     }
                     if t.is_empty() { break; }
                     if let Some(al) = a { self.aliases.push((al, t.clone())); }
                     tables.push(t.clone());
-                    joins.push(JoinSpec { kind: "CROSS".into(), lhs_table: String::new(), lhs_col: String::new(), rhs_table: t, rhs_col: String::new() });
+                    joins.push(JoinSpec { kind: "CROSS".into(), lhs_table: String::new(), lhs_col: String::new(), rhs_table: t, rhs_col: String::new(), on_expr: None });
                     continue;
                 }
                 let kind = if self.eat_kw("CROSS") { self.eat_kw("JOIN"); "CROSS".to_string() }
@@ -419,25 +419,41 @@ impl Parser {
                 if let Some((alias, query)) = d {
                     derived.push((alias.clone(), Box::new(query)));
                     tables.push(alias.clone());
-                    joins.push(JoinSpec { kind, lhs_table: String::new(), lhs_col: String::new(), rhs_table: alias, rhs_col: String::new() });
+                    joins.push(JoinSpec { kind, lhs_table: String::new(), lhs_col: String::new(), rhs_table: alias, rhs_col: String::new(), on_expr: None });
                     continue;
                 }
                 if let Some(al) = a { self.aliases.push((al, rt.clone())); }
                 tables.push(rt.clone());
                 let mut lhs_table = String::new(); let mut lhs_col = String::new(); let mut rhs_col = String::new();
+                let mut on_expr = None;
                 if self.eat_kw("ON") {
-                    let l = self.col_ref();
-                    self.eat_op("=");
-                    let r = self.col_ref();
-                    if let Some(p) = l.find('.') { lhs_table = l[..p].to_string(); lhs_col = l[p + 1..].to_string(); } else { lhs_col = l; }
-                    if let Some(p) = r.find('.') { rhs_col = r[p + 1..].to_string(); if lhs_table.is_empty() { lhs_table = r[..p].to_string(); } } else { rhs_col = r; }
+                    // General join condition: any boolean expression over the
+                    // combined row (AND/OR, ranges, functions, ...).
+                    on_expr = Some(self.condition());
                 } else if self.eat_kw("USING") {
                     self.eat_punct('(');
-                    let c = self.ident();
+                    let mut using_cols = Vec::new();
+                    if !self.at_punct(')') {
+                        loop { using_cols.push(self.ident()); if !self.eat_punct(',') { break; } }
+                    }
                     self.eat_punct(')');
-                    lhs_col = c.clone(); rhs_col = c;
+                    if using_cols.len() == 1 {
+                        lhs_col = using_cols[0].clone(); rhs_col = using_cols[0].clone();
+                    } else if using_cols.len() > 1 {
+                        // Multi-column USING: AND of qualified equalities
+                        // between the previous table and the new right table.
+                        let left_owner = tables.last().cloned().unwrap_or_default();
+                        let mut exprs: Vec<Expr> = using_cols.iter().map(|c| Expr::Bin {
+                            op: "=".into(),
+                            left: Box::new(Expr::Col(format!("{}.{}", left_owner, c))),
+                            right: Box::new(Expr::Col(format!("{}.{}", rt, c))),
+                        }).collect();
+                        let mut combined = exprs.remove(0);
+                        for next in exprs { combined = Expr::Bin { op: "and".into(), left: Box::new(combined), right: Box::new(next) }; }
+                        on_expr = Some(combined);
+                    }
                 }
-                joins.push(JoinSpec { kind, lhs_table, lhs_col, rhs_table: rt, rhs_col });
+                joins.push(JoinSpec { kind, lhs_table, lhs_col, rhs_table: rt, rhs_col, on_expr });
             }
         }
         if tables.is_empty() { tables.push("DUAL".to_string()); }
