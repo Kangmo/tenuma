@@ -409,3 +409,21 @@ Mental trace:
 - Tests: `m12_anonymous_block_variables_and_output`,
   `m12_procedure_and_function`, `m12_cursor_fetch_loop`,
   `m12_sql_rowcount_and_nested_blocks`. 35/35 green.
+
+## M13 — expression MLIR (SQL + PL/SQL share one lowered form)
+
+Mental trace:
+- New `src/mlir/expr.rs`: `Expr` lowers post-order into a flat SSA-style
+  instruction list (`Instr`: Const/Col/Bin/Un/Call/In/Like/Between/
+  IsNull/DistinctFrom/Case/Cast/Bind/QuantifiedValues/Opaque). Subqueries,
+  EXISTS, unresolved quantified comparisons and window functions lower to
+  `Opaque` (evaluates to NULL), exactly as the old tree walker did — the
+  executor resolves them before row evaluation.
+- `sql::eval` now lowers + interprets; the interpreter reproduces the old
+  semantics (three-valued IN, BETWEEN, CASE, QuantifiedValues, ROWNUM).
+  Call arguments are passed to `eval_call` as evaluated literals, except
+  NEXTVAL/CURRVAL, which need the sequence name as a column reference.
+- PL/SQL already evaluated expressions through `sql::eval`, so blocks now
+  execute the same lowered form with no PL/SQL changes.
+- Tests: full suite 35/35 green (no new tests needed — behaviour preserved;
+  JIT tests land with M14).

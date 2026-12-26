@@ -706,97 +706,13 @@ pub fn truthy_group_expr(e: &Expr, rows: &[Vec<Value>], cols: &[Column], tables:
     truthy(eval_group_expr(e, rows, cols, tables))
 }
 
+/// Evaluate an expression by lowering it to MLIR (see `mlir::expr`) and
+/// running the lowered program. All scalar evaluation in the engine — SQL
+/// and PL/SQL alike — goes through this path; the x86-64 JIT in
+/// `codegen` consumes the same lowered form for numeric expressions.
 pub fn eval(expr: &Expr, row: &RowCtx) -> Value {
-    match expr {
-        Expr::Lit(v) => v.clone(),
-        Expr::Col(name) => {
-            if name.eq_ignore_ascii_case("ROWNUM") && row.rownum > 0 { return Value::Int(row.rownum); }
-            row.lookup(name).unwrap_or(Value::Null)
-        }
-        Expr::Un { op, inner } => { let v = eval(inner, row); eval_un(op, v) }
-        Expr::Bin { op, left, right } => {
-            let l = eval(left, row); let r = eval(right, row);
-            eval_bin(op, l, r)
-        }
-        Expr::In { expr, list, negated } => {
-            // NULL IN (...) is UNKNOWN; a NULL list member makes an unmatched
-            // result UNKNOWN too (ORA docs: NOT IN with NULL returns no rows).
-            let v = eval(expr, row);
-            if v.is_null() { return Value::Null; }
-            let mut saw_null = false;
-            for item in list {
-                let iv = eval(item, row);
-                if iv.is_null() { saw_null = true; continue; }
-                if cmp_val(&v, &iv) == std::cmp::Ordering::Equal { return Value::Bool(!negated); }
-            }
-            if saw_null { Value::Null } else { Value::Bool(*negated) }
-        }
-        Expr::Like { expr, pattern, escape, negated } => {
-            let v = eval(expr, row); let p = eval(pattern, row);
-            if v.is_null() || p.is_null() { return Value::Null; }
-            let esc = escape.as_ref().map(|e| eval(e, row))
-                .and_then(|e| match e { Value::Text(s) => s.chars().next(), _ => None });
-            let m = like_match(&p.to_text(), &v.to_text(), esc);
-            Value::Bool(if *negated { !m } else { m })
-        }
-        Expr::Between { expr, lo, hi, negated } => {
-            // BETWEEN x AND y  ==  y <= x AND x <= y  (NULL -> UNKNOWN).
-            let v = eval(expr, row); let a = eval(lo, row); let b = eval(hi, row);
-            if v.is_null() || a.is_null() || b.is_null() { return Value::Null; }
-            let inside = cmp_val(&v, &a) != std::cmp::Ordering::Less
-                && cmp_val(&v, &b) != std::cmp::Ordering::Greater;
-            Value::Bool(if *negated { !inside } else { inside })
-        }
-        Expr::IsNull { expr, negated } => {
-            let v = eval(expr, row);
-            Value::Bool(v.is_null() != *negated)
-        }
-        Expr::DistinctFrom { left, right, negated } => {
-            let l = eval(left, row);
-            let r = eval(right, row);
-            let distinct = match (&l, &r) {
-                (Value::Null, Value::Null) => false,
-                (Value::Null, _) | (_, Value::Null) => true,
-                _ => cmp_val(&l, &r) != std::cmp::Ordering::Equal,
-            };
-            Value::Bool(distinct != *negated)
-        }
-        Expr::Call { name, args, .. } => eval_call(name, args, row),
-        Expr::Case { base, whens, else_ } => {
-            let base_v = base.as_ref().map(|b| eval(b, row));
-            for (w, r) in whens {
-                let hit = match (&base_v, &w) {
-                    (Some(bv), _) => {
-                        let wv = eval(w, row);
-                        !bv.is_null() && !wv.is_null() && cmp_val(bv, &wv) == std::cmp::Ordering::Equal
-                    }
-                    (None, _) => truthy(eval(w, row)),
-                };
-                if hit { return eval(r, row); }
-            }
-            match else_ { Some(e) => eval(e, row), None => Value::Null }
-        }
-        Expr::Cast { expr, ty } => cast_value(&eval(expr, row), ty),
-        Expr::Bind(_) => Value::Null,
-        Expr::QuantifiedValues { op, left, values, all } => {
-            // Three-valued: ANY is true as soon as one comparison is true,
-            // ALL is false as soon as one is false. A NULL comparison is
-            // UNKNOWN: it only decides the result when no decisive value
-            // exists. Empty set: ALL is true, ANY is false.
-            let left_value = eval(left, row);
-            let mut saw_unknown = false;
-            for candidate in values {
-                match eval_bin(op, left_value.clone(), candidate.clone()) {
-                    Value::Bool(true) if !all => return Value::Bool(true),
-                    Value::Bool(false) if *all => return Value::Bool(false),
-                    Value::Null => saw_unknown = true,
-                    _ => {}
-                }
-            }
-            if saw_unknown { Value::Null } else { Value::Bool(*all) }
-        }
-        Expr::Subquery(_) | Expr::InSubquery { .. } | Expr::Exists(_) | Expr::Quantified { .. } | Expr::Window { .. } => Value::Null,
-    }
+    let program = crate::mlir::expr::lower(expr);
+    crate::mlir::expr::run(&program, row)
 }
 
 /// CAST conversion: NUMBER -> Int/Float, VARCHAR2/CHAR -> Text, DATE keeps

@@ -11,6 +11,8 @@
 // against output columns (name or 1-based position), and recursive compound
 // queries (UNION / INTERSECT / MINUS / EXCEPT, with ALL multiset semantics).
 
+pub mod expr;
+
 use crate::sql as sqlmod;
 use crate::sql::ast::{Column, ColTy, Expr, JoinSpec, Statement, Table, TableConstraints, Value};
 use crate::store::Store;
