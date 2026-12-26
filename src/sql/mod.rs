@@ -711,6 +711,10 @@ pub fn truthy_group_expr(e: &Expr, rows: &[Vec<Value>], cols: &[Column], tables:
 /// and PL/SQL alike — goes through this path; the x86-64 JIT in
 /// `codegen` consumes the same lowered form for numeric expressions.
 pub fn eval(expr: &Expr, row: &RowCtx) -> Value {
+    // Numeric/boolean expressions run as generated x86-64 machine code;
+    // everything else (and any non-finite JIT result) uses the MLIR
+    // interpreter over the same lowered form.
+    if let Some(value) = crate::codegen::eval_jit(expr, row) { return value; }
     let program = crate::mlir::expr::lower(expr);
     crate::mlir::expr::run(&program, row)
 }
@@ -1923,6 +1927,38 @@ mod tests {
         assert!(out.contains("updated=3"), "SQL%ROWCOUNT after UPDATE: {}", out);
         let out = run_sql_with("DECLARE v_x NUMBER := 1; BEGIN DECLARE v_x NUMBER := 2; BEGIN DBMS_OUTPUT.PUT_LINE(v_x); END; DBMS_OUTPUT.PUT_LINE(v_x); END;", &mut st);
         assert!(out.contains("2") && out.contains("1"), "nested block shadowing: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn m14_jit_numeric_expressions() {
+        let root = "work/test-m14-jit";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        // Pure numeric expressions compile to machine code.
+        let out = run_sql_with("SELECT 2 + 3 * 4 FROM emp WHERE id = 1", &mut st);
+        assert!(out.contains("14"), "JIT arithmetic: {}", out);
+        let out = run_sql_with("SELECT sal * 2 + 1 FROM emp WHERE id = 2", &mut st);
+        assert!(out.contains("401"), "JIT with column: {}", out);
+        // Float division goes through the JIT; integer division stays with
+        // the interpreter (integer semantics).
+        let out = run_sql_with("SELECT 7.0 / 2 FROM emp WHERE id = 1", &mut st);
+        assert!(out.contains("3.5"), "JIT float division: {}", out);
+        let out = run_sql_with("SELECT 7 / 2 FROM emp WHERE id = 1", &mut st);
+        assert!(out.contains("3") && !out.contains("3.5"), "integer division: {}", out);
+        // Comparisons and boolean logic.
+        let out = run_sql_with("SELECT sal > 150 AND dept = 'eng' FROM emp WHERE id = 2", &mut st);
+        assert!(out.contains("true"), "JIT boolean: {}", out);
+        // Math functions via libm calls from generated code.
+        let out = run_sql_with("SELECT SQRT(16), POWER(2, 10), FLOOR(3.7) FROM emp WHERE id = 1", &mut st);
+        assert!(out.contains("4") && out.contains("1024") && out.contains("3"), "JIT math: {}", out);
+        // Division by zero falls back to the interpreter (NULL).
+        let out = run_sql_with("SELECT 1.0 / 0 FROM emp WHERE id = 1", &mut st);
+        assert!(out.contains("NULL"), "div by zero fallback: {}", out);
+        // Strings still work through the interpreter path.
+        let out = run_sql_with("SELECT UPPER(name) FROM emp WHERE id = 1", &mut st);
+        assert!(out.contains("ALICE"), "string fallback: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
 

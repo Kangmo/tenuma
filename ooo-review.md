@@ -427,3 +427,23 @@ Mental trace:
   execute the same lowered form with no PL/SQL changes.
 - Tests: full suite 35/35 green (no new tests needed — behaviour preserved;
   JIT tests land with M14).
+
+## M14 — x86-64 machine-code generation for numeric/boolean expressions
+
+Mental trace:
+- `src/codegen.rs` compiles codegen-able expressions (int/float literals,
+  column refs, arithmetic, comparisons, AND/OR/NOT, ABS/SQRT/FLOOR/CEIL/
+  ROUND/POWER/MOD) to native x86-64 via a stack-based emitter: subexpressions
+  leave their result in xmm0, operands are pushed/popped on the machine
+  stack, doubles are loaded through an imm64 bit pattern in rax, and libm
+  functions are called by absolute address with 16-byte stack alignment
+  tracked by push depth. Code is mmap'd RW, written, flipped to RX, and
+  cached per expression; mappings live for the process lifetime.
+- `sql::eval` tries `eval_jit` first and falls back to the MLIR interpreter
+  for non-numeric expressions, unresolvable variables, or non-finite
+  results (e.g. division by zero keeps Oracle's NULL semantics; integer
+  division stays with the interpreter).
+- Debugging notes: `movq xmm, rax` is 0F 6E (not 7E, which stores), and
+  `xorpd`'s ModRM reg field is the destination — both caught by disassembling
+  the emitted bytes with objdump.
+- Tests: `m14_jit_numeric_expressions`. 36/36 green.
