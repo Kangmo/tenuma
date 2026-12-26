@@ -234,6 +234,19 @@ fn arg_text(args: &[Expr], row: &RowCtx, f: impl Fn(&str) -> String) -> Value {
     }
 }
 
+/// Sequence state: name -> (next value, last returned value, increment).
+/// Sequences are session-scoped in this engine, so the registry lives in
+/// thread-local storage rather than the persisted store; `eval` (which has
+/// no store access) reads and advances it for NEXTVAL / CURRVAL.
+thread_local! {
+    static SEQUENCES: std::cell::RefCell<std::collections::HashMap<String, (i64, Option<i64>, i64)>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+fn sequence_name_arg(args: &[Expr]) -> Option<String> {
+    match args.first() { Some(Expr::Col(name)) => Some(name.to_uppercase()), _ => None }
+}
+
 /// Scalar functions (aggregates are evaluated in group context — see eval_agg).
 pub fn eval_call(name: &str, args: &[Expr], row: &RowCtx) -> Value {
     match name {
@@ -516,6 +529,76 @@ pub fn eval_call(name: &str, args: &[Expr], row: &RowCtx) -> Value {
                     // approximates the partial month with a 31-day divisor.
                     let whole = (y1 - y2) * 12 + (m1 as i64 - m2 as i64);
                     if d1 == d2 { Value::Int(whole) } else { Value::Float(whole as f64 + (d1 as f64 - d2 as f64) / 31.0) }
+                }
+                _ => Value::Null,
+            }
+        }
+        "NEXTVAL" => match sequence_name_arg(args) {
+            Some(name) => SEQUENCES.with(|seqs| {
+                let mut seqs = seqs.borrow_mut();
+                match seqs.get_mut(&name) {
+                    Some((next, last, increment)) => {
+                        let value = *next;
+                        *next += *increment;
+                        *last = Some(value);
+                        Value::Int(value)
+                    }
+                    None => Value::Null, // unknown sequence: ORA-02289 in real Oracle
+                }
+            }),
+            None => Value::Null,
+        },
+        "CURRVAL" => match sequence_name_arg(args) {
+            Some(name) => SEQUENCES.with(|seqs| match seqs.borrow().get(&name) {
+                Some((_, Some(last), _)) => Value::Int(*last),
+                _ => Value::Null, // no NEXTVAL yet: ORA-08002 in real Oracle
+            }),
+            None => Value::Null,
+        },
+        "REGEXP_LIKE" => {
+            let (text, pattern) = (args.get(0).map(|e| eval(e, row)), args.get(1).map(|e| eval(e, row)));
+            match (text, pattern) {
+                (Some(Value::Text(t)), Some(Value::Text(pat))) => {
+                    regex::Regex::new(&pat).map(|re| Value::Bool(re.is_match(&t))).unwrap_or(Value::Null)
+                }
+                _ => Value::Null,
+            }
+        }
+        "REGEXP_SUBSTR" => {
+            let (text, pattern) = (args.get(0).map(|e| eval(e, row)), args.get(1).map(|e| eval(e, row)));
+            let (pos, occurrence) = (
+                args.get(2).map(|e| eval(e, row)).and_then(|v| match v { Value::Int(n) => Some(n.max(1) as usize), _ => None }).unwrap_or(1),
+                args.get(3).map(|e| eval(e, row)).and_then(|v| match v { Value::Int(n) => Some(n.max(1) as usize), _ => None }).unwrap_or(1),
+            );
+            match (text, pattern) {
+                (Some(Value::Text(t)), Some(Value::Text(pat))) => {
+                    let re = match regex::Regex::new(&pat) { Ok(re) => re, Err(_) => return Value::Null };
+                    let start = t.char_indices().nth(pos - 1).map(|(i, _)| i).unwrap_or(t.len());
+                    let found = re.captures_iter(&t[start..]).nth(occurrence - 1)
+                        .and_then(|m| m.get(0).map(|m| m.as_str().to_string()));
+                    match found { Some(text) => Value::Text(text), None => Value::Null }
+                }
+                _ => Value::Null,
+            }
+        }
+        "REGEXP_COUNT" => {
+            let (text, pattern) = (args.get(0).map(|e| eval(e, row)), args.get(1).map(|e| eval(e, row)));
+            match (text, pattern) {
+                (Some(Value::Text(t)), Some(Value::Text(pat))) => {
+                    regex::Regex::new(&pat).map(|re| Value::Int(re.find_iter(&t).count() as i64)).unwrap_or(Value::Null)
+                }
+                _ => Value::Null,
+            }
+        }
+        "REGEXP_REPLACE" => {
+            let (text, pattern, replacement) = (
+                args.get(0).map(|e| eval(e, row)),
+                args.get(1).map(|e| eval(e, row)),
+                args.get(2).map(|e| eval(e, row)),
+            );
+            match (text, pattern, replacement) {
+                (Some(Value::Text(t)), Some(Value::Text(pat)), Some(Value::Text(rep))) => {
+                    regex::Regex::new(&pat).map(|re| Value::Text(re.replace_all(&t, rep.as_str()).to_string())).unwrap_or(Value::Null)
                 }
                 _ => Value::Null,
             }
@@ -1229,6 +1312,21 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
             if !lines.is_empty() { out.push('\n'); out.push_str(&lines.join("\n")); }
             out
         }
+        Statement::NoOp(message) => message.clone(),
+        Statement::CreateSequence(name, start, increment) => {
+            SEQUENCES.with(|seqs| { seqs.borrow_mut().insert(name.to_uppercase(), (*start, None, *increment)); });
+            "Sequence created".to_string()
+        }
+        Statement::Values(row_exprs) => {
+            let empty_tables: Vec<String> = Vec::new();
+            let mut rows: Vec<Vec<Value>> = Vec::new();
+            for row in row_exprs {
+                rows.push(row.iter().map(|e| eval(e, &RowCtx::new(&[], &[], &empty_tables))).collect());
+            }
+            let width = rows.first().map(|r| r.len()).unwrap_or(0);
+            let cols: Vec<String> = (1..=width).map(|i| format!("COLUMN{}", i)).collect();
+            mlir::format_result(&cols, &rows)
+        }
         Statement::InsertSelect(table, cols, query) => exec_insert_select(table, cols, query, store),
         Statement::Merge { .. } => exec_merge(stmt, store),
         Statement::Select { .. } => mlir::execute_select(store, stmt),
@@ -1777,6 +1875,41 @@ mod tests {
         // INSERT ... RETURNING echoes the inserted row's values
         let out = run_sql_with("INSERT INTO emp VALUES (5, 'dave', 'eng', 400, NULL) RETURNING id, name", &mut st);
         assert!(out.contains("1 row inserted") && out.contains("5") && out.contains("dave"), "RETURNING: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn m11_sequences_regexp_values_national() {
+        let root = "work/test-m11-l";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        // Sequences: START WITH / INCREMENT BY, NEXTVAL advances, CURRVAL sticks.
+        assert!(run_sql_with("CREATE SEQUENCE seq1 START WITH 10 INCREMENT BY 5", &mut st).contains("created"));
+        let out = run_sql_with("SELECT seq1.NEXTVAL FROM emp WHERE id = 1", &mut st);
+        assert!(out.contains("10"), "NEXTVAL first: {}", out);
+        let out = run_sql_with("SELECT seq1.NEXTVAL FROM emp WHERE id = 1", &mut st);
+        assert!(out.contains("15"), "NEXTVAL second: {}", out);
+        let out = run_sql_with("SELECT seq1.CURRVAL FROM emp WHERE id = 1", &mut st);
+        assert!(out.contains("15"), "CURRVAL: {}", out);
+        // REGEXP_* on the text form
+        let out = run_sql_with("SELECT REGEXP_LIKE(name, '^a') FROM emp WHERE id = 1", &mut st);
+        assert!(out.contains("true"), "REGEXP_LIKE: {}", out);
+        let out = run_sql_with("SELECT REGEXP_SUBSTR('abc123def', '[0-9]+') FROM emp WHERE id = 1", &mut st);
+        assert!(out.contains("123"), "REGEXP_SUBSTR: {}", out);
+        let out = run_sql_with("SELECT REGEXP_REPLACE('aaa', 'a', 'b') FROM emp WHERE id = 1", &mut st);
+        assert!(out.contains("bbb"), "REGEXP_REPLACE: {}", out);
+        let out = run_sql_with("SELECT REGEXP_COUNT('a1b2c3', '[0-9]') FROM emp WHERE id = 1", &mut st);
+        assert!(out.contains("3"), "REGEXP_COUNT: {}", out);
+        // N'...' national string literal
+        let out = run_sql_with("SELECT N'hello' FROM emp WHERE id = 1", &mut st);
+        assert!(out.contains("hello"), "N'' literal: {}", out);
+        // Standalone VALUES query
+        let out = run_sql_with("VALUES (1, 'one'), (2, 'two')", &mut st);
+        assert!(out.contains("2 rows selected") && out.contains("one") && out.contains("two"), "VALUES: {}", out);
+        // Privileged / session no-ops succeed without engine state
+        assert!(run_sql_with("GRANT SELECT ON emp TO public", &mut st).contains("Grant"));
+        assert!(run_sql_with("SET TRANSACTION READ ONLY", &mut st).contains("SET TRANSACTION"));
         let _ = std::fs::remove_dir_all(root);
     }
 

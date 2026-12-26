@@ -200,6 +200,13 @@ pub enum Statement {
     RollbackTo(String),
     /// `CREATE TABLE name AS SELECT ...` — columns and rows from the query.
     CreateTableAs(String, Box<Statement>),
+    /// `CREATE SEQUENCE name [START WITH n] [INCREMENT BY n]` — session-scoped.
+    CreateSequence(String, i64, i64),
+    /// Standalone `VALUES (expr, ...) [, ...]` query.
+    Values(Vec<Vec<Expr>>),
+    /// Privileged / session statements with no engine state: GRANT, REVOKE,
+    /// COMMENT, SET TRANSACTION. Payload is the success message.
+    NoOp(String),
     Insert(String, Vec<String>, Vec<Vec<Expr>>),
     /// `INSERT ... VALUES (...) RETURNING expr [, ...] INTO ...` (INTO skipped;
     /// returning values are printed after the row count).

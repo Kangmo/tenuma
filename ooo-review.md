@@ -343,3 +343,20 @@ Mental trace:
   before writing any) and reused by `InsertReturning`, which evaluates the
   returning expressions against each inserted row.
 - Tests: `m11_quantified_functions_returning`. 30/30 green.
+
+## M11l — sequences, REGEXP_*, standalone VALUES, N'' literals, privileged no-ops
+
+Mental trace:
+- Lexer: `N'...'` national-character literal lexed as a plain string (no
+  NCHAR storage class in this engine).
+- Parser: `CREATE SEQUENCE` (START WITH / INCREMENT BY honoured, other
+  options consumed and ignored), `VALUES` as a top-level query, GRANT /
+  REVOKE / COMMENT / `SET TRANSACTION` parsed to NoOp with a success message.
+  Dotted `seq.NEXTVAL` / `seq.CURRVAL` are emitted as calls, not columns.
+- Executor: sequences live in a thread-local registry (eval has no store
+  access); NEXTVAL advances and records the last value, CURRVAL reads it.
+  REGEXP_LIKE / REGEXP_SUBSTR / REGEXP_REPLACE / REGEXP_COUNT use the
+  `regex` crate; REGEXP_REPLACE replaces all matches (Oracle default).
+  Standalone VALUES evaluates each row expression and formats like a
+  one-shot query result.
+- Tests: `m11_sequences_regexp_values_national`. 31/31 green.

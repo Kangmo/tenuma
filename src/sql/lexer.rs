@@ -46,7 +46,21 @@ impl<'a> Lexer<'a> {
                 break;
             }
             let c = self.a();
-            if c.is_ascii_alphabetic() || c == '_' {
+            if (c == 'N' || c == 'n') && self.peek(1) == '\'' {
+                // National-character string literal N'...' — same value as
+                // a plain string in this engine (no NCHAR storage class).
+                self.pos += 1; // skip the N; the string branch handles the quote
+                self.pos += 1;
+                let mut str_value = String::new();
+                loop {
+                    if self.pos >= self.src.len() { break; }
+                    if self.a() == '\'' {
+                        if self.peek(1) == '\'' { str_value.push('\''); self.pos += 2; }
+                        else { self.pos += 1; break; }
+                    } else { str_value.push(self.a()); self.pos += 1; }
+                }
+                out.push(Tok::Str(str_value));
+            } else if c.is_ascii_alphabetic() || c == '_' {
                 let start = self.pos;
                 while self.pos < self.src.len() && (self.a().is_ascii_alphanumeric() || self.a() == '_') {
                     self.pos += 1;

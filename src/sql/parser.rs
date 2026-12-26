@@ -27,7 +27,7 @@ const KNOWN_FUNCTIONS: &[&str] = &[
     "CURRENT_TIMESTAMP", "DECODE", "FLOOR", "GREATEST", "INITCAP", "INSTR",
     "LEAST", "LENGTH", "LOWER", "LPAD", "MAX", "MIN", "MOD", "NULLIF", "NVL",
     "NVL2", "POWER", "RANK", "REPLACE", "ROUND", "ROW_NUMBER", "RPAD", "SQRT", "STDDEV", "SUBSTR", "SUM", "VARIANCE",
-    "ADD_MONTHS", "EXTRACT", "LISTAGG", "MEDIAN", "MONTHS_BETWEEN", "TRANSLATE", "UID", "USER",
+    "ADD_MONTHS", "CURRVAL", "EXTRACT", "LISTAGG", "MEDIAN", "MONTHS_BETWEEN", "NEXTVAL", "REGEXP_COUNT", "REGEXP_LIKE", "REGEXP_REPLACE", "REGEXP_SUBSTR", "TRANSLATE", "UID", "USER",
     "SYSDATE", "SYSTIMESTAMP", "TO_CHAR", "TO_DATE", "TO_NUMBER", "TRIM",
     "TRUNC", "UPPER",
 ];
@@ -64,6 +64,10 @@ impl Parser {
     fn eat_punct(&mut self, c: char) -> bool { if self.at_punct(c) { self.next(); true } else { false } }
     fn is_kw(&self, k: &str) -> bool { matches!(self.peek(), Tok::Ident(s) if s == k) }
     fn eat_kw(&mut self, k: &str) -> bool { if self.is_kw(k) { self.next(); true } else { false } }
+    /// Consume tokens to end of statement (for statements whose body has
+    /// no engine effect, e.g. GRANT ... ON ... TO ...).
+    fn consume_rest(&mut self) { while !matches!(self.peek(), Tok::Eof) { self.next(); } }
+
     fn ident(&mut self) -> String { match self.next() { Tok::Ident(s) | Tok::QuotedIdent(s) => s, _ => String::new() } }
     fn number(&mut self) -> i64 { match self.next() { Tok::Number(v) => v, _ => 0 } }
 
@@ -105,6 +109,13 @@ impl Parser {
         match kw.as_str() {
             "SELECT" => self.parse_select_query(),
             "WITH" => self.parse_with(),
+            "VALUES" => { self.next(); Statement::Values(self.values_list()) }
+            "GRANT" => { self.consume_rest(); Statement::NoOp("Grant succeeded".to_string()) }
+            "REVOKE" => { self.consume_rest(); Statement::NoOp("Revoke succeeded".to_string()) }
+            "COMMENT" => { self.consume_rest(); Statement::NoOp("Comment stored".to_string()) }
+            "SET" => { self.next();
+                if self.eat_kw("TRANSACTION") { self.consume_rest(); Statement::NoOp("SET TRANSACTION succeeded".to_string()) }
+                else { Statement::Empty } }
             "CREATE" => { self.next();
                 if self.eat_kw("DATABASE") { let name = self.ident(); Statement::CreateDatabase(name) }
                 else if self.eat_kw("VIEW") {
@@ -122,6 +133,24 @@ impl Parser {
                 }
                 else if self.eat_kw("UNIQUE") { self.eat_kw("INDEX"); self.parse_create_index(true) }
                 else if self.eat_kw("INDEX") { self.parse_create_index(false) }
+                else if self.eat_kw("SEQUENCE") {
+                    let name = self.ident();
+                    let (mut start, mut increment) = (1i64, 1i64);
+                    // Optional clauses: START WITH n, INCREMENT BY n; other
+                    // options (MINVALUE/MAXVALUE/CACHE/CYCLE/...) are
+                    // consumed and ignored — they do not affect values here.
+                    while let Tok::Ident(kw) = self.peek() {
+                        match kw.as_str() {
+                            "START" => { self.next(); self.eat_kw("WITH"); if let Tok::Number(n) = self.next() { start = n; } }
+                            "INCREMENT" => { self.next(); self.eat_kw("BY"); if let Tok::Number(n) = self.next() { increment = n; } }
+                            "MINVALUE" | "MAXVALUE" | "CACHE" | "NOCACHE" | "CYCLE" | "NOCYCLE" | "ORDER" | "NOORDER" | "NOMAXVALUE" | "NOMINVALUE" => {
+                                self.next(); self.eat_kw("BY"); if matches!(self.peek(), Tok::Number(_)) { self.next(); }
+                            }
+                            _ => break,
+                        }
+                    }
+                    Statement::CreateSequence(name, start, increment)
+                }
                 else { Statement::Empty } }
             "DROP" => { self.next();
                 if self.eat_kw("DATABASE") { let name = self.ident(); Statement::DropDatabase(name) }
@@ -939,6 +968,10 @@ impl Parser {
                 if self.at_punct('.') {
                     self.next();
                     if let Tok::Ident(c) = self.next() {
+                        // sequence.NEXTVAL / sequence.CURRVAL are calls, not columns
+                        if c == "NEXTVAL" || c == "CURRVAL" {
+                            return Expr::Call { name: c, args: vec![Expr::Col(s)], distinct: false };
+                        }
                         let t = self.resolve_alias(&s);
                         return Expr::Col(format!("{}.{}", t, c));
                     }
