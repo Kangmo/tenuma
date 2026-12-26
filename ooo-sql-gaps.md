@@ -24,14 +24,14 @@ subset only; **done** = implemented and tested.
 
 | Feature | Status | Gap |
 |---|---|---|
-| Subqueries (scalar, `IN (SELECT…)`, `EXISTS`, FROM-subquery) | missing | explicitly rejected: `ORA-00936` in `atom`/`parse_in` |
-| `WITH` (CTE, incl. recursive) | missing | `Statement::Error` stub in `Parser::parse` |
+| Subqueries (scalar, `IN (SELECT…)`, `EXISTS`, FROM-subquery) | done | resolved to literals before row eval (M11b) |
+| `WITH` (CTE, incl. recursive) | done (subset) | non-recursive CTEs materialized as derived tables (M11b); RECURSIVE → ORA-03235 |
 | `CONNECT BY` / hierarchical queries | missing | no parser or executor support |
 | `PIVOT` / `UNPIVOT` | missing | no parser support |
 | `MODEL` clause | missing | no parser support |
-| Window functions `OVER (PARTITION BY … ORDER BY …)` | missing | `OVER`/`PARTITION`/`ROW_NUMBER` tokens exist only in `.g4`; parser has no `OVER` handling |
-| `ROWNUM` pseudo-column | missing | falls through as an ordinary column reference |
-| `FETCH FIRST n ROWS [WITH TIES]` | partial | `FETCH FIRST/NEXT n ROWS ONLY` works; `WITH TIES`, `OFFSET … ROWS`, `PERCENT` missing |
+| Window functions `OVER (PARTITION BY … ORDER BY …)` | done (subset) | ROW_NUMBER/RANK/DENSE_RANK + whole-partition aggregates; frame clauses parsed and ignored |
+| `ROWNUM` pseudo-column | done | scan-position value assigned at Filter, before WHERE evaluation |
+| `FETCH FIRST n ROWS [WITH TIES]` | done (subset) | WITH TIES + `OFFSET n ROWS` done; `PERCENT` still missing |
 | `ORDER BY … NULLS FIRST/LAST` | missing | ASC/DESC only |
 | `ORDER BY` on expressions / alias only | partial | name or position; arbitrary expressions evaluated via `default_col_name` (fragile) |
 | `GROUP BY` grouping sets (`GROUPING SETS`, `ROLLUP`, `CUBE`) | missing | plain list only |
@@ -59,11 +59,11 @@ subset only; **done** = implemented and tested.
 
 | Feature | Status | Gap |
 |---|---|---|
-| `IN (list)` / `NOT IN` | done | list form only; subquery form rejected |
+| `IN (list)` / `NOT IN` | done | list and subquery forms |
 | `LIKE` / `NOT LIKE [ESCAPE]` | done | supported |
 | `BETWEEN` / `NOT BETWEEN` | done | supported |
 | `IS [NOT] NULL`, `IS [NOT] DISTINCT FROM` | partial | NULL only; `IS DISTINCT FROM` missing |
-| `EXISTS (subquery)` | missing | subquery rejection |
+| `EXISTS (subquery)` | done | resolved before row eval (M11b) |
 | `ANY` / `ALL` / `SOME` quantified comparisons | missing | no parser support |
 | `||` concatenation | done | via `Op`/`Bin` |
 | Modulo `%`, exponent `**`/`POWER` | missing | `%` lexed as punct, not an operator |

@@ -167,3 +167,24 @@ Mental trace:
 - Tests: `m11_subqueries_and_ctes` (scalar, IN, EXISTS, derived, WITH,
   multi-row error); updated `surface_insert_cols_describe_show_error`
   (IN subquery now succeeds). 21/21 green.
+
+## M11c — window functions, ROWNUM, FETCH FIRST ... WITH TIES / OFFSET
+
+Mental trace:
+- AST: `Expr::Window { func, args, partition_by, order_by }` (frame clauses
+  parsed and ignored — whole-partition approximation); `Select.offset`,
+  `Select.fetch_with_ties`.
+- Parser: `OVER (...)` after a call in `atom`; `OFFSET n ROWS` then
+  `FETCH FIRST n ROWS WITH|ONLY TIES` in `parse_select` tail. `ROW_NUMBER`
+  and `RANK` added to `KNOWN_FUNCTIONS` so they are not flagged ORA-00904.
+- Executor: when a projection contains a window call and there is no GROUP
+  BY, `select_rows` projects manually after Scan+Filter: `compute_window_values`
+  sorts each partition by the OVER ORDER BY and assigns ROW_NUMBER/RANK/
+  DENSE_RANK (ties on all order keys) or whole-partition aggregate values;
+  `substitute_windows` swaps window expressions for literals. `execute_ops`
+  carries a parallel `rownum` vector, assigned at Filter from scan position
+  (pre-WHERE position, per Oracle's "first rows seen" semantics, matching
+  `ROWNUM < n`). `OpKind::Fetch` replaces Limit: skip offset, keep limit,
+  and with ties extend while ORDER BY keys equal the last kept row.
+- Tests: `m11_window_rownum_fetch` — ROW_NUMBER partitioned, partition
+  SUM, RANK ties, ROWNUM < 3, WITH TIES (2 rows), OFFSET+FETCH. 22/22 green.

@@ -16,7 +16,7 @@ use crate::sql::ast::{Column, ColTy, Expr, JoinSpec, Statement, Table, Value};
 use crate::store::Store;
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum OpKind { Scan, Filter, Project, GroupBy, Distinct, Sort, Limit, Const }
+pub enum OpKind { Scan, Filter, Project, GroupBy, Distinct, Sort, Limit, Fetch, Seed, Const }
 
 #[derive(Debug, Clone)]
 pub struct Op {
@@ -31,10 +31,12 @@ pub struct Op {
     pub col_defs: Vec<Column>,
     /// Owning table per column of `col_defs` (parallel vec; empty = unqualified).
     pub tables: Vec<String>,
+    /// Fetch (OFFSET/FETCH FIRST/LIMIT): (limit, offset, with_ties).
+    pub fetch: Option<(i64, i64, bool)>,
 }
 
 fn new_op(kind: OpKind) -> Op {
-    Op { kind, table: String::new(), cols: vec![], condition: None, exprs: vec![], group_keys: vec![], rows: vec![], order: vec![], col_defs: vec![], tables: vec![] }
+    Op { kind, table: String::new(), cols: vec![], condition: None, exprs: vec![], group_keys: vec![], rows: vec![], order: vec![], col_defs: vec![], tables: vec![], fetch: None }
 }
 
 pub struct RunResult { pub rows: Vec<Vec<Value>> }
@@ -43,8 +45,16 @@ pub fn execute_ops(store: &mut Store, ops: &mut Vec<Op>) -> RunResult {
     let mut current: Vec<Vec<Value>> = Vec::new();
     let mut col_defs: Vec<Column> = Vec::new();
     let mut tables: Vec<String> = Vec::new();
+    /// ROWNUM per current row (scan position, 1-based, before WHERE).
+    let mut rownums: Vec<i64> = Vec::new();
     for mut op in ops.drain(..) {
         match op.kind {
+            OpKind::Seed => {
+                current = op.rows.clone();
+                col_defs = op.col_defs.clone();
+                tables = op.tables.clone();
+                rownums = (1..=current.len() as i64).collect();
+            }
             OpKind::Scan => {
                 if !op.rows.is_empty() {
                     // Base rows precomputed by build_base (scan + joins).
@@ -62,6 +72,7 @@ pub fn execute_ops(store: &mut Store, ops: &mut Vec<Op>) -> RunResult {
                 } else {
                     current = vec![];
                 }
+                rownums = (1..=current.len() as i64).collect();
             }
             OpKind::Const => {
                 if let Some(e) = op.exprs.first() {
@@ -72,17 +83,22 @@ pub fn execute_ops(store: &mut Store, ops: &mut Vec<Op>) -> RunResult {
             }
             OpKind::Filter => {
                 let mut kept = Vec::new();
-                for r in &current {
-                    let ctx = sqlmod::RowCtx::new(&col_defs, r, &tables);
+                let mut kept_rownums = Vec::new();
+                for (idx, r) in current.iter().enumerate() {
+                    let mut ctx = sqlmod::RowCtx::new(&col_defs, r, &tables);
+                    ctx.rownum = idx as i64 + 1;
                     if op.condition.as_ref().map_or(true, |c| sqlmod::truthy_expr(c, &ctx)) {
                         kept.push(r.clone());
+                        kept_rownums.push(idx as i64 + 1);
                     }
                 }
                 current = kept;
+                rownums = kept_rownums;
             }
             OpKind::Project => {
-                current = current.iter().map(|r| {
-                    let ctx = sqlmod::RowCtx::new(&col_defs, r, &tables);
+                current = current.iter().enumerate().map(|(idx, r)| {
+                    let mut ctx = sqlmod::RowCtx::new(&col_defs, r, &tables);
+                    ctx.rownum = rownums.get(idx).copied().unwrap_or(idx as i64 + 1);
                     op.exprs.iter().map(|e| sqlmod::eval(e, &ctx)).collect()
                 }).collect();
             }
@@ -134,6 +150,24 @@ pub fn execute_ops(store: &mut Store, ops: &mut Vec<Op>) -> RunResult {
             OpKind::Limit => {
                 if let Some(Expr::Lit(Value::Int(n))) = op.exprs.first() {
                     if *n >= 0 { current.truncate(*n as usize); }
+                }
+            }
+            OpKind::Fetch => {
+                if let Some((limit, offset, with_ties)) = op.fetch {
+                    if offset > 0 { let skip = offset as usize; current.drain(..skip.min(current.len())); }
+                    if limit >= 0 {
+                        if with_ties && !op.order.is_empty() && current.len() > limit as usize {
+                            let cutoff = current[limit as usize - 1].clone();
+                            let mut keep = limit as usize;
+                            while keep < current.len()
+                                && op.order.iter().all(|(idx, _)| sqlmod::cmp_val(&current[keep][*idx], &cutoff[*idx]) == std::cmp::Ordering::Equal) {
+                                keep += 1;
+                            }
+                            current.truncate(keep);
+                        } else {
+                            current.truncate(limit as usize);
+                        }
+                    }
                 }
             }
         }
@@ -324,9 +358,173 @@ fn resolve_subqueries(expr: &Expr, store: &mut Store) -> Result<Expr, String> {
     }
 }
 
+/// Resolve ORDER BY keys (names or 1-based positions) against output columns.
+fn resolve_order(order: &[(String, bool)], out_cols: &[String]) -> Result<Vec<(usize, bool)>, String> {
+    let mut idxs = Vec::new();
+    for (key, asc) in order {
+        let idx = if let Ok(n) = key.parse::<usize>() {
+            if n == 0 { return Err(format!("ORA-00904: invalid identifier: {}", key)); }
+            n - 1
+        } else {
+            out_cols.iter().position(|c| c.eq_ignore_ascii_case(key))
+                .ok_or_else(|| format!("ORA-00904: invalid identifier: {}", key))?
+        };
+        if idx >= out_cols.len() { return Err(format!("ORA-00904: invalid identifier: {}", key)); }
+        idxs.push((idx, *asc));
+    }
+    Ok(idxs)
+}
+
+fn contains_window(e: &Expr) -> bool {
+    match e {
+        Expr::Window { .. } => true,
+        Expr::Bin { left, right, .. } => contains_window(left) || contains_window(right),
+        Expr::Un { inner, .. } => contains_window(inner),
+        Expr::Call { args, .. } => args.iter().any(contains_window),
+        Expr::Case { base, whens, else_ } => base.as_ref().map(|b| contains_window(b)).unwrap_or(false)
+            || whens.iter().any(|(w, r)| contains_window(w) || contains_window(r))
+            || else_.as_ref().map(|e| contains_window(e)).unwrap_or(false),
+        Expr::Cast { expr, .. } => contains_window(expr),
+        Expr::In { expr, list, .. } => contains_window(expr) || list.iter().any(contains_window),
+        Expr::Like { expr, pattern, escape, .. } => contains_window(expr) || contains_window(pattern)
+            || escape.as_ref().map(|e| contains_window(e)).unwrap_or(false),
+        Expr::Between { expr, lo, hi, .. } => contains_window(expr) || contains_window(lo) || contains_window(hi),
+        Expr::IsNull { expr, .. } => contains_window(expr),
+        _ => false,
+    }
+}
+
+/// Evaluate one window expression over every row; returns one value per row.
+fn eval_window(win: &Expr, rows: &[Vec<Value>], col_defs: &[Column], tabs: &[String]) -> Vec<Value> {
+    let (func, args, partition_by, order_by) = match win {
+        Expr::Window { func, args, partition_by, order_by } => (func, args, partition_by, order_by),
+        _ => return vec![Value::Null; rows.len()],
+    };
+    // Partition row indices by the PARTITION BY key values.
+    let mut partitions: Vec<(Vec<Value>, Vec<usize>)> = Vec::new();
+    for (i, r) in rows.iter().enumerate() {
+        let key: Vec<Value> = partition_by.iter()
+            .map(|k| sqlmod::eval(k, &sqlmod::RowCtx::new(col_defs, r, tabs))).collect();
+        match partitions.iter_mut().find(|(k, _)| k.iter().zip(key.iter()).all(|(a, b)| a.to_text() == b.to_text())) {
+            Some((_, idxs)) => idxs.push(i),
+            None => partitions.push((key, vec![i])),
+        }
+    }
+    let mut out: Vec<Value> = vec![Value::Null; rows.len()];
+    for (_, idxs) in &partitions {
+        // Sort partition rows by the ORDER BY keys (stable).
+        let mut sorted = idxs.clone();
+        sorted.sort_by(|&a, &b| {
+            for (key_expr, asc) in order_by {
+                let av = sqlmod::eval(key_expr, &sqlmod::RowCtx::new(col_defs, &rows[a], tabs));
+                let bv = sqlmod::eval(key_expr, &sqlmod::RowCtx::new(col_defs, &rows[b], tabs));
+                let o = sqlmod::cmp_val(&av, &bv);
+                let o = if *asc { o } else { o.reverse() };
+                if o != std::cmp::Ordering::Equal { return o; }
+            }
+            std::cmp::Ordering::Equal
+        });
+        let key_of = |i: usize| -> Vec<Value> {
+            order_by.iter().map(|(k, _)| sqlmod::eval(k, &sqlmod::RowCtx::new(col_defs, &rows[i], tabs))).collect()
+        };
+        match func.as_str() {
+            "ROW_NUMBER" => {
+                for (pos, &i) in sorted.iter().enumerate() { out[i] = Value::Int(pos as i64 + 1); }
+            }
+            "RANK" | "DENSE_RANK" => {
+                let mut rank = 0i64;
+                let mut prev: Option<Vec<Value>> = None;
+                for (pos, &i) in sorted.iter().enumerate() {
+                    let k = key_of(i);
+                    if prev.as_ref().map(|p| p.iter().zip(k.iter()).all(|(a, b)| a.to_text() == b.to_text())).unwrap_or(false) {
+                        // same key as previous row: RANK keeps the earlier rank
+                        out[i] = out[sorted[pos - 1]].clone();
+                    } else {
+                        rank = if func == "RANK" { pos as i64 + 1 } else { rank + 1 };
+                        out[i] = Value::Int(rank);
+                    }
+                    prev = Some(k);
+                }
+            }
+            "COUNT" | "SUM" | "AVG" | "MIN" | "MAX" => {
+                let part_rows: Vec<Vec<Value>> = idxs.iter().map(|&i| rows[i].clone()).collect();
+                let v = sqlmod::eval_agg(func, args, &part_rows, col_defs, tabs);
+                for &i in idxs { out[i] = v.clone(); }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Compute every distinct window expression in `proj` over `rows`,
+/// keyed by its Debug representation.
+fn compute_window_values(proj: &[Expr], rows: &[Vec<Value>], col_defs: &[Column], tabs: &[String])
+    -> std::collections::HashMap<String, Vec<Value>> {
+    let mut values = std::collections::HashMap::new();
+    fn collect_windows(e: &Expr, found: &mut Vec<Expr>) {
+        if matches!(e, Expr::Window { .. }) { found.push(e.clone()); return; }
+        match e {
+            Expr::Bin { left, right, .. } => { collect_windows(left, found); collect_windows(right, found); }
+            Expr::Un { inner, .. } => collect_windows(inner, found),
+            Expr::Call { args, .. } => { for a in args { collect_windows(a, found); } }
+            Expr::Case { base, whens, else_ } => {
+                if let Some(b) = base { collect_windows(b, found); }
+                for (w, r) in whens { collect_windows(w, found); collect_windows(r, found); }
+                if let Some(e) = else_ { collect_windows(e, found); }
+            }
+            Expr::Cast { expr, .. } => collect_windows(expr, found),
+            Expr::In { expr, list, .. } => { collect_windows(expr, found); for a in list { collect_windows(a, found); } }
+            Expr::Like { expr, pattern, escape, .. } => { collect_windows(expr, found); collect_windows(pattern, found); if let Some(e) = escape { collect_windows(e, found); } }
+            Expr::Between { expr, lo, hi, .. } => { collect_windows(expr, found); collect_windows(lo, found); collect_windows(hi, found); }
+            Expr::IsNull { expr, .. } => collect_windows(expr, found),
+            _ => {}
+        }
+    };
+    let mut found = Vec::new();
+    for e in proj { collect_windows(e, &mut found); }
+    for w in found {
+        values.entry(format!("{:?}", w)).or_insert_with(|| eval_window(&w, rows, col_defs, tabs));
+    }
+    values
+}
+
+/// Replace every Window node in `expr` with the precomputed value for row `idx`.
+fn substitute_windows(expr: &Expr, idx: usize, values: &std::collections::HashMap<String, Vec<Value>>) -> Expr {
+    if matches!(expr, Expr::Window { .. }) {
+        return values.get(&format!("{:?}", expr)).and_then(|v| v.get(idx).cloned()).map(Expr::Lit).unwrap_or(Expr::Lit(Value::Null));
+    }
+    match expr {
+        Expr::Bin { op, left, right } => Expr::Bin { op: op.clone(), left: Box::new(substitute_windows(left, idx, values)), right: Box::new(substitute_windows(right, idx, values)) },
+        Expr::Un { op, inner } => Expr::Un { op: op.clone(), inner: Box::new(substitute_windows(inner, idx, values)) },
+        Expr::Call { name, args } => Expr::Call { name: name.clone(), args: args.iter().map(|a| substitute_windows(a, idx, values)).collect() },
+        Expr::Case { base, whens, else_ } => Expr::Case {
+            base: base.as_ref().map(|b| Box::new(substitute_windows(b, idx, values))),
+            whens: whens.iter().map(|(w, r)| (substitute_windows(w, idx, values), substitute_windows(r, idx, values))).collect(),
+            else_: else_.as_ref().map(|e| Box::new(substitute_windows(e, idx, values))),
+        },
+        Expr::Cast { expr, ty } => Expr::Cast { expr: Box::new(substitute_windows(expr, idx, values)), ty: ty.clone() },
+        Expr::In { expr, list, negated } => Expr::In { expr: Box::new(substitute_windows(expr, idx, values)), list: list.iter().map(|a| substitute_windows(a, idx, values)).collect(), negated: *negated },
+        Expr::Like { expr, pattern, escape, negated } => Expr::Like {
+            expr: Box::new(substitute_windows(expr, idx, values)),
+            pattern: Box::new(substitute_windows(pattern, idx, values)),
+            escape: escape.as_ref().map(|e| Box::new(substitute_windows(e, idx, values))),
+            negated: *negated,
+        },
+        Expr::Between { expr, lo, hi, negated } => Expr::Between {
+            expr: Box::new(substitute_windows(expr, idx, values)),
+            lo: Box::new(substitute_windows(lo, idx, values)),
+            hi: Box::new(substitute_windows(hi, idx, values)),
+            negated: *negated,
+        },
+        Expr::IsNull { expr, negated } => Expr::IsNull { expr: Box::new(substitute_windows(expr, idx, values)), negated: *negated },
+        other => other.clone(),
+    }
+}
+
 pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, Vec<Vec<Value>>), String> {
     match stmt {
-        Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived } => {
+        Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived, offset, fetch_with_ties } => {
             let _ = for_update; // parsed; row locking is out of scope for the clone
             // Materialize derived tables / CTEs in definition order, then run
             // the query; materialized tables are removed on every exit path.
@@ -358,6 +556,51 @@ pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, 
                     None => None,
                 };
                 let need_group = !group_by.is_empty() || having.is_some() || proj.iter().any(sqlmod::has_agg);
+                if !need_group && proj.iter().any(contains_window) {
+                    // Window functions need the whole post-WHERE row set:
+                    // run Scan+Filter, compute window values, then project.
+                    let mut pre = Vec::new();
+                    let mut scan = new_op(OpKind::Scan);
+                    scan.table = tables.first().cloned().unwrap_or_else(|| "DUAL".into());
+                    scan.rows = rows;
+                    scan.col_defs = col_defs.clone();
+                    scan.tables = tabs.clone();
+                    pre.push(scan);
+                    if let Some(w) = &where_expr {
+                        let mut f = new_op(OpKind::Filter);
+                        f.condition = Some(w.clone());
+                        pre.push(f);
+                    }
+                    let filtered = execute_ops(store, &mut pre).rows;
+                    let window_values = compute_window_values(&proj, &filtered, &col_defs, &tabs);
+                    let mut projected = Vec::with_capacity(filtered.len());
+                    for (idx, r) in filtered.iter().enumerate() {
+                        let mut ctx = sqlmod::RowCtx::new(&col_defs, r, &tabs);
+                        ctx.rownum = idx as i64 + 1;
+                        projected.push(proj.iter().map(|e| {
+                            let e = substitute_windows(e, idx, &window_values);
+                            sqlmod::eval(&e, &ctx)
+                        }).collect());
+                    }
+                    let mut post = Vec::new();
+                    let mut seed = new_op(OpKind::Seed);
+                    seed.rows = projected;
+                    post.push(seed);
+                    if *distinct { post.push(new_op(OpKind::Distinct)); }
+                    let order_idx = resolve_order(order, &out_cols)?;
+                    if !order_idx.is_empty() {
+                        let mut sort = new_op(OpKind::Sort);
+                        sort.order = order_idx.clone();
+                        post.push(sort);
+                    }
+                    if limit.is_some() || offset.is_some() {
+                        let mut fetch = new_op(OpKind::Fetch);
+                        fetch.fetch = Some((limit.unwrap_or(i64::MAX), offset.unwrap_or(0), *fetch_with_ties));
+                        fetch.order = order_idx;
+                        post.push(fetch);
+                    }
+                    return Ok((out_cols, execute_ops(store, &mut post).rows));
+                }
             let mut ops = Vec::new();
             let mut scan = new_op(OpKind::Scan);
             scan.table = tables.first().cloned().unwrap_or_else(|| "DUAL".into());
@@ -385,29 +628,17 @@ pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, 
             }
             if *distinct { ops.push(new_op(OpKind::Distinct)); }
             // ORDER BY: resolve names/positions against the output columns.
-            let mut order_idx = Vec::new();
-            for (key, asc) in order {
-                let idx = if let Ok(n) = key.parse::<usize>() {
-                    if n == 0 { return Err(format!("ORA-00904: invalid identifier: {}", key)); }
-                    n - 1
-                } else {
-                    out_cols.iter().position(|c| c.eq_ignore_ascii_case(key))
-                        .ok_or_else(|| format!("ORA-00904: invalid identifier: {}", key))?
-                };
-                if idx >= out_cols.len() { return Err(format!("ORA-00904: invalid identifier: {}", key)); }
-                order_idx.push((idx, *asc));
-            }
+            let order_idx = resolve_order(order, &out_cols)?;
             if !order_idx.is_empty() {
                 let mut s = new_op(OpKind::Sort);
-                s.order = order_idx;
+                s.order = order_idx.clone();
                 ops.push(s);
             }
-            if let Some(n) = limit {
-                if *n >= 0 {
-                    let mut l = new_op(OpKind::Limit);
-                    l.exprs = vec![Expr::Lit(Value::Int(*n))];
-                    ops.push(l);
-                }
+            if limit.is_some() || offset.is_some() {
+                let mut fetch = new_op(OpKind::Fetch);
+                fetch.fetch = Some((limit.unwrap_or(i64::MAX), offset.unwrap_or(0), *fetch_with_ties));
+                fetch.order = order_idx;
+                ops.push(fetch);
             }
             let res = execute_ops(store, &mut ops);
             Ok((out_cols, res.rows))

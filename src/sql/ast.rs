@@ -58,6 +58,11 @@ pub enum Expr {
     InSubquery { expr: Box<Expr>, subquery: Box<Statement>, negated: bool },
     /// `EXISTS (SELECT ...)` — resolved to a boolean literal by the executor.
     Exists(Box<Statement>),
+    /// `func(args) OVER (PARTITION BY ... ORDER BY ...)` — window function.
+    /// Frame clauses are parsed and ignored: aggregates use the whole
+    /// partition (Oracle's default for ROWS/RANGE UNBOUNDED PRECEDING rows
+    /// is approximated by whole-partition for this subset).
+    Window { func: String, args: Vec<Expr>, partition_by: Vec<Expr>, order_by: Vec<(Expr, bool)> },
 }
 
 impl fmt::Display for Value { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "{}", self.to_text()) } }
@@ -86,6 +91,16 @@ impl fmt::Display for Expr {
             Expr::Subquery(_) => write!(f, "(SELECT ...)"),
             Expr::InSubquery { negated, .. } => write!(f, "{}{}IN (SELECT ...)", if *negated { "NOT " } else { "" }, ""),
             Expr::Exists(_) => write!(f, "EXISTS (SELECT ...)"),
+            Expr::Window { func, args, partition_by, order_by } => {
+                let mut out = format!("{}({}) OVER (", func, args.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(", "));
+                if !partition_by.is_empty() { out.push_str(&format!("PARTITION BY {}", partition_by.iter().map(|e| e.to_string()).collect::<Vec<_>>().join(", "))); }
+                if !order_by.is_empty() {
+                    if !partition_by.is_empty() { out.push(' '); }
+                    out.push_str(&format!("ORDER BY {}", order_by.iter().map(|(e, asc)| format!("{}{}", e, if *asc { "" } else { " DESC" })).collect::<Vec<_>>().join(", ")));
+                }
+                out.push(')');
+                write!(f, "{}", out)
+            }
         }
     }
 }
@@ -123,6 +138,11 @@ pub enum Statement {
         limit: Option<i64>,
         distinct: bool,
         for_update: bool,
+        /// `OFFSET n ROWS` (applied before FETCH/LIMIT).
+        offset: Option<i64>,
+        /// `FETCH FIRST n ROWS WITH TIES` (extend past the limit while the
+        /// ORDER BY keys tie with the last kept row).
+        fetch_with_ties: bool,
         /// Derived tables / CTEs materialized before this query runs:
         /// (name, defining query). Includes FROM `(SELECT ...) alias` and
         /// `WITH name AS (...)`.

@@ -22,11 +22,13 @@ pub struct RowCtx<'a, 'b> {
     pub vals: &'b [Value],
     /// Parallel to `cols`: owning table name per column (empty for single-table rows).
     pub tables: &'a [String],
+    /// ROWNUM assigned by the scan (1-based, before WHERE filtering).
+    pub rownum: i64,
 }
 
 impl<'a, 'b> RowCtx<'a, 'b> {
     pub fn new(cols: &'a [Column], vals: &'b [Value], tables: &'a [String]) -> Self {
-        RowCtx { cols, vals, tables }
+        RowCtx { cols, vals, tables, rownum: 0 }
     }
     pub fn lookup(&self, name: &str) -> Option<Value> {
         // Oracle resolves unquoted identifiers case-insensitively. A qualified
@@ -514,7 +516,10 @@ pub fn truthy_group_expr(e: &Expr, rows: &[Vec<Value>], cols: &[Column], tables:
 pub fn eval(expr: &Expr, row: &RowCtx) -> Value {
     match expr {
         Expr::Lit(v) => v.clone(),
-        Expr::Col(name) => row.lookup(name).unwrap_or(Value::Null),
+        Expr::Col(name) => {
+            if name.eq_ignore_ascii_case("ROWNUM") && row.rownum > 0 { return Value::Int(row.rownum); }
+            row.lookup(name).unwrap_or(Value::Null)
+        }
         Expr::Un { op, inner } => { let v = eval(inner, row); eval_un(op, v) }
         Expr::Bin { op, left, right } => {
             let l = eval(left, row); let r = eval(right, row);
@@ -570,7 +575,7 @@ pub fn eval(expr: &Expr, row: &RowCtx) -> Value {
         }
         Expr::Cast { expr, ty } => cast_value(&eval(expr, row), ty),
         Expr::Bind(_) => Value::Null,
-        Expr::Subquery(_) | Expr::InSubquery { .. } | Expr::Exists(_) => Value::Null,
+        Expr::Subquery(_) | Expr::InSubquery { .. } | Expr::Exists(_) | Expr::Window { .. } => Value::Null,
     }
 }
 
@@ -788,6 +793,8 @@ mod tests {
             distinct: false,
             for_update: false,
             derived: vec![],
+            offset: None,
+            fetch_with_ties: false,
         }
     }
 
@@ -820,6 +827,8 @@ mod tests {
             distinct: false,
             for_update: false,
             derived: vec![],
+            offset: None,
+            fetch_with_ties: false,
         }, &mut st);
         assert!(out.contains("1 rows selected"), "got: {}", out);
         assert!(out.contains("2"), "got: {}", out);
@@ -870,6 +879,8 @@ mod tests {
             distinct: false,
             for_update: false,
             derived: vec![],
+            offset: None,
+            fetch_with_ties: false,
         }, &mut st);
         assert!(out.contains("1 rows selected.") && out.contains("x") && out.contains("1"), "got: {}", out);
         let _ = std::fs::remove_dir_all(root);
@@ -908,6 +919,8 @@ mod tests {
             distinct: false,
             for_update: false,
             derived: vec![],
+            offset: None,
+            fetch_with_ties: false,
         }, &mut st);
         assert!(out.contains("1 rows selected"), "got: {}", out);
         assert!(out.contains("Acme"), "join missing Acme got: {}", out);
@@ -991,6 +1004,34 @@ mod tests {
         // scalar subquery returning >1 row -> ORA-01427
         let out = run_sql_with("SELECT name FROM emp WHERE sal = (SELECT sal FROM emp)", &mut st);
         assert!(out.contains("ORA-01427"), "multi-row scalar subquery must error: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+
+    #[test]
+    fn m11_window_rownum_fetch() {
+        let root = "work/test-m11-win";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        // ROW_NUMBER partitioned by dept, ordered by sal desc
+        let out = run_sql_with("SELECT dept, sal, name, ROW_NUMBER() OVER (PARTITION BY dept ORDER BY sal DESC) rn FROM emp WHERE sal IS NOT NULL ORDER BY dept, sal DESC", &mut st);
+        assert!(out.contains("carol") && out.contains("1") && out.contains("2"), "ROW_NUMBER: {}", out);
+        // aggregate window: whole-partition SUM
+        let out = run_sql_with("SELECT dept, sal, SUM(sal) OVER (PARTITION BY dept) tot FROM emp WHERE sal IS NOT NULL ORDER BY dept, sal", &mut st);
+        assert!(out.contains("300") && out.contains("3 rows selected"), "SUM OVER: {}", out);
+        // RANK with ties
+        let out = run_sql_with("SELECT sal, name, RANK() OVER (ORDER BY sal DESC) r FROM emp WHERE sal IS NOT NULL ORDER BY sal DESC", &mut st);
+        assert!(out.contains("carol"), "RANK: {}", out);
+        // ROWNUM in WHERE keeps only the first scanned rows
+        let out = run_sql_with("SELECT name FROM emp WHERE ROWNUM < 3", &mut st);
+        assert!(out.contains("alice") && out.contains("bob") && !out.contains("carol"), "ROWNUM WHERE: {}", out);
+        // FETCH FIRST ... WITH TIES keeps tied rows past the limit
+        let out = run_sql_with("SELECT dept, COUNT(*) c FROM emp GROUP BY dept ORDER BY c FETCH FIRST 1 ROWS WITH TIES", &mut st);
+        assert!(out.contains("2 rows selected"), "WITH TIES: {}", out);
+        // OFFSET + FETCH
+        let out = run_sql_with("SELECT name FROM emp OFFSET 2 ROWS FETCH FIRST 1 ROWS ONLY", &mut st);
+        assert!(out.contains("carol") && !out.contains("alice"), "OFFSET/FETCH: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
 

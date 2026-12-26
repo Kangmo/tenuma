@@ -26,7 +26,7 @@ const KNOWN_FUNCTIONS: &[&str] = &[
     "ABS", "ASCII", "AVG", "CEIL", "CHR", "COALESCE", "COUNT", "CURRENT_DATE",
     "CURRENT_TIMESTAMP", "DECODE", "FLOOR", "GREATEST", "INITCAP", "INSTR",
     "LEAST", "LENGTH", "LOWER", "LPAD", "MAX", "MIN", "MOD", "NULLIF", "NVL",
-    "NVL2", "POWER", "REPLACE", "ROUND", "RPAD", "SQRT", "SUBSTR", "SUM",
+    "NVL2", "POWER", "RANK", "REPLACE", "ROUND", "ROW_NUMBER", "RPAD", "SQRT", "SUBSTR", "SUM",
     "SYSDATE", "SYSTIMESTAMP", "TO_CHAR", "TO_DATE", "TO_NUMBER", "TRIM",
     "TRUNC", "UPPER",
 ];
@@ -39,7 +39,7 @@ const STOP_KWS: &[&str] = &[
     "SET","VALUES","INTO","AS","SELECT","INSERT","UPDATE","DELETE","CREATE","DROP","ALTER",
     "COMMIT","ROLLBACK","DESCRIBE","DESC","SHOW","TABLE","INDEX","DATABASE","ADD","COLUMN",
     "PRIMARY","UNIQUE","REFERENCES","CHECK","DEFAULT","CONSTRAINT","OUTER","NEXT","ROW","ROWS",
-    "ONLY","BY","ALL","DISTINCT",
+    "ONLY","BY","ALL","DISTINCT","OFFSET",
 ];
 
 pub struct Parser {
@@ -283,9 +283,9 @@ impl Parser {
             if !self.eat_punct(',') { break; }
         }
         match self.parse_select_query() {
-            Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived: mut inner_derived } => {
+            Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived: mut inner_derived, offset, fetch_with_ties } => {
                 inner_derived.append(&mut derived);
-                Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived: inner_derived }
+                Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived: inner_derived, offset, fetch_with_ties }
             }
             other => other,
         }
@@ -400,15 +400,23 @@ impl Parser {
             }
         }
         let mut limit = None;
+        let mut offset = None;
+        let mut fetch_with_ties = false;
+        if self.eat_kw("OFFSET") {
+            offset = Some(self.number());
+            self.eat_kw("ROW"); self.eat_kw("ROWS");
+        }
         if self.eat_kw("LIMIT") { limit = Some(self.number()); }
         if self.eat_kw("FETCH") {
             self.eat_kw("FIRST"); self.eat_kw("NEXT");
             limit = Some(self.number());
-            self.eat_kw("ROW"); self.eat_kw("ROWS"); self.eat_kw("ONLY");
+            self.eat_kw("ROW"); self.eat_kw("ROWS");
+            if self.eat_kw("WITH") { self.eat_kw("TIES"); fetch_with_ties = true; }
+            else { self.eat_kw("ONLY"); }
         }
         let for_update = if self.eat_kw("FOR") { self.eat_kw("UPDATE"); true } else { false };
 
-        Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived }
+        Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived, offset, fetch_with_ties }
     }
 
     /// `CASE [base] WHEN v THEN r ... [ELSE r] END`.
@@ -619,6 +627,22 @@ impl Parser {
                     self.eat_punct(')');
                     if !KNOWN_FUNCTIONS.contains(&s.as_str()) {
                         self.err.get_or_insert_with(|| format!("ORA-00904: invalid identifier: {}", s));
+                    }
+                    if self.eat_kw("OVER") {
+                        self.eat_punct('(');
+                        let mut partition_by = Vec::new();
+                        let mut order_by = Vec::new();
+                        if self.eat_kw("PARTITION") { self.eat_kw("BY"); loop { partition_by.push(self.condition()); if !self.eat_punct(',') { break; } } }
+                        if self.eat_kw("ORDER") { self.eat_kw("BY"); loop {
+                            let e = self.condition();
+                            let asc = if self.eat_kw("DESC") { false } else { self.eat_kw("ASC"); true };
+                            order_by.push((e, asc));
+                            if !self.eat_punct(',') { break; }
+                        } }
+                        // Frame clauses (ROWS/RANGE ...) are parsed and ignored.
+                        if self.is_kw("ROWS") || self.is_kw("RANGE") { self.skip_until_comma_or_paren(); }
+                        self.eat_punct(')');
+                        return Expr::Window { func: s, args, partition_by, order_by };
                     }
                     return Expr::Call { name: s, args };
                 }
