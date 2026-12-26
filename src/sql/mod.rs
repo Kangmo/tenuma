@@ -661,6 +661,164 @@ pub fn combine_sets(op: &str, all: bool, l: Vec<Vec<Value>>, r: Vec<Vec<Value>>)
     }
 }
 
+/// `INSERT INTO t [(cols)] SELECT ...` — run the query, then map each result
+/// row onto the target columns (by column list when given, else positionally).
+fn exec_insert_select(table: &str, cols: &[String], query: &Statement, store: &mut Store) -> String {
+    let target = match store.db.table(table) {
+        Some(t) => t.clone(),
+        None => return format!("ORA-00942: table or view does not exist ({})", table),
+    };
+    let (query_cols, query_rows) = match crate::mlir::select_rows(store, query) {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    if cols.is_empty() && !query_rows.is_empty() && query_cols.len() != target.cols.len() {
+        return format!("ORA-00947: not enough values (query has {} columns, target has {})", query_cols.len(), target.cols.len());
+    }
+    let mut inserted = 0;
+    store.begin();
+    if let Some(tb) = store.db.table_mut(table) {
+        for query_row in &query_rows {
+            let mut full = vec![Value::Null; tb.cols.len()];
+            if cols.is_empty() {
+                for (i, v) in query_row.iter().enumerate() { if i < tb.cols.len() { full[i] = v.clone(); } }
+            } else {
+                for (ci, cn) in cols.iter().enumerate() {
+                    if let Some(idx) = tb.cols.iter().position(|c| c.name.eq_ignore_ascii_case(cn)) {
+                        full[idx] = query_row.get(ci).cloned().unwrap_or(Value::Null);
+                    }
+                }
+            }
+            tb.rows.push(full);
+            inserted += 1;
+        }
+    }
+    let _ = store.commit();
+    format!("{} row{} inserted", inserted, if inserted == 1 { "" } else { "s" })
+}
+
+/// Execute a MERGE against a cloned copy of the target rows, then write the
+/// result back in one pass — a multi-match error (ORA-30926) leaves the
+/// target untouched.
+fn exec_merge(merge: &Statement, store: &mut Store) -> String {
+    let (target, target_alias, source, source_alias, on, matched, matched_delete, not_matched) = match merge {
+        Statement::Merge { target, target_alias, source, source_alias, on, matched, matched_delete, not_matched } => {
+            (target, target_alias, source, source_alias, on, matched, matched_delete, not_matched)
+        }
+        _ => unreachable!("exec_merge called with a non-Merge statement"),
+    };
+    let target_table = match store.db.table(target) {
+        Some(t) => t.clone(),
+        None => return format!("ORA-00942: table or view does not exist ({})", target),
+    };
+    // Load source rows with their column definitions.
+    let (source_cols, source_rows) = match source {
+        crate::sql::ast::MergeSource::Table(source_name) => {
+            match store.db.table(source_name) {
+                Some(src) => (src.cols.clone(), src.rows.clone()),
+                None => return format!("ORA-00942: table or view does not exist ({})", source_name),
+            }
+        }
+        crate::sql::ast::MergeSource::Query(query) => {
+            let (names, rows) = match crate::mlir::select_rows(store, query) {
+                Ok(x) => x,
+                Err(e) => return e,
+            };
+            let defs: Vec<Column> = names.iter().map(|c| {
+                let ty = rows.iter().find_map(|r| r.first().and_then(|v| match v {
+                    Value::Int(_) => Some(ColTy::Int),
+                    Value::Float(_) => Some(ColTy::Float),
+                    _ => None,
+                })).unwrap_or(ColTy::Text);
+                Column { name: c.clone(), ty, len: 0 }
+            }).collect();
+            (defs, rows)
+        }
+    };
+    let target_owner = target_alias.clone().unwrap_or_else(|| target.clone());
+    let source_owner = source_alias.clone().unwrap_or_else(|| match source {
+        crate::sql::ast::MergeSource::Table(name) => name.clone(),
+        crate::sql::ast::MergeSource::Query(_) => String::new(),
+    });
+    let mut combined_cols: Vec<Column> = target_table.cols.clone();
+    combined_cols.extend(source_cols.iter().cloned());
+    let mut combined_tables: Vec<String> = vec![target_owner.clone(); target_table.cols.len()];
+    combined_tables.extend(std::iter::repeat(source_owner.clone()).take(source_cols.len()));
+    let mut new_target_rows = target_table.rows.clone();
+    let mut matched_targets: Vec<usize> = Vec::new();
+    let mut inserted = 0usize;
+    let mut updated = 0usize;
+    let mut deleted = 0usize;
+    for source_row in &source_rows {
+        // Find the first target row satisfying ON.
+        let mut hit: Option<usize> = None;
+        for (ti, target_row) in new_target_rows.iter().enumerate() {
+            let mut combined_vals: Vec<Value> = target_row.clone();
+            combined_vals.extend(source_row.iter().cloned());
+            let ctx = RowCtx { cols: &combined_cols, vals: &combined_vals, tables: &combined_tables, rownum: 0 };
+            if truthy(eval(on, &ctx)) { hit = Some(ti); break; }
+        }
+        match hit {
+            Some(ti) => {
+                if matched_targets.contains(&ti) {
+                    return "ORA-30926: unable to get rows in a tabular MERGE (multiple source rows match one target row)".to_string();
+                }
+                matched_targets.push(ti);
+                if let Some(assigns) = matched {
+                    let mut combined_vals: Vec<Value> = new_target_rows[ti].clone();
+                    combined_vals.extend(source_row.iter().cloned());
+                    let ctx = RowCtx { cols: &combined_cols, vals: &combined_vals, tables: &combined_tables, rownum: 0 };
+                    for (colname, expr) in assigns {
+                        if let Some(idx) = target_table.cols.iter().position(|c| c.name.eq_ignore_ascii_case(colname)) {
+                            new_target_rows[ti][idx] = eval(expr, &ctx);
+                        }
+                    }
+                    updated += 1;
+                }
+                if let Some(delete_cond) = matched_delete {
+                    let mut combined_vals: Vec<Value> = new_target_rows[ti].clone();
+                    combined_vals.extend(source_row.iter().cloned());
+                    let ctx = RowCtx { cols: &combined_cols, vals: &combined_vals, tables: &combined_tables, rownum: 0 };
+                    if truthy(eval(delete_cond, &ctx)) {
+                        new_target_rows.remove(ti);
+                        deleted += 1;
+                        // Indices after the removed row shift down by one.
+                        for prev in matched_targets.iter_mut() { if *prev > ti { *prev -= 1; } }
+                    }
+                }
+            }
+            None => {
+                if let Some((cols, exprs)) = not_matched {
+                    let null_target = vec![Value::Null; target_table.cols.len()];
+                    let mut combined_vals: Vec<Value> = null_target.clone();
+                    combined_vals.extend(source_row.iter().cloned());
+                    let ctx = RowCtx { cols: &combined_cols, vals: &combined_vals, tables: &combined_tables, rownum: 0 };
+                    let mut full = vec![Value::Null; target_table.cols.len()];
+                    if cols.is_empty() {
+                        for (i, e) in exprs.iter().enumerate() { if i < full.len() { full[i] = eval(e, &ctx); } }
+                    } else {
+                        for (ci, cn) in cols.iter().enumerate() {
+                            if let Some(idx) = target_table.cols.iter().position(|c| c.name.eq_ignore_ascii_case(cn)) {
+                                full[idx] = exprs.get(ci).map(|e| eval(e, &ctx)).unwrap_or(Value::Null);
+                            }
+                        }
+                    }
+                    new_target_rows.push(full);
+                    inserted += 1;
+                }
+            }
+        }
+    }
+    store.begin();
+    if let Some(tb) = store.db.table_mut(target) { tb.rows = new_target_rows; }
+    let _ = store.commit();
+    let mut parts = Vec::new();
+    if updated > 0 { parts.push(format!("{} row{} updated", updated, if updated == 1 { "" } else { "s" })); }
+    if inserted > 0 { parts.push(format!("{} row{} inserted", inserted, if inserted == 1 { "" } else { "s" })); }
+    if deleted > 0 { parts.push(format!("{} row{} deleted", deleted, if deleted == 1 { "" } else { "s" })); }
+    if parts.is_empty() { "0 rows merged".to_string() } else { parts.join("; ") }
+}
+
 pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
     match stmt {
         Statement::CreateDatabase(name) => { store.mutate(|db| { db.tables.retain(|t| t.name != *name); }); let _ = store.commit(); "Database created".to_string() }
@@ -712,6 +870,8 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
             let _ = store.commit();
             format!("{} row{} inserted", inserted, if inserted == 1 { "" } else { "s" })
         }
+        Statement::InsertSelect(table, cols, query) => exec_insert_select(table, cols, query, store),
+        Statement::Merge { .. } => exec_merge(stmt, store),
         Statement::Select { .. } => mlir::execute_select(store, stmt),
         Statement::Compound { op, all, left, right } => {
             let (lc, lr) = match mlir::select_rows(store, left) { Ok(x) => x, Err(e) => return e };
@@ -1032,6 +1192,37 @@ mod tests {
         // OFFSET + FETCH
         let out = run_sql_with("SELECT name FROM emp OFFSET 2 ROWS FETCH FIRST 1 ROWS ONLY", &mut st);
         assert!(out.contains("carol") && !out.contains("alice"), "OFFSET/FETCH: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn m11_merge_and_insert_select() {
+        let root = "work/test-m11-merge";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        run_sql_with("CREATE TABLE tgt (id NUMBER, name VARCHAR2(20), sal NUMBER)", &mut st);
+        run_sql_with("INSERT INTO tgt VALUES (1, 'alice', 100), (2, 'bob', 200)", &mut st);
+        run_sql_with("CREATE TABLE src (id NUMBER, name VARCHAR2(20), sal NUMBER)", &mut st);
+        run_sql_with("INSERT INTO src VALUES (1, 'alice', 150), (3, 'carol', 300)", &mut st);
+        // MERGE: update id 1 from source, insert id 3.
+        let out = run_sql_with(
+            "MERGE INTO tgt t USING src s ON (t.id = s.id) WHEN MATCHED THEN UPDATE SET sal = s.sal WHEN NOT MATCHED THEN INSERT (id, name, sal) VALUES (s.id, s.name, s.sal)", &mut st);
+        assert!(out.contains("1 row updated") && out.contains("1 row inserted"), "MERGE: {}", out);
+        let out = run_sql_with("SELECT id, name, sal FROM tgt ORDER BY id", &mut st);
+        assert!(out.contains("150") && out.contains("carol") && out.contains("200"), "MERGE result: {}", out);
+        // MERGE with DELETE WHERE on matched rows.
+        run_sql_with("INSERT INTO src VALUES (2, 'bob', 0)", &mut st);
+        let out = run_sql_with(
+            "MERGE INTO tgt t USING src s ON (t.id = s.id) WHEN MATCHED THEN UPDATE SET sal = s.sal DELETE WHERE s.sal = 0", &mut st);
+        assert!(out.contains("1 row deleted"), "MERGE DELETE: {}", out);
+        let out = run_sql_with("SELECT name FROM tgt ORDER BY id", &mut st);
+        assert!(!out.contains("bob"), "MERGE DELETE result: {}", out);
+        // INSERT ... SELECT with a column list.
+        run_sql_with("CREATE TABLE hi (name VARCHAR2(20), sal NUMBER)", &mut st);
+        let out = run_sql_with("INSERT INTO hi (name, sal) SELECT name, sal FROM tgt WHERE sal > 100", &mut st);
+        assert!(out.contains("2 rows inserted"), "INSERT SELECT: {}", out);
+        let out = run_sql_with("SELECT name FROM hi ORDER BY name", &mut st);
+        assert!(out.contains("alice") && out.contains("carol"), "INSERT SELECT result: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
 

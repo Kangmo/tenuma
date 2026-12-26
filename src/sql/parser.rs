@@ -124,9 +124,16 @@ impl Parser {
                     if !self.at_punct(')') { loop { cols.push(self.ident()); if !self.eat_punct(',') { break; } } }
                     self.eat_punct(')');
                 }
-                self.eat_kw("VALUES");
-                let vals = self.values_list();
-                Statement::Insert(table, cols, vals) }
+                if self.eat_kw("VALUES") {
+                    let vals = self.values_list();
+                    Statement::Insert(table, cols, vals)
+                } else if matches!(self.peek(), Tok::Ident(s) if s == "SELECT" || s == "WITH") {
+                    let query = if self.eat_kw("WITH") { self.parse_with() } else { self.parse_select_query() };
+                    Statement::InsertSelect(table, cols, Box::new(query))
+                } else {
+                    self.err.get_or_insert_with(|| "ORA-00936: missing expression (expected VALUES or SELECT)".to_string());
+                    Statement::Insert(table, cols, Vec::new()) } }
+            "MERGE" => self.parse_merge(),
             "UPDATE" => { self.next(); let table = self.ident(); self.eat_kw("SET");
                 let mut assigns = Vec::new();
                 loop { let c = self.ident(); self.eat_op("="); let e = self.condition(); assigns.push((c, e)); if !self.eat_punct(',') { break; } }
@@ -140,6 +147,58 @@ impl Parser {
             "WITH" => { self.next(); Statement::Error("ORA-00928: missing SELECT (WITH factoring is not supported in this clone)".into()) }
             _ => Statement::Error(format!("ORA-00900: invalid SQL statement ({})", kw)),
         }
+    }
+
+    /// `MERGE INTO target [alias] USING source [alias] ON (cond)`
+    /// `[WHEN MATCHED THEN UPDATE SET ... [DELETE WHERE cond]]`
+    /// `[WHEN NOT MATCHED THEN INSERT [(cols)] VALUES (...)]`.
+    fn parse_merge(&mut self) -> Statement {
+        self.next(); // MERGE
+        self.eat_kw("INTO");
+        let (target, target_alias) = self.table_ref();
+        self.eat_kw("USING");
+        let (source, source_alias) = if self.at_punct('(') && matches!(self.peek_at(1), Tok::Ident(s) if s == "SELECT") {
+            self.next(); // (
+            let query = self.parse_select_query();
+            self.eat_punct(')');
+            let alias = if self.eat_kw("AS") { Some(self.ident()) } else {
+                let a = self.ident(); if a.is_empty() { None } else { Some(a) }
+            };
+            (crate::sql::ast::MergeSource::Query(Box::new(query)), alias)
+        } else {
+            let (name, alias) = self.table_ref();
+            (crate::sql::ast::MergeSource::Table(name), alias)
+        };
+        self.eat_kw("ON");
+        let on = if self.eat_punct('(') { let e = self.condition(); self.eat_punct(')'); e } else { self.condition() };
+        let mut matched = None;
+        let mut matched_delete = None;
+        let mut not_matched = None;
+        while self.eat_kw("WHEN") {
+            if self.eat_kw("MATCHED") {
+                self.eat_kw("THEN"); self.eat_kw("UPDATE"); self.eat_kw("SET");
+                let mut assigns = Vec::new();
+                loop { let c = self.ident(); self.eat_op("="); let e = self.condition(); assigns.push((c, e)); if !self.eat_punct(',') { break; } }
+                matched = Some(assigns);
+                if self.eat_kw("DELETE") { self.eat_kw("WHERE"); matched_delete = Some(self.condition()); }
+            } else if self.eat_kw("NOT") {
+                self.eat_kw("MATCHED"); self.eat_kw("THEN"); self.eat_kw("INSERT");
+                let mut cols = Vec::new();
+                if self.eat_punct('(') {
+                    if !self.at_punct(')') { loop { cols.push(self.ident()); if !self.eat_punct(',') { break; } } }
+                    self.eat_punct(')');
+                }
+                self.eat_kw("VALUES");
+                self.eat_punct('(');
+                let mut exprs = Vec::new();
+                if !self.at_punct(')') {
+                    loop { exprs.push(self.condition()); if !self.eat_punct(',') { break; } }
+                }
+                self.eat_punct(')');
+                not_matched = Some((cols, exprs));
+            } else { break; }
+        }
+        Statement::Merge { target, target_alias, source, source_alias, on, matched, matched_delete, not_matched }
     }
 
     fn opt_kind(&mut self) -> Option<String> {

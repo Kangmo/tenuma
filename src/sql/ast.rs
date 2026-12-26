@@ -126,6 +126,21 @@ pub enum Statement {
     CreateIndex(String, String, String),
     AddColumn(String, String, ColTy),
     Insert(String, Vec<String>, Vec<Vec<Expr>>),
+    /// `INSERT INTO t [(cols)] SELECT ...` — rows come from a query.
+    InsertSelect(String, Vec<String>, Box<Statement>),
+    /// `MERGE INTO target [alias] USING source [alias] ON cond` with optional
+    /// `WHEN MATCHED THEN UPDATE SET ... [DELETE WHERE ...]` and
+    /// `WHEN NOT MATCHED THEN INSERT [(cols)] VALUES (...)`.
+    Merge {
+        target: String,
+        target_alias: Option<String>,
+        source: MergeSource,
+        source_alias: Option<String>,
+        on: Expr,
+        matched: Option<Vec<(String, Expr)>>,
+        matched_delete: Option<Expr>,
+        not_matched: Option<(Vec<String>, Vec<Expr>)>,
+    },
     Select {
         tables: Vec<String>,
         joins: Vec<JoinSpec>,
@@ -159,4 +174,10 @@ pub enum Statement {
     Describe(String),
     Show(Option<String>, Option<String>),
     Empty,
+}
+/// Source of a MERGE: a plain table or a subquery.
+#[derive(Debug, Clone)]
+pub enum MergeSource {
+    Table(String),
+    Query(Box<Statement>),
 }

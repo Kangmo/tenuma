@@ -188,3 +188,25 @@ Mental trace:
   and with ties extend while ORDER BY keys equal the last kept row.
 - Tests: `m11_window_rownum_fetch` — ROW_NUMBER partitioned, partition
   SUM, RANK ties, ROWNUM < 3, WITH TIES (2 rows), OFFSET+FETCH. 22/22 green.
+
+## M11d — MERGE and INSERT ... SELECT
+
+Mental trace:
+- AST: `Statement::InsertSelect(table, cols, query)`; `Statement::Merge`
+  with `MergeSource::{Table, Query}` (table name or `(SELECT ...)`), target /
+  source aliases, `on`, optional matched assigns, optional matched
+  `DELETE WHERE`, optional `NOT MATCHED` insert.
+- Parser: INSERT now branches on VALUES vs SELECT/WITH; `parse_merge` handles
+  `ON (cond)` or bare condition, UPDATE ... SET loop, `DELETE WHERE`, and
+  `INSERT [(cols)] VALUES (...)` for the not-matched arm.
+- Executor: `exec_insert_select` runs `select_rows` then maps rows by
+  column list (name) or positionally, NULL-filling unmapped columns.
+  `exec_merge` clones the target rows and works on the clone: for each
+  source row it builds a combined target+source `RowCtx` (alias-tagged
+  `tables` vec, so `t.id = s.id` resolves qualified), takes the first ON
+  match, applies UPDATE SET then optional DELETE WHERE (delete condition
+  evaluated against the post-update row), else inserts. A second source row
+  matching an already-matched target returns ORA-30926 and writes nothing.
+  Only on success are the cloned rows written back under one `begin`/`commit`.
+- Tests: `m11_merge_and_insert_select` (update+insert, DELETE WHERE,
+  INSERT ... SELECT with column list). 23/23 green.

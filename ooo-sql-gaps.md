@@ -96,14 +96,14 @@ Missing: `STDDEV`/`VARIANCE`, `LISTAGG`, `XMLAGG`, `MEDIAN`, `CORR`,
 | Feature | Status | Gap |
 |---|---|---|
 | `INSERT INTO … VALUES (…)` multi-row | done | supported |
-| `INSERT INTO … SELECT …` | missing | `values_list` only parses parenthesized rows |
+| `INSERT INTO … SELECT …` | done | query result mapped by column list or position (M11d) |
 | `INSERT … RETURNING` | missing | no parser support |
 | `INSERT ALL` / `INSERT FIRST` | missing | no parser support |
 | `UPDATE … SET … WHERE` | done | supported |
 | `UPDATE` with `FROM` join / subquery | missing | plain table only |
 | `DELETE … WHERE` | done | supported |
 | `DELETE` with `USING` / join | missing | no parser support |
-| `MERGE INTO … USING … ON … WHEN MATCHED/NOT MATCHED` | missing | no parser branch |
+| `MERGE INTO … USING … ON … WHEN MATCHED/NOT MATCHED` | done | table or subquery source, UPDATE/DELETE/INSERT arms, ORA-30926 multi-match (M11d) |
 | `TRUNCATE TABLE` | missing | `TRUNCATE` token only in `.g4` |
 | `SAVEPOINT` / `SET TRANSACTION` | missing | `COMMIT`/`ROLLBACK` only |
 
