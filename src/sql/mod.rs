@@ -930,7 +930,11 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
             let t = store.db.table(name).cloned();
             match t { Some(t) => { store.mutate(|db| { db.remove_table(&t.name); }); let _ = store.commit(); format!("{} rows dropped", t.rows.len()) } None => "ORA-00942: table or view does not exist".to_string() }
         }
-        Statement::CreateIndex(_name, _t, _c) => "Index created".to_string(),
+        Statement::CreateIndex { name, table, cols, unique } => {
+            if store.db.table(table).is_none() { return format!("ORA-00942: table or view does not exist ({})", table); }
+            format!("Index {} created on {} ({})", name, table, cols.join(", "))
+                + if *unique { " UNIQUE" } else { "" }
+        }
         Statement::AddColumn(name, cname, ty) => {
             store.mutate(|db| {
                 if let Some(t) = db.table_mut(name) {
@@ -1386,6 +1390,19 @@ mod tests {
         assert!(run_sql_with("UPDATE dept SET name = 'eng' WHERE id = 1", &mut st).contains("1 row updated"));
         run_sql_with("INSERT INTO dept VALUES (2, 'ops')", &mut st);
         assert!(run_sql_with("UPDATE dept SET name = 'eng' WHERE id = 2", &mut st).contains("ORA-00001"), "UPDATE dup UNIQUE must fail");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn m11_create_index_multi_column() {
+        let root = "work/test-m11-idx";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        run_sql_with("CREATE TABLE t (a NUMBER, b NUMBER, c VARCHAR2(5))", &mut st);
+        let out = run_sql_with("CREATE UNIQUE INDEX idx_ab ON t (a, b DESC)", &mut st);
+        assert!(out.to_uppercase().contains("IDX_AB") && out.contains("(A, B)") && out.contains("UNIQUE"), "multi-col index: {}", out);
+        let out = run_sql_with("CREATE INDEX idx_c ON missing (c)", &mut st);
+        assert!(out.contains("ORA-00942"), "missing table must error: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -175,7 +175,9 @@ pub enum Statement {
     DropDatabase(String),
     CreateTable(String, Vec<Column>, TableConstraints),
     DropTable(String),
-    CreateIndex(String, String, String),
+    /// `CREATE [UNIQUE] INDEX name ON table (col [, ...])` — indexes are
+    /// recorded for metadata only; the engine has no B-tree.
+    CreateIndex { name: String, table: String, cols: Vec<String>, unique: bool },
     AddColumn(String, String, ColTy),
     Insert(String, Vec<String>, Vec<Vec<Expr>>),
     /// `INSERT INTO t [(cols)] SELECT ...` — rows come from a query.

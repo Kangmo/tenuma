@@ -113,7 +113,7 @@ Missing: `STDDEV`/`VARIANCE`, `LISTAGG`, `XMLAGG`, `MEDIAN`, `CORR`,
 |---|---|---|
 | `CREATE TABLE` (columns, types, lengths) | done | constraints parsed and enforced on INSERT/UPDATE/INSERT...SELECT/MERGE (M11f); table-level constraints not persisted across reload |
 | `CREATE TABLE … AS SELECT` | missing | no parser support |
-| `CREATE INDEX` | partial | single column only; no `UNIQUE`, `ON` expression, `USING BTREE` |
+| `CREATE INDEX` | done (subset) | multi-column + UNIQUE + USING trailer (M11g); metadata only, no B-tree, no function-based indexes |
 | `ALTER TABLE ADD COLUMN` | partial | add-column only; `DROP`/`MODIFY`/`RENAME` missing |
 | `DROP TABLE` | partial | no `IF EXISTS` / `CASCADE CONSTRAINTS` |
 | `CREATE VIEW` / `DROP VIEW` | missing | `VIEW` token only in `.g4` |

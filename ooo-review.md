@@ -251,3 +251,14 @@ Mental trace:
   and MERGE validate the same way.
 - Tests: `m11_constraints_enforced` (dup PK/UNIQUE, NOT NULL, FK, CHECK,
   DEFAULT, UPDATE conflict). 25/25 green.
+
+## M11g — CREATE INDEX: multi-column and UNIQUE
+
+Mental trace:
+- AST: `CreateIndex { name, table, cols, unique }` replaces the single-column
+  tuple. Parser accepts `CREATE [UNIQUE] INDEX name ON t (a [, b ...])`
+  with optional ASC/DESC per column and a `USING BTREE|HASH` trailer.
+  `UNIQUE` is consumed by the CREATE dispatch and passed in, so the flag
+  is not lost. Executor validates the target table exists (ORA-00942) and
+  reports the column list; indexes remain metadata-only (no B-tree).
+- Tests: `m11_create_index_multi_column`. 26/26 green.

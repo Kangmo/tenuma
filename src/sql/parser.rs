@@ -103,7 +103,8 @@ impl Parser {
             "CREATE" => { self.next();
                 if self.eat_kw("DATABASE") { let name = self.ident(); Statement::CreateDatabase(name) }
                 else if self.eat_kw("TABLE") { self.parse_create_table() }
-                else if self.eat_kw("INDEX") { self.parse_create_index() }
+                else if self.eat_kw("UNIQUE") { self.eat_kw("INDEX"); self.parse_create_index(true) }
+                else if self.eat_kw("INDEX") { self.parse_create_index(false) }
                 else { Statement::Empty } }
             "DROP" => { self.next();
                 if self.eat_kw("DATABASE") { let name = self.ident(); Statement::DropDatabase(name) }
@@ -356,14 +357,25 @@ impl Parser {
         out
     }
 
-    fn parse_create_index(&mut self) -> Statement {
+    fn parse_create_index(&mut self, unique: bool) -> Statement {
         let name = self.ident();
         self.eat_kw("ON");
         let table = self.ident();
-        self.eat_punct('(');
-        let col = self.ident();
-        self.eat_punct(')');
-        Statement::CreateIndex(name, table, col)
+        let mut cols = Vec::new();
+        if self.eat_punct('(') {
+            if !self.at_punct(')') {
+                loop {
+                    let c = self.ident();
+                    self.eat_kw("ASC"); self.eat_kw("DESC"); // ordering accepted, not stored
+                    cols.push(c);
+                    if !self.eat_punct(',') { break; }
+                }
+            }
+            self.eat_punct(')');
+        }
+        // Optional `USING BTREE` / `USING HASH` trailer.
+        if self.eat_kw("USING") { self.ident(); }
+        Statement::CreateIndex { name, table, cols, unique }
     }
 
     fn values_list(&mut self) -> Vec<Vec<Expr>> {
