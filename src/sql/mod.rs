@@ -942,9 +942,65 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
             let _ = store.commit();
             format!("Table {} created", name)
         }
-        Statement::DropTable(name) => {
+        Statement::DropTable(name, if_exists) => {
             let t = store.db.table(name).cloned();
-            match t { Some(t) => { store.mutate(|db| { db.remove_table(&t.name); }); let _ = store.commit(); format!("{} rows dropped", t.rows.len()) } None => "ORA-00942: table or view does not exist".to_string() }
+            match t {
+                Some(t) => { store.mutate(|db| { db.remove_table(&t.name); }); let _ = store.commit(); format!("{} rows dropped", t.rows.len()) }
+                None if *if_exists => "Table dropped".to_string(),
+                None => "ORA-00942: table or view does not exist".to_string(),
+            }
+        }
+        Statement::Truncate(name) => {
+            if store.db.table(name).is_none() { return format!("ORA-00942: table or view does not exist ({})", name); }
+            store.mutate(|db| { if let Some(tb) = db.table_mut(name) { tb.rows.clear(); } });
+            let _ = store.commit();
+            "Table truncated".to_string()
+        }
+        Statement::CreateTableAs(name, query) => {
+            if store.db.table(name).is_some() { return format!("ORA-00955: name is already used by an existing table ({})", name); }
+            let (query_cols, query_rows) = match crate::mlir::select_rows(store, query) {
+                Ok(x) => x,
+                Err(e) => return e,
+            };
+            let cols: Vec<Column> = query_cols.iter().enumerate().map(|(ci, c)| {
+                let ty = query_rows.iter().find_map(|r| r.get(ci).and_then(|v| match v {
+                    Value::Int(_) => Some(ColTy::Int),
+                    Value::Float(_) => Some(ColTy::Float),
+                    Value::Bool(_) => Some(ColTy::Int),
+                    _ => None,
+                })).unwrap_or(ColTy::Text);
+                Column { name: c.clone(), ty, len: 0, ..Default::default() }
+            }).collect();
+            store.mutate(|db| { db.add_table(Table { name: name.clone(), cols, rows: query_rows, ..Default::default() }); });
+            let _ = store.commit();
+            format!("Table {} created", name)
+        }
+        Statement::DropColumn(table, colname) => {
+            let mut found = false;
+            store.mutate(|db| {
+                if let Some(tb) = db.table_mut(table) {
+                    if let Some(idx) = tb.cols.iter().position(|c| c.name.eq_ignore_ascii_case(colname)) {
+                        tb.cols.remove(idx);
+                        for row in tb.rows.iter_mut() { if idx < row.len() { row.remove(idx); } }
+                        found = true;
+                    }
+                }
+            });
+            let _ = store.commit();
+            if found { "Column dropped".to_string() } else { format!("ORA-00904: invalid identifier: {}", colname) }
+        }
+        Statement::ModifyColumn(table, colname, ty) => {
+            let mut found = false;
+            store.mutate(|db| {
+                if let Some(tb) = db.table_mut(table) {
+                    if let Some(col) = tb.cols.iter_mut().find(|c| c.name.eq_ignore_ascii_case(colname)) {
+                        col.ty = ty.clone();
+                        found = true;
+                    }
+                }
+            });
+            let _ = store.commit();
+            if found { "Column modified".to_string() } else { format!("ORA-00904: invalid identifier: {}", colname) }
         }
         Statement::CreateIndex { name, table, cols, unique } => {
             if store.db.table(table).is_none() { return format!("ORA-00942: table or view does not exist ({})", table); }
@@ -1447,6 +1503,33 @@ mod tests {
         // % and ** operators
         let out = run_sql_with("SELECT 10 % 3, 2 ** 10 FROM DUAL", &mut st);
         assert!(out.contains("1") && out.contains("1024"), "% and **: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn m11_ddl_truncate_ctas_alter_drop() {
+        let root = "work/test-m11-ddl";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        // CREATE TABLE AS SELECT copies columns and rows
+        assert!(run_sql_with("CREATE TABLE eng AS SELECT id, name, sal FROM emp WHERE dept = 'eng'", &mut st).contains("created"));
+        let out = run_sql_with("SELECT name FROM eng ORDER BY name", &mut st);
+        assert!(out.contains("alice") && out.contains("bob") && !out.contains("carol"), "CTAS: {}", out);
+        // TRUNCATE empties rows but keeps the table
+        assert!(run_sql_with("TRUNCATE TABLE eng", &mut st).contains("truncated"));
+        let out = run_sql_with("SELECT * FROM eng", &mut st);
+        assert!(out.contains("0 rows selected"), "TRUNCATE: {}", out);
+        // ALTER DROP COLUMN removes the column and its values
+        assert!(run_sql_with("ALTER TABLE emp DROP COLUMN hired", &mut st).contains("dropped"));
+        let out = run_sql_with("DESCRIBE emp", &mut st);
+        assert!(!out.contains("HIRED"), "DROP COLUMN: {}", out);
+        // ALTER MODIFY changes the column type
+        assert!(run_sql_with("ALTER TABLE emp MODIFY sal NUMBER", &mut st).contains("modified"));
+        // DROP TABLE IF EXISTS is a no-op for missing tables
+        assert!(run_sql_with("DROP TABLE IF EXISTS nope", &mut st).contains("dropped"));
+        assert!(run_sql_with("DROP TABLE nope", &mut st).contains("ORA-00942"));
+        assert!(run_sql_with("DROP TABLE emp CASCADE CONSTRAINTS", &mut st).contains("4 rows dropped"));
         let _ = std::fs::remove_dir_all(root);
     }
 

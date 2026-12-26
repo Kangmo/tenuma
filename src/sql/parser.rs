@@ -102,21 +102,46 @@ impl Parser {
             "WITH" => self.parse_with(),
             "CREATE" => { self.next();
                 if self.eat_kw("DATABASE") { let name = self.ident(); Statement::CreateDatabase(name) }
-                else if self.eat_kw("TABLE") { self.parse_create_table() }
+                else if self.eat_kw("TABLE") {
+                    let name = self.ident();
+                    if self.eat_kw("AS") {
+                        let query = if self.eat_kw("WITH") { self.parse_with() } else { self.parse_select_query() };
+                        Statement::CreateTableAs(name, Box::new(query))
+                    } else { self.parse_create_table_rest(name) }
+                }
                 else if self.eat_kw("UNIQUE") { self.eat_kw("INDEX"); self.parse_create_index(true) }
                 else if self.eat_kw("INDEX") { self.parse_create_index(false) }
                 else { Statement::Empty } }
             "DROP" => { self.next();
                 if self.eat_kw("DATABASE") { let name = self.ident(); Statement::DropDatabase(name) }
-                else if self.eat_kw("TABLE") { let name = self.ident(); Statement::DropTable(name) }
+                else if self.eat_kw("TABLE") {
+                    let if_exists = self.eat_kw("IF") && self.eat_kw("EXISTS");
+                    let name = self.ident();
+                    if self.eat_kw("CASCADE") { self.eat_kw("CONSTRAINTS"); }
+                    Statement::DropTable(name, if_exists)
+                }
                 else { Statement::Empty } }
+            "TRUNCATE" => { self.next(); self.eat_kw("TABLE"); Statement::Truncate(self.ident()) }
             "ALTER" => { self.next();
                 if self.eat_kw("TABLE") {
-                    let t = self.ident(); self.eat_kw("ADD"); self.eat_kw("COLUMN");
-                    self.eat_punct('(');
-                    let c = self.ident(); let ty = self.column_type();
-                    self.skip_parens();
-                    return Statement::AddColumn(t, c, ty);
+                    let t = self.ident();
+                    if self.eat_kw("ADD") {
+                        self.eat_kw("COLUMN");
+                        self.eat_punct('(');
+                        let c = self.ident(); let ty = self.column_type();
+                        self.skip_parens();
+                        return Statement::AddColumn(t, c, ty);
+                    }
+                    if self.eat_kw("DROP") {
+                        self.eat_kw("COLUMN");
+                        return Statement::DropColumn(t, self.ident());
+                    }
+                    if self.eat_kw("MODIFY") {
+                        self.eat_punct('(');
+                        let c = self.ident(); let ty = self.column_type();
+                        self.skip_parens();
+                        return Statement::ModifyColumn(t, c, ty);
+                    }
                 }
                 Statement::Empty }
             "INSERT" => { self.next(); self.eat_kw("INTO"); let table = self.ident();
@@ -251,6 +276,10 @@ impl Parser {
 
     fn parse_create_table(&mut self) -> Statement {
         let name = self.ident();
+        self.parse_create_table_rest(name)
+    }
+
+    fn parse_create_table_rest(&mut self, name: String) -> Statement {
         let mut cols: Vec<Column> = Vec::new();
         let mut constraints = crate::sql::ast::TableConstraints::default();
         if self.eat_punct('(') {

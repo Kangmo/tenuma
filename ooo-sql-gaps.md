@@ -104,7 +104,7 @@ Done: `STDDEV`/`VARIANCE` (sample, M11h). Missing: `LISTAGG`, `XMLAGG`, `MEDIAN`
 | `DELETE … WHERE` | done | supported |
 | `DELETE` with `USING` / join | missing | no parser support |
 | `MERGE INTO … USING … ON … WHEN MATCHED/NOT MATCHED` | done | table or subquery source, UPDATE/DELETE/INSERT arms, ORA-30926 multi-match (M11d) |
-| `TRUNCATE TABLE` | missing | `TRUNCATE` token only in `.g4` |
+| `TRUNCATE TABLE` | done | rows cleared, table kept (M11i) |
 | `SAVEPOINT` / `SET TRANSACTION` | missing | `COMMIT`/`ROLLBACK` only |
 
 ## 7. DDL
@@ -112,10 +112,10 @@ Done: `STDDEV`/`VARIANCE` (sample, M11h). Missing: `LISTAGG`, `XMLAGG`, `MEDIAN`
 | Feature | Status | Gap |
 |---|---|---|
 | `CREATE TABLE` (columns, types, lengths) | done | constraints parsed and enforced on INSERT/UPDATE/INSERT...SELECT/MERGE (M11f); table-level constraints not persisted across reload |
-| `CREATE TABLE … AS SELECT` | missing | no parser support |
+| `CREATE TABLE … AS SELECT` | done | columns/rows copied from query (M11i) |
 | `CREATE INDEX` | done (subset) | multi-column + UNIQUE + USING trailer (M11g); metadata only, no B-tree, no function-based indexes |
-| `ALTER TABLE ADD COLUMN` | partial | add-column only; `DROP`/`MODIFY`/`RENAME` missing |
-| `DROP TABLE` | partial | no `IF EXISTS` / `CASCADE CONSTRAINTS` |
+| `ALTER TABLE ADD COLUMN` | done (subset) | ADD/DROP/MODIFY done (M11i); RENAME still missing |
+| `DROP TABLE` | done | IF EXISTS + CASCADE CONSTRAINTS accepted (M11i) |
 | `CREATE VIEW` / `DROP VIEW` | missing | `VIEW` token only in `.g4` |
 | `CREATE SEQUENCE` | missing | no parser or store support |
 | `CREATE SYNONYM`, `CREATE TYPE`, `CREATE PROCEDURE/FUNCTION` | missing | no parser support |

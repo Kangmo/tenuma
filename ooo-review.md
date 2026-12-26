@@ -279,3 +279,19 @@ Mental trace:
 - Lexer tokenizes `**` before `*` and `%`; `eval_bin` implements power
   (float result) and remainder (NULL on divide-by-zero).
 - Tests: `m11_aggregates_nulls_distinct_arith`. 27/27 green.
+
+## M11i — TRUNCATE, CREATE TABLE AS SELECT, ALTER DROP/MODIFY, DROP IF EXISTS
+
+Mental trace:
+- `Statement::Truncate`, `CreateTableAs(name, query)`, `DropColumn`,
+  `ModifyColumn`; `DropTable` gained an `if_exists` flag (CASCADE
+  CONSTRAINTS accepted and ignored — no FK metadata is enforced on drop).
+- Parser: CREATE TABLE splits into name + `parse_create_table_rest` so
+  `CREATE TABLE t AS SELECT` (or WITH) branches before the column list;
+  ALTER handles ADD (existing), DROP COLUMN, and MODIFY with optional
+  parentheses; DROP TABLE parses IF EXISTS and CASCADE CONSTRAINTS.
+- Executor: CTAS runs `select_rows` and types each new column from the
+  first non-NULL value seen (Int/Float/Bool->Int, else Text); TRUNCATE
+  clears rows only; DROP COLUMN removes the column and the matching
+  element of every row; MODIFY retimes the column definition.
+- Tests: `m11_ddl_truncate_ctas_alter_drop`. 28/28 green.

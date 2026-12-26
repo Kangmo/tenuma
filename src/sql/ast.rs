@@ -177,11 +177,18 @@ pub enum Statement {
     CreateDatabase(String),
     DropDatabase(String),
     CreateTable(String, Vec<Column>, TableConstraints),
-    DropTable(String),
+    DropTable(String, bool), // (name, if_exists)
     /// `CREATE [UNIQUE] INDEX name ON table (col [, ...])` — indexes are
     /// recorded for metadata only; the engine has no B-tree.
     CreateIndex { name: String, table: String, cols: Vec<String>, unique: bool },
     AddColumn(String, String, ColTy),
+    /// `ALTER TABLE t DROP COLUMN c` / `DROP c`.
+    DropColumn(String, String),
+    /// `ALTER TABLE t MODIFY [ ( ] c TYPE [ ) ]` — retime the column.
+    ModifyColumn(String, String, ColTy),
+    Truncate(String),
+    /// `CREATE TABLE name AS SELECT ...` — columns and rows from the query.
+    CreateTableAs(String, Box<Statement>),
     Insert(String, Vec<String>, Vec<Vec<Expr>>),
     /// `INSERT INTO t [(cols)] SELECT ...` — rows come from a query.
     InsertSelect(String, Vec<String>, Box<Statement>),
