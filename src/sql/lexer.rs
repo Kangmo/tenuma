@@ -117,7 +117,7 @@ impl<'a> Lexer<'a> {
             } else {
                 // operators (structural punctuation like ( ) , . stays Punct;
                 // comparison/arithmetic/concat operators are Op; multi-char first)
-                let ops = ["<=", ">=", "<>", "!=", "==", "||", "<", ">", "*", "/", "=", "+", "-"];
+                let ops = ["<=", ">=", "<>", "!=", "==", "||", "**", "<", ">", "*", "/", "%", "=", "+", "-"];
                 let mut matched = false;
                 for op in ops {
                     if self.src[self.pos..].starts_with(op.as_bytes()) {

@@ -84,7 +84,7 @@ pub enum Expr {
     Col(String),
     Bin { op: String, left: Box<Expr>, right: Box<Expr> },
     Un { op: String, inner: Box<Expr> },
-    Call { name: String, args: Vec<Expr> },
+    Call { name: String, args: Vec<Expr>, distinct: bool },
     /// `expr [NOT] IN (list)` — membership test (list form; subqueries are rejected).
     In { expr: Box<Expr>, list: Vec<Expr>, negated: bool },
     /// `expr [NOT] LIKE pattern [ESCAPE c]` — `%`/`_` wildcard match.
@@ -93,6 +93,8 @@ pub enum Expr {
     Between { expr: Box<Expr>, lo: Box<Expr>, hi: Box<Expr>, negated: bool },
     /// `expr IS [NOT] NULL`.
     IsNull { expr: Box<Expr>, negated: bool },
+    /// `a IS [NOT] DISTINCT FROM b` — null-safe comparison.
+    DistinctFrom { left: Box<Expr>, right: Box<Expr>, negated: bool },
     /// `CASE [base] WHEN v THEN r ... [ELSE r] END` (base None = searched CASE).
     Case { base: Option<Box<Expr>>, whens: Vec<(Expr, Expr)>, else_: Option<Box<Expr>> },
     /// `CAST(expr AS type)` — type is the uppercased target type name.
@@ -122,11 +124,12 @@ impl fmt::Display for Expr {
             Expr::Col(c) => write!(f, "\"{}\"", c),
             Expr::Bin { op, left, right } => write!(f, "({} {} {})", left, op, right),
             Expr::Un { op, inner } => write!(f, "({} {})", op, inner),
-            Expr::Call { name, args } => write!(f, "{}({})", name, args.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(", ")),
+            Expr::Call { name, args, distinct } => write!(f, "{}({}{})", name, if *distinct { "DISTINCT " } else { "" }, args.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(", ")),
             Expr::In { expr, list, negated } => write!(f, "{}{}IN ({})", expr, if *negated { " NOT" } else { "" }, list.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(", ")),
             Expr::Like { expr, pattern, negated, .. } => write!(f, "{}{}LIKE {}", expr, if *negated { " NOT" } else { "" }, pattern),
             Expr::Between { expr, lo, hi, negated } => write!(f, "{}{}BETWEEN {} AND {}", expr, if *negated { " NOT" } else { "" }, lo, hi),
             Expr::IsNull { expr, negated } => write!(f, "{} IS {}NULL", expr, if *negated { "NOT " } else { "" }),
+            Expr::DistinctFrom { left, right, negated } => write!(f, "{} IS {}DISTINCT FROM {}", left, if *negated { "NOT " } else { "" }, right),
             Expr::Case { base, whens, else_ } => {
                 let mut out = String::from("CASE");
                 if let Some(b) = base { out.push_str(&format!(" {}", b)); }
@@ -203,7 +206,8 @@ pub enum Statement {
         where_expr: Option<Expr>,
         group_by: Vec<Expr>,
         having: Option<Expr>,
-        order: Vec<(String, bool)>,
+        /// (key, ascending, nulls_first)
+        order: Vec<(String, bool, bool)>,
         limit: Option<i64>,
         distinct: bool,
         for_update: bool,

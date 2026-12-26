@@ -27,7 +27,7 @@ pub struct Op {
     pub exprs: Vec<Expr>,
     pub group_keys: Vec<Expr>,
     pub rows: Vec<Vec<Value>>,
-    pub order: Vec<(usize, bool)>,
+    pub order: Vec<(usize, bool, bool)>,
     pub col_defs: Vec<Column>,
     /// Owning table per column of `col_defs` (parallel vec; empty = unqualified).
     pub tables: Vec<String>,
@@ -137,9 +137,15 @@ pub fn execute_ops(store: &mut Store, ops: &mut Vec<Op>) -> RunResult {
             }
             OpKind::Sort => {
                 current.sort_by(|a, b| {
-                    for (idx, asc) in &op.order {
+                    for (idx, asc, nulls_first) in &op.order {
                         let av = a.get(*idx).cloned().unwrap_or(Value::Null);
                         let bv = b.get(*idx).cloned().unwrap_or(Value::Null);
+                        if av.is_null() || bv.is_null() {
+                            if av.is_null() && bv.is_null() { continue; }
+                            // NULL placement is independent of ASC/DESC.
+                            return if av.is_null() { if *nulls_first { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater } }
+                                   else if *nulls_first { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less };
+                        }
                         let o = sqlmod::cmp_val(&av, &bv);
                         let o = if *asc { o } else { o.reverse() };
                         if o != std::cmp::Ordering::Equal { return o; }
@@ -160,7 +166,7 @@ pub fn execute_ops(store: &mut Store, ops: &mut Vec<Op>) -> RunResult {
                             let cutoff = current[limit as usize - 1].clone();
                             let mut keep = limit as usize;
                             while keep < current.len()
-                                && op.order.iter().all(|(idx, _)| sqlmod::cmp_val(&current[keep][*idx], &cutoff[*idx]) == std::cmp::Ordering::Equal) {
+                                && op.order.iter().all(|(idx, _, _)| sqlmod::cmp_val(&current[keep][*idx], &cutoff[*idx]) == std::cmp::Ordering::Equal) {
                                 keep += 1;
                             }
                             current.truncate(keep);
@@ -335,9 +341,10 @@ fn resolve_subqueries(expr: &Expr, store: &mut Store) -> Result<Expr, String> {
             right: Box::new(resolve_subqueries(right, store)?),
         }),
         Expr::Un { op, inner } => Ok(Expr::Un { op: op.clone(), inner: Box::new(resolve_subqueries(inner, store)?) }),
-        Expr::Call { name, args } => Ok(Expr::Call {
+        Expr::Call { name, args, distinct } => Ok(Expr::Call {
             name: name.clone(),
             args: args.iter().map(|a| resolve_subqueries(a, store)).collect::<Result<Vec<_>, _>>()?,
+            distinct: *distinct,
         }),
         Expr::Case { base, whens, else_ } => Ok(Expr::Case {
             base: match base { Some(b) => Some(Box::new(resolve_subqueries(b, store)?)), None => None },
@@ -370,9 +377,9 @@ fn resolve_subqueries(expr: &Expr, store: &mut Store) -> Result<Expr, String> {
 }
 
 /// Resolve ORDER BY keys (names or 1-based positions) against output columns.
-fn resolve_order(order: &[(String, bool)], out_cols: &[String]) -> Result<Vec<(usize, bool)>, String> {
+fn resolve_order(order: &[(String, bool, bool)], out_cols: &[String]) -> Result<Vec<(usize, bool, bool)>, String> {
     let mut idxs = Vec::new();
-    for (key, asc) in order {
+    for (key, asc, nulls_first) in order {
         let idx = if let Ok(n) = key.parse::<usize>() {
             if n == 0 { return Err(format!("ORA-00904: invalid identifier: {}", key)); }
             n - 1
@@ -381,7 +388,7 @@ fn resolve_order(order: &[(String, bool)], out_cols: &[String]) -> Result<Vec<(u
                 .ok_or_else(|| format!("ORA-00904: invalid identifier: {}", key))?
         };
         if idx >= out_cols.len() { return Err(format!("ORA-00904: invalid identifier: {}", key)); }
-        idxs.push((idx, *asc));
+        idxs.push((idx, *asc, *nulls_first));
     }
     Ok(idxs)
 }
@@ -459,7 +466,7 @@ fn eval_window(win: &Expr, rows: &[Vec<Value>], col_defs: &[Column], tabs: &[Str
             }
             "COUNT" | "SUM" | "AVG" | "MIN" | "MAX" => {
                 let part_rows: Vec<Vec<Value>> = idxs.iter().map(|&i| rows[i].clone()).collect();
-                let v = sqlmod::eval_agg(func, args, &part_rows, col_defs, tabs);
+                let v = sqlmod::eval_agg(func, args, false, &part_rows, col_defs, tabs);
                 for &i in idxs { out[i] = v.clone(); }
             }
             _ => {}
@@ -508,7 +515,7 @@ fn substitute_windows(expr: &Expr, idx: usize, values: &std::collections::HashMa
     match expr {
         Expr::Bin { op, left, right } => Expr::Bin { op: op.clone(), left: Box::new(substitute_windows(left, idx, values)), right: Box::new(substitute_windows(right, idx, values)) },
         Expr::Un { op, inner } => Expr::Un { op: op.clone(), inner: Box::new(substitute_windows(inner, idx, values)) },
-        Expr::Call { name, args } => Expr::Call { name: name.clone(), args: args.iter().map(|a| substitute_windows(a, idx, values)).collect() },
+        Expr::Call { name, args, distinct } => Expr::Call { name: name.clone(), args: args.iter().map(|a| substitute_windows(a, idx, values)).collect(), distinct: *distinct },
         Expr::Case { base, whens, else_ } => Expr::Case {
             base: base.as_ref().map(|b| Box::new(substitute_windows(b, idx, values))),
             whens: whens.iter().map(|(w, r)| (substitute_windows(w, idx, values), substitute_windows(r, idx, values))).collect(),

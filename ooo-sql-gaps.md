@@ -32,11 +32,11 @@ subset only; **done** = implemented and tested.
 | Window functions `OVER (PARTITION BY … ORDER BY …)` | done (subset) | ROW_NUMBER/RANK/DENSE_RANK + whole-partition aggregates; frame clauses parsed and ignored |
 | `ROWNUM` pseudo-column | done | scan-position value assigned at Filter, before WHERE evaluation |
 | `FETCH FIRST n ROWS [WITH TIES]` | done (subset) | WITH TIES + `OFFSET n ROWS` done; `PERCENT` still missing |
-| `ORDER BY … NULLS FIRST/LAST` | missing | ASC/DESC only |
+| `ORDER BY … NULLS FIRST/LAST` | done | direction-independent NULL placement, Oracle defaults (M11h) |
 | `ORDER BY` on expressions / alias only | partial | name or position; arbitrary expressions evaluated via `default_col_name` (fragile) |
 | `GROUP BY` grouping sets (`GROUPING SETS`, `ROLLUP`, `CUBE`) | missing | plain list only |
 | `HAVING` without `GROUP BY` | done | supported |
-| `DISTINCT` on aggregates (`COUNT(DISTINCT x)`) | missing | `is_agg`/`eval_agg` count all rows |
+| `DISTINCT` on aggregates (`COUNT(DISTINCT x)`) | done | dedupe non-NULL values before aggregating (M11h) |
 | `SELECT … INTO` (PL/SQL) | missing | no parser support |
 | `FOR UPDATE [NOWAIT\|SKIP LOCKED]` | partial | flag parsed, ignored by executor |
 | `SAMPLE` / `TABLESAMPLE` | missing | no parser support |
@@ -62,11 +62,11 @@ subset only; **done** = implemented and tested.
 | `IN (list)` / `NOT IN` | done | list and subquery forms |
 | `LIKE` / `NOT LIKE [ESCAPE]` | done | supported |
 | `BETWEEN` / `NOT BETWEEN` | done | supported |
-| `IS [NOT] NULL`, `IS [NOT] DISTINCT FROM` | partial | NULL only; `IS DISTINCT FROM` missing |
+| `IS [NOT] NULL`, `IS [NOT] DISTINCT FROM` | done | null-safe DistinctFrom (M11h) |
 | `EXISTS (subquery)` | done | resolved before row eval (M11b) |
 | `ANY` / `ALL` / `SOME` quantified comparisons | missing | no parser support |
 | `||` concatenation | done | via `Op`/`Bin` |
-| Modulo `%`, exponent `**`/`POWER` | missing | `%` lexed as punct, not an operator |
+| Modulo `%`, exponent `**`/`POWER` | done | lexer + eval_bin (M11h) |
 | `CASE WHEN … THEN … ELSE … END`, `CASE expr WHEN …` | missing | no parser branch at all |
 | `DECODE(...)` | missing | in `.g4`; falls to `eval_call` default → `NULL` |
 | `NULLIF`, `COALESCE`, `NVL`, `NVL2` | partial | COALESCE/NVL done; NULLIF/NVL2 → `NULL` |
@@ -88,7 +88,7 @@ trap, not a parse error): `DECODE`, `NULLIF`, `NVL2`, `TO_CHAR`, `TO_DATE`,
 timezone, `DBMS_*` packages.
 
 Aggregates implemented: `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`.
-Missing: `STDDEV`/`VARIANCE`, `LISTAGG`, `XMLAGG`, `MEDIAN`, `CORR`,
+Done: `STDDEV`/`VARIANCE` (sample, M11h). Missing: `LISTAGG`, `XMLAGG`, `MEDIAN`, `CORR`,
 `REGR_*`, `COUNT(DISTINCT …)` (see §2).
 
 ## 6. DML

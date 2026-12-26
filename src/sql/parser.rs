@@ -26,7 +26,7 @@ const KNOWN_FUNCTIONS: &[&str] = &[
     "ABS", "ASCII", "AVG", "CEIL", "CHR", "COALESCE", "COUNT", "CURRENT_DATE",
     "CURRENT_TIMESTAMP", "DECODE", "FLOOR", "GREATEST", "INITCAP", "INSTR",
     "LEAST", "LENGTH", "LOWER", "LPAD", "MAX", "MIN", "MOD", "NULLIF", "NVL",
-    "NVL2", "POWER", "RANK", "REPLACE", "ROUND", "ROW_NUMBER", "RPAD", "SQRT", "SUBSTR", "SUM",
+    "NVL2", "POWER", "RANK", "REPLACE", "ROUND", "ROW_NUMBER", "RPAD", "SQRT", "STDDEV", "SUBSTR", "SUM", "VARIANCE",
     "SYSDATE", "SYSTIMESTAMP", "TO_CHAR", "TO_DATE", "TO_NUMBER", "TRIM",
     "TRUNC", "UPPER",
 ];
@@ -558,7 +558,10 @@ impl Parser {
                 let key = if let Tok::Number(n) = self.peek().clone() { self.next(); n.to_string() }
                     else { let e = self.condition(); default_col_name(&e) };
                 let asc = if self.eat_kw("DESC") { false } else { self.eat_kw("ASC"); true };
-                order.push((key, asc));
+                let nulls_first = if self.eat_kw("NULLS") {
+                    if self.eat_kw("FIRST") { true } else { self.eat_kw("LAST"); false }
+                } else { !asc }; // Oracle default: NULLS LAST for ASC, NULLS FIRST for DESC
+                order.push((key, asc, nulls_first));
                 if !self.eat_punct(',') { break; }
             }
         }
@@ -681,8 +684,14 @@ impl Parser {
             if self.is_kw("IS") {
                 self.next();
                 let neg = self.eat_kw("NOT");
-                self.eat_kw("NULL");
-                left = Expr::IsNull { expr: Box::new(left), negated: neg };
+                if self.eat_kw("DISTINCT") {
+                    self.eat_kw("FROM");
+                    let right = self.additive();
+                    left = Expr::DistinctFrom { left: Box::new(left), right: Box::new(right), negated: neg };
+                } else {
+                    self.eat_kw("NULL");
+                    left = Expr::IsNull { expr: Box::new(left), negated: neg };
+                }
                 continue;
             }
             if matches!(self.peek(), Tok::Op(o) if matches!(o.as_str(), "=" | "!=" | "<>" | "<" | ">" | "<=" | ">=" | "==")) {
@@ -737,7 +746,7 @@ impl Parser {
     }
     fn multiplicative(&mut self) -> Expr {
         let mut left = self.unary();
-        while matches!(self.peek(), Tok::Op(o) if o == "*" || o == "/") {
+        while matches!(self.peek(), Tok::Op(o) if o == "*" || o == "/" || o == "%" || o == "**") {
             let op = match self.next() { Tok::Op(o) => o, _ => break };
             let right = self.unary();
             left = Expr::Bin { op, left: Box::new(left), right: Box::new(right) };
@@ -771,7 +780,7 @@ impl Parser {
                 if s == "TRUE" { return Expr::Lit(Value::Bool(true)); }
                 if s == "FALSE" { return Expr::Lit(Value::Bool(false)); }
                 if s == "SYSDATE" || s == "CURRENT_DATE" || s == "CURRENT_TIMESTAMP" {
-                    return Expr::Call { name: s, args: vec![] };
+                    return Expr::Call { name: s, args: vec![], distinct: false };
                 }
                 // DATE / TIMESTAMP literal: DATE '2024-01-15'
                 if (s == "DATE" || s == "TIMESTAMP") && matches!(self.peek(), Tok::Str(_)) {
@@ -779,6 +788,7 @@ impl Parser {
                 }
                 if self.at_punct('(') {
                     self.next();
+                    let distinct = self.eat_kw("DISTINCT");
                     let mut args = Vec::new();
                     if !self.at_punct(')') {
                         loop {
@@ -807,7 +817,7 @@ impl Parser {
                         self.eat_punct(')');
                         return Expr::Window { func: s, args, partition_by, order_by };
                     }
-                    return Expr::Call { name: s, args };
+                    return Expr::Call { name: s, args, distinct };
                 }
                 if self.at_punct('.') {
                     self.next();

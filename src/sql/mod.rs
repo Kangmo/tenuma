@@ -174,6 +174,15 @@ pub fn eval_bin(op: &str, l: Value, r: Value) -> Value {
     }
     if l.is_null() || r.is_null() { return Value::Null; }
     match (op, &l, &r) {
+        ("**", l, r) => {
+            let lf = match l { Value::Int(x) => *x as f64, Value::Float(x) => *x, _ => return Value::Null };
+            let rf = match r { Value::Int(x) => *x as f64, Value::Float(x) => *x, _ => return Value::Null };
+            Value::Float(lf.powf(rf))
+        }
+        ("%", Value::Int(a), Value::Int(b)) => if *b == 0 { Value::Null } else { Value::Int(a % b) },
+        ("%", Value::Int(a), Value::Float(b)) => if *b == 0.0 { Value::Null } else { Value::Float(*a as f64 % b) },
+        ("%", Value::Float(a), Value::Int(b)) => if *b == 0 { Value::Null } else { Value::Float(a % (*b as f64)) },
+        ("%", Value::Float(a), Value::Float(b)) => if *b == 0.0 { Value::Null } else { Value::Float(a % b) },
         ("+", Value::Int(a), Value::Int(b)) => Value::Int(a + b),
         ("+", Value::Float(a), Value::Float(b)) => Value::Float(a + b),
         ("+", Value::Int(a), Value::Float(b)) => Value::Float(*a as f64 + b),
@@ -429,73 +438,70 @@ pub fn eval_call(name: &str, args: &[Expr], row: &RowCtx) -> Value {
     }
 }
 
-pub fn is_agg(name: &str) -> bool { matches!(name, "COUNT" | "SUM" | "AVG" | "MIN" | "MAX") }
+pub fn is_agg(name: &str) -> bool { matches!(name, "COUNT" | "SUM" | "AVG" | "MIN" | "MAX" | "STDDEV" | "VARIANCE") }
 
 /// Aggregate evaluation over a group of rows. COUNT(*) is detected via the
 /// Lit(Text("*")) argument the parser emits for `COUNT(*)`.
-pub fn eval_agg(name: &str, args: &[Expr], rows: &[Vec<Value>], cols: &[Column], tables: &[String]) -> Value {
+pub fn eval_agg(name: &str, args: &[Expr], distinct: bool, rows: &[Vec<Value>], cols: &[Column], tables: &[String]) -> Value {
     let cell = |r: &Vec<Value>, e: &Expr| eval(e, &RowCtx::new(cols, r, tables));
+    if name == "COUNT" && (args.is_empty() || matches!(args.get(0), Some(Expr::Lit(Value::Text(s))) if s == "*")) {
+        return Value::Int(rows.len() as i64);
+    }
+    if args.is_empty() { return Value::Null; }
+    // Non-NULL values of the argument, deduplicated when DISTINCT.
+    let mut values: Vec<Value> = rows.iter().map(|r| cell(r, &args[0])).filter(|v| !v.is_null()).collect();
+    if distinct {
+        let mut seen = std::collections::HashSet::new();
+        values.retain(|v| seen.insert(v.to_text()));
+    }
     match name {
-        "COUNT" => {
-            if args.is_empty() || matches!(args.get(0), Some(Expr::Lit(Value::Text(s))) if s == "*") {
-                Value::Int(rows.len() as i64)
-            } else if !args.is_empty() {
-                Value::Int(rows.iter().filter(|r| !cell(r, &args[0]).is_null()).count() as i64)
-            } else { Value::Null }
-        }
-        "SUM" | "AVG" if !args.is_empty() => {
-            let mut si = 0i64; let mut sf = 0f64; let mut all_int = true; let mut n = 0i64;
-            for r in rows {
-                match cell(r, &args[0]) {
-                    Value::Int(x) => { si += x; n += 1; }
-                    Value::Float(x) => { sf += x; all_int = false; n += 1; }
-                    _ => {}
-                }
+        "COUNT" => Value::Int(values.len() as i64),
+        "SUM" | "AVG" => {
+            let mut si = 0i64; let mut sf = 0f64; let mut all_int = true;
+            for v in &values {
+                match v { Value::Int(x) => si += x, Value::Float(x) => { sf += x; all_int = false; } _ => {} }
             }
-            if n == 0 { return Value::Null; }
-            if name == "AVG" { return Value::Float((sf + si as f64) / n as f64); }
-            if all_int { Value::Int(si) } else { Value::Float(sf + si as f64) }
+            if values.is_empty() { return Value::Null; }
+            if name == "AVG" { Value::Float((sf + si as f64) / values.len() as f64) }
+            else if all_int { Value::Int(si) } else { Value::Float(sf + si as f64) }
         }
-        "MIN" | "MAX" if !args.is_empty() => {
-            let mut best: Option<Value> = None;
-            for r in rows {
-                let v = cell(r, &args[0]);
-                if v.is_null() { continue; }
-                best = Some(match best {
-                    None => v,
-                    Some(b) => {
-                        let o = cmp_val(&v, &b);
-                        let take = if name == "MIN" { o == std::cmp::Ordering::Less } else { o == std::cmp::Ordering::Greater };
-                        if take { v } else { b }
-                    }
-                });
+        "MIN" | "MAX" => values.iter().fold(None::<Value>, |best, v| match best {
+            None => Some(v.clone()),
+            Some(b) => {
+                let take = if name == "MIN" { cmp_val(v, &b) == std::cmp::Ordering::Less } else { cmp_val(v, &b) == std::cmp::Ordering::Greater };
+                Some(if take { v.clone() } else { b })
             }
-            best.unwrap_or(Value::Null)
+        }).unwrap_or(Value::Null),
+        // Sample statistics (Oracle STDDEV/VARIANCE divide by n - 1).
+        "STDDEV" | "VARIANCE" => {
+            let nums: Vec<f64> = values.iter().filter_map(|v| match v {
+                Value::Int(x) => Some(*x as f64), Value::Float(x) => Some(*x), _ => None }).collect();
+            if nums.len() < 2 { return Value::Null; }
+            let mean = nums.iter().sum::<f64>() / nums.len() as f64;
+            let var = nums.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (nums.len() - 1) as f64;
+            if name == "STDDEV" { Value::Float(var.sqrt()) } else { Value::Float(var) }
         }
         _ => Value::Null,
     }
 }
 
-/// Does this expression tree contain an aggregate call?
 pub fn has_agg(e: &Expr) -> bool {
     match e {
-        Expr::Call { name, args } => is_agg(name) || args.iter().any(has_agg),
+        Expr::Call { name, args, .. } => is_agg(name) || args.iter().any(has_agg),
         Expr::Bin { left, right, .. } => has_agg(left) || has_agg(right),
         Expr::Un { inner, .. } => has_agg(inner),
         Expr::In { expr, list, .. } => has_agg(expr) || list.iter().any(has_agg),
         Expr::Like { expr, pattern, .. } => has_agg(expr) || has_agg(pattern),
         Expr::Between { expr, lo, hi, .. } => has_agg(expr) || has_agg(lo) || has_agg(hi),
         Expr::IsNull { expr, .. } => has_agg(expr),
+        Expr::DistinctFrom { left, right, .. } => has_agg(left) || has_agg(right),
         _ => false,
     }
 }
 
-/// Evaluate an expression in group context: aggregate calls fold over the
-/// group rows; bare columns/literals take the group's first row (Oracle
-/// requires them to be grouping expressions or wrapped in aggregates).
 pub fn eval_group_expr(e: &Expr, rows: &[Vec<Value>], cols: &[Column], tables: &[String]) -> Value {
     match e {
-        Expr::Call { name, args } if is_agg(name) => eval_agg(name, args, rows, cols, tables),
+        Expr::Call { name, args, distinct } if is_agg(name) => eval_agg(name, args, *distinct, rows, cols, tables),
         Expr::Bin { op, left, right } => {
             let l = eval_group_expr(left, rows, cols, tables);
             let r = eval_group_expr(right, rows, cols, tables);
@@ -558,7 +564,17 @@ pub fn eval(expr: &Expr, row: &RowCtx) -> Value {
             let v = eval(expr, row);
             Value::Bool(v.is_null() != *negated)
         }
-        Expr::Call { name, args } => eval_call(name, args, row),
+        Expr::DistinctFrom { left, right, negated } => {
+            let l = eval(left, row);
+            let r = eval(right, row);
+            let distinct = match (&l, &r) {
+                (Value::Null, Value::Null) => false,
+                (Value::Null, _) | (_, Value::Null) => true,
+                _ => cmp_val(&l, &r) != std::cmp::Ordering::Equal,
+            };
+            Value::Bool(distinct != *negated)
+        }
+        Expr::Call { name, args, .. } => eval_call(name, args, row),
         Expr::Case { base, whens, else_ } => {
             let base_v = base.as_ref().map(|b| eval(b, row));
             for (w, r) in whens {
@@ -1403,6 +1419,34 @@ mod tests {
         assert!(out.to_uppercase().contains("IDX_AB") && out.contains("(A, B)") && out.contains("UNIQUE"), "multi-col index: {}", out);
         let out = run_sql_with("CREATE INDEX idx_c ON missing (c)", &mut st);
         assert!(out.contains("ORA-00942"), "missing table must error: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn m11_aggregates_nulls_distinct_arith() {
+        let root = "work/test-m11-agg";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        // COUNT(DISTINCT dept) over 4 rows with 2 depts (one NULL-name row counts for dept)
+        let out = run_sql_with("SELECT COUNT(DISTINCT dept), COUNT(*) FROM emp", &mut st);
+        assert!(out.contains("2") && out.contains("4"), "COUNT DISTINCT: {}", out);
+        // STDDEV/VARIANCE over 100,200,300 -> sample var = 10000
+        let out = run_sql_with("SELECT VARIANCE(sal), STDDEV(sal) FROM emp", &mut st);
+        assert!(out.contains("10000"), "VARIANCE: {}", out);
+        // NULLS FIRST puts the NULL sal first; NULLS LAST puts it last
+        let out = run_sql_with("SELECT sal FROM emp ORDER BY sal ASC NULLS FIRST", &mut st);
+        assert!(out.find("NULL").unwrap() < out.find("100").unwrap(), "NULLS FIRST: {}", out);
+        let out = run_sql_with("SELECT sal FROM emp ORDER BY sal ASC NULLS LAST", &mut st);
+        assert!(out.find("100").unwrap() < out.find("NULL").unwrap(), "NULLS LAST: {}", out);
+        // IS DISTINCT FROM is null-safe; IS NOT DISTINCT FROM treats NULL = NULL
+        let out = run_sql_with("SELECT name FROM emp WHERE sal IS DISTINCT FROM 100 ORDER BY name", &mut st);
+        assert!(out.contains("bob") && out.contains("carol"), "IS DISTINCT FROM: {}", out);
+        let out = run_sql_with("SELECT id FROM emp WHERE sal IS NOT DISTINCT FROM NULL", &mut st);
+        assert!(out.contains("4"), "IS NOT DISTINCT FROM NULL: {}", out);
+        // % and ** operators
+        let out = run_sql_with("SELECT 10 % 3, 2 ** 10 FROM DUAL", &mut st);
+        assert!(out.contains("1") && out.contains("1024"), "% and **: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
 

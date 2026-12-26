@@ -262,3 +262,20 @@ Mental trace:
   is not lost. Executor validates the target table exists (ORA-00942) and
   reports the column list; indexes remain metadata-only (no B-tree).
 - Tests: `m11_create_index_multi_column`. 26/26 green.
+
+## M11h — DISTINCT aggregates, STDDEV/VARIANCE, NULLS FIRST/LAST, IS DISTINCT FROM, % / **
+
+Mental trace:
+- `Expr::Call` gained `distinct: bool`; parser consumes `DISTINCT` right
+  after `(`. `eval_agg` now gathers non-NULL values, dedupes by text when
+  DISTINCT, then computes COUNT/SUM/AVG/MIN/MAX; STDDEV/VARIANCE use the
+  sample (n-1) divisor and return NULL for fewer than two values.
+- ORDER BY keys are now `(key, asc, nulls_first)`; default follows Oracle
+  (NULLS LAST for ASC, NULLS FIRST for DESC). The Sort comparator handles
+  NULL placement before applying direction, so NULLS FIRST/LAST is
+  direction-independent.
+- `IS [NOT] DISTINCT FROM` is a new `Expr::DistinctFrom` variant with
+  null-safe equality (both NULL -> not distinct).
+- Lexer tokenizes `**` before `*` and `%`; `eval_bin` implements power
+  (float result) and remainder (NULL on divide-by-zero).
+- Tests: `m11_aggregates_nulls_distinct_arith`. 27/27 green.
