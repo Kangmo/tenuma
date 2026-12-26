@@ -14,7 +14,7 @@ pub mod parser;
 // UNION / INTERSECT / MINUS / EXCEPT with [ALL] multiset semantics.
 use crate::store::Store;
 use crate::mlir;
-use crate::sql::ast::{Expr, Statement, Table, Value, Column, ColTy};
+use crate::sql::ast::{Expr, Statement, Table, TableConstraints, Value, Column, ColTy};
 use crate::sql::parser::Parser;
 
 pub struct RowCtx<'a, 'b> {
@@ -675,24 +675,29 @@ fn exec_insert_select(table: &str, cols: &[String], query: &Statement, store: &m
     if cols.is_empty() && !query_rows.is_empty() && query_cols.len() != target.cols.len() {
         return format!("ORA-00947: not enough values (query has {} columns, target has {})", query_cols.len(), target.cols.len());
     }
-    let mut inserted = 0;
-    store.begin();
-    if let Some(tb) = store.db.table_mut(table) {
-        for query_row in &query_rows {
-            let mut full = vec![Value::Null; tb.cols.len()];
-            if cols.is_empty() {
-                for (i, v) in query_row.iter().enumerate() { if i < tb.cols.len() { full[i] = v.clone(); } }
-            } else {
-                for (ci, cn) in cols.iter().enumerate() {
-                    if let Some(idx) = tb.cols.iter().position(|c| c.name.eq_ignore_ascii_case(cn)) {
-                        full[idx] = query_row.get(ci).cloned().unwrap_or(Value::Null);
-                    }
+    let mut new_rows: Vec<Vec<Value>> = Vec::new();
+    for query_row in &query_rows {
+        let mut full = vec![Value::Null; target.cols.len()];
+        let mut supplied = vec![false; target.cols.len()];
+        if cols.is_empty() {
+            for (i, v) in query_row.iter().enumerate() { if i < target.cols.len() { full[i] = v.clone(); supplied[i] = true; } }
+        } else {
+            for (ci, cn) in cols.iter().enumerate() {
+                if let Some(idx) = col_index(&target, cn) {
+                    full[idx] = query_row.get(ci).cloned().unwrap_or(Value::Null);
+                    supplied[idx] = true;
                 }
             }
-            tb.rows.push(full);
-            inserted += 1;
         }
+        apply_defaults(&target, &mut full, &supplied);
+        let mut existing: Vec<Vec<Value>> = target.rows.clone();
+        existing.extend(new_rows.iter().cloned());
+        if let Err(e) = validate_candidate(store, &target, &full, &existing, None) { return e; }
+        new_rows.push(full);
     }
+    let inserted = new_rows.len();
+    store.begin();
+    if let Some(tb) = store.db.table_mut(table) { tb.rows.extend(new_rows); }
     let _ = store.commit();
     format!("{} row{} inserted", inserted, if inserted == 1 { "" } else { "s" })
 }
@@ -730,7 +735,7 @@ fn exec_merge(merge: &Statement, store: &mut Store) -> String {
                     Value::Float(_) => Some(ColTy::Float),
                     _ => None,
                 })).unwrap_or(ColTy::Text);
-                Column { name: c.clone(), ty, len: 0 }
+                Column { name: c.clone(), ty, len: 0, ..Default::default() }
             }).collect();
             (defs, rows)
         }
@@ -773,6 +778,7 @@ fn exec_merge(merge: &Statement, store: &mut Store) -> String {
                             new_target_rows[ti][idx] = eval(expr, &ctx);
                         }
                     }
+                    if let Err(e) = validate_candidate(store, &target_table, &new_target_rows[ti], &new_target_rows, Some(ti)) { return e; }
                     updated += 1;
                 }
                 if let Some(delete_cond) = matched_delete {
@@ -803,6 +809,7 @@ fn exec_merge(merge: &Statement, store: &mut Store) -> String {
                             }
                         }
                     }
+                    if let Err(e) = validate_candidate(store, &target_table, &full, &new_target_rows, None) { return e; }
                     new_target_rows.push(full);
                     inserted += 1;
                 }
@@ -819,13 +826,103 @@ fn exec_merge(merge: &Statement, store: &mut Store) -> String {
     if parts.is_empty() { "0 rows merged".to_string() } else { parts.join("; ") }
 }
 
+/// Index of a column by name (case-insensitive), if present.
+fn col_index(table: &Table, name: &str) -> Option<usize> {
+    table.cols.iter().position(|c| c.name.eq_ignore_ascii_case(name))
+}
+
+/// True when `row` and `other` agree on every index in `idxs`.
+fn keys_match(row: &[Value], other: &[Value], idxs: &[usize]) -> bool {
+    idxs.iter().all(|&i| cmp_val(row.get(i).unwrap_or(&Value::Null), other.get(i).unwrap_or(&Value::Null)) == std::cmp::Ordering::Equal)
+}
+
+/// Fill unsupplied columns from their DEFAULT expressions (evaluated against
+/// the row being built, so a default may see earlier columns' values).
+fn apply_defaults(table: &Table, row: &mut [Value], supplied: &[bool]) {
+    for (i, col) in table.cols.iter().enumerate() {
+        if !supplied.get(i).copied().unwrap_or(false) {
+            if let Some(default) = &col.default {
+                let ctx = RowCtx::new(&table.cols, row, &[]);
+                row[i] = eval(default, &ctx);
+            }
+        }
+    }
+}
+
+/// Validate a candidate row against NOT NULL, UNIQUE/PK, CHECK and FK
+/// constraints. `existing` holds the rows the candidate is compared with
+/// (skip `skip` when validating an UPDATE of that row in place).
+fn validate_candidate(store: &Store, table: &Table, candidate: &[Value], existing: &[Vec<Value>], skip: Option<usize>) -> Result<(), String> {
+    let ctx = RowCtx::new(&table.cols, candidate, &[]);
+    for (i, col) in table.cols.iter().enumerate() {
+        let is_pk = col.primary_key || table.constraints.primary_key.iter().any(|n| n.eq_ignore_ascii_case(&col.name));
+        if (col.not_null || is_pk) && candidate.get(i).map(Value::is_null).unwrap_or(true) {
+            return Err(format!("ORA-01400: cannot insert NULL into ({})", col.name));
+        }
+    }
+    // Uniqueness: column-level UNIQUE / PK and table-level key sets.
+    let mut key_sets: Vec<Vec<usize>> = Vec::new();
+    for (i, col) in table.cols.iter().enumerate() {
+        if col.unique || col.primary_key { key_sets.push(vec![i]); }
+    }
+    if !table.constraints.primary_key.is_empty() {
+        let idxs: Vec<usize> = table.constraints.primary_key.iter().filter_map(|n| col_index(table, n)).collect();
+        if idxs.len() == table.constraints.primary_key.len() { key_sets.push(idxs); }
+    }
+    for set in &table.constraints.unique_sets {
+        let idxs: Vec<usize> = set.iter().filter_map(|n| col_index(table, n)).collect();
+        if idxs.len() == set.len() { key_sets.push(idxs); }
+    }
+    for idxs in &key_sets {
+        if idxs.iter().any(|&i| candidate.get(i).map(Value::is_null).unwrap_or(true)) { continue; } // NULLs never conflict
+        for (ri, other) in existing.iter().enumerate() {
+            if Some(ri) == skip { continue; }
+            if keys_match(candidate, other, idxs) {
+                return Err("ORA-00001: unique constraint violated".to_string());
+            }
+        }
+    }
+    // CHECK constraints: only an explicit FALSE rejects (UNKNOWN passes).
+    let mut checks: Vec<&Expr> = table.cols.iter().filter_map(|c| c.check.as_ref()).collect();
+    checks.extend(table.constraints.checks.iter());
+    for check in checks {
+        if matches!(eval(check, &ctx), Value::Bool(false)) {
+            return Err("ORA-02290: check constraint violated".to_string());
+        }
+    }
+    // Foreign keys: every non-NULL local key must exist in the parent table.
+    for fk in &table.constraints.foreign_keys {
+        let local: Vec<usize> = fk.cols.iter().filter_map(|n| col_index(table, n)).collect();
+        if local.len() != fk.cols.len() || local.iter().any(|&i| candidate.get(i).map(Value::is_null).unwrap_or(true)) { continue; }
+        let parent = match store.db.table(&fk.ref_table) { Some(t) => t.clone(), None => continue };
+        let ref_idxs: Vec<usize> = if fk.ref_cols.is_empty() {
+            let pk: Vec<String> = if !parent.constraints.primary_key.is_empty() {
+                parent.constraints.primary_key.clone()
+            } else {
+                parent.cols.iter().filter(|c| c.primary_key).map(|c| c.name.clone()).collect()
+            };
+            pk.iter().filter_map(|n| col_index(&parent, n)).collect()
+        } else {
+            fk.ref_cols.iter().filter_map(|n| col_index(&parent, n)).collect()
+        };
+        if ref_idxs.len() != fk.cols.len() { continue; }
+        let found = parent.rows.iter().any(|prow| {
+            local.iter().zip(&ref_idxs).all(|(&li, &ri)| {
+                cmp_val(candidate.get(li).unwrap_or(&Value::Null), prow.get(ri).unwrap_or(&Value::Null)) == std::cmp::Ordering::Equal
+            })
+        });
+        if !found { return Err("ORA-02291: integrity constraint violated - parent key not found".to_string()); }
+    }
+    Ok(())
+}
+
 pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
     match stmt {
         Statement::CreateDatabase(name) => { store.mutate(|db| { db.tables.retain(|t| t.name != *name); }); let _ = store.commit(); "Database created".to_string() }
         Statement::DropDatabase(name) => { store.mutate(|db| { db.tables.retain(|t| t.name != *name); }); let _ = store.commit(); "Database dropped".to_string() }
-        Statement::CreateTable(name, cols) => {
+        Statement::CreateTable(name, cols, constraints) => {
             if store.db.table(name).is_some() { return format!("ORA-00955: name is already used by an existing table ({})", name); }
-            store.mutate(|db| { db.add_table(Table { name: name.clone(), cols: cols.clone(), rows: Vec::new() }); });
+            store.mutate(|db| { db.add_table(Table { name: name.clone(), cols: cols.clone(), rows: Vec::new(), constraints: constraints.clone() }); });
             let _ = store.commit();
             format!("Table {} created", name)
         }
@@ -837,7 +934,7 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
         Statement::AddColumn(name, cname, ty) => {
             store.mutate(|db| {
                 if let Some(t) = db.table_mut(name) {
-                    t.cols.push(Column { name: cname.clone(), ty: ty.clone(), len: 0 });
+                    t.cols.push(Column { name: cname.clone(), ty: ty.clone(), len: 0, ..Default::default() });
                     for r in t.rows.iter_mut() { r.push(Value::Null); }
                 }
             });
@@ -845,30 +942,35 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
             "Column added".to_string()
         }
         Statement::Insert(table, cols, rows) => {
-            let t = match store.db.table(table) { Some(t) => t.clone(), None => return format!("ORA-00942: table or view does not exist ({})", table) };
-            let mut inserted = 0;
+            let target = match store.db.table(table) { Some(t) => t.clone(), None => return format!("ORA-00942: table or view does not exist ({})", table) };
+            // Build and validate every row first; only then write them back.
+            let mut new_rows: Vec<Vec<Value>> = Vec::new();
             for row_exprs in rows {
-                store.begin();
-                if let Some(tb) = store.db.table_mut(table) {
-                    let mut full = vec![Value::Null; tb.cols.len()];
-                    if cols.is_empty() {
-                        for (i, e) in row_exprs.iter().enumerate() { if i < tb.cols.len() { full[i] = eval(e, &RowCtx::new(&tb.cols, &[], &[])); } }
-                    } else {
-                        // Column list maps positionally onto the VALUES list.
-                        for (ci, cn) in cols.iter().enumerate() {
-                            if let Some(idx) = tb.cols.iter().position(|c| c.name.eq_ignore_ascii_case(cn)) {
-                                full[idx] = row_exprs.get(ci)
-                                    .map(|e| eval(e, &RowCtx::new(&tb.cols, &[], &[])))
-                                    .unwrap_or(Value::Null);
-                            }
+                let mut full = vec![Value::Null; target.cols.len()];
+                let mut supplied = vec![false; target.cols.len()];
+                if cols.is_empty() {
+                    for (i, e) in row_exprs.iter().enumerate() {
+                        if i < target.cols.len() { full[i] = eval(e, &RowCtx::new(&target.cols, &[], &[])); supplied[i] = true; }
+                    }
+                } else {
+                    for (ci, cn) in cols.iter().enumerate() {
+                        if let Some(idx) = col_index(&target, cn) {
+                            full[idx] = row_exprs.get(ci).map(|e| eval(e, &RowCtx::new(&target.cols, &[], &[]))).unwrap_or(Value::Null);
+                            supplied[idx] = true;
                         }
                     }
-                    tb.rows.push(full);
-                    inserted += 1;
                 }
+                apply_defaults(&target, &mut full, &supplied);
+                let mut existing: Vec<Vec<Value>> = target.rows.clone();
+                existing.extend(new_rows.iter().cloned());
+                if let Err(e) = validate_candidate(store, &target, &full, &existing, None) { return e; }
+                new_rows.push(full);
             }
+            let n = new_rows.len();
+            store.begin();
+            if let Some(tb) = store.db.table_mut(table) { tb.rows.extend(new_rows); }
             let _ = store.commit();
-            format!("{} row{} inserted", inserted, if inserted == 1 { "" } else { "s" })
+            format!("{} row{} inserted", n, if n == 1 { "" } else { "s" })
         }
         Statement::InsertSelect(table, cols, query) => exec_insert_select(table, cols, query, store),
         Statement::Merge { .. } => exec_merge(stmt, store),
@@ -881,18 +983,24 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
             mlir::format_result(&lc, &rows)
         }
         Statement::Update(table, assigns, cond) => {
+            let target = match store.db.table(table) { Some(t) => t.clone(), None => return format!("ORA-00942: table or view does not exist ({})", table) };
+            let mut rows = target.rows.clone();
             let mut n = 0;
-            store.begin();
-            if let Some(tb) = store.db.table_mut(table) {
-                for r in tb.rows.iter_mut() {
-                    if matches_condition(cond, r, &tb.cols) {
-                        for (colname, e) in assigns {
-                            if let Some(idx) = tb.cols.iter().position(|c| c.name.eq_ignore_ascii_case(colname)) { r[idx] = eval(e, &RowCtx::new(&tb.cols, r, &[])); }
+            for ri in 0..rows.len() {
+                if matches_condition(cond, &rows[ri], &target.cols) {
+                    let mut candidate = rows[ri].clone();
+                    for (colname, e) in assigns {
+                        if let Some(idx) = col_index(&target, colname) {
+                            candidate[idx] = eval(e, &RowCtx::new(&target.cols, &rows[ri], &[]));
                         }
-                        n += 1;
                     }
+                    if let Err(e) = validate_candidate(store, &target, &candidate, &rows, Some(ri)) { return e; }
+                    rows[ri] = candidate;
+                    n += 1;
                 }
             }
+            store.begin();
+            if let Some(tb) = store.db.table_mut(table) { tb.rows = rows; }
             let _ = store.commit();
             format!("{} row{} updated", n, if n == 1 { "" } else { "s" })
         }
@@ -964,9 +1072,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
         let mut st = store_at(root);
         assert_eq!(exec_stmt(&Statement::CreateTable("items".into(), vec![
-            Column { name: "id".into(), ty: ColTy::Int, len: 0 },
-            Column { name: "label".into(), ty: ColTy::Text, len: 0 },
-        ]), &mut st), "Table items created");
+            Column { name: "id".into(), ty: ColTy::Int, len: 0, ..Default::default() },
+            Column { name: "label".into(), ty: ColTy::Text, len: 0, ..Default::default() },
+        ], TableConstraints::default()), &mut st), "Table items created");
         assert_eq!(exec_stmt(&Statement::Insert("items".into(), vec![], vec![
             vec![Expr::Lit(Value::Int(1)), Expr::Lit(Value::Text("alpha".into()))],
             vec![Expr::Lit(Value::Int(2)), Expr::Lit(Value::Text("beta".into()))],
@@ -1010,7 +1118,7 @@ mod tests {
         let root = "work/test-store-rb";
         let _ = std::fs::remove_dir_all(root);
         let mut st = store_at(root);
-        exec_stmt(&Statement::CreateTable("t".into(), vec![Column { name: "k".into(), ty: ColTy::Int, len: 0 }]), &mut st);
+        exec_stmt(&Statement::CreateTable("t".into(), vec![Column { name: "k".into(), ty: ColTy::Int, len: 0, ..Default::default() }], TableConstraints::default()), &mut st);
         exec_stmt(&Statement::Insert("t".into(), vec![], vec![vec![Expr::Lit(Value::Int(1))]]), &mut st);
         // begin a mutation, then roll it back
         st.begin();
@@ -1052,14 +1160,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
         let mut st = store_at(root);
         assert_eq!(exec_stmt(&Statement::CreateTable("orders".into(), vec![
-            Column { name: "id".into(), ty: ColTy::Int, len: 0 },
-            Column { name: "customer_id".into(), ty: ColTy::Int, len: 0 },
-            Column { name: "total".into(), ty: ColTy::Int, len: 0 },
-        ]), &mut st), "Table orders created");
+            Column { name: "id".into(), ty: ColTy::Int, len: 0, ..Default::default() },
+            Column { name: "customer_id".into(), ty: ColTy::Int, len: 0, ..Default::default() },
+            Column { name: "total".into(), ty: ColTy::Int, len: 0, ..Default::default() },
+        ], TableConstraints::default()), &mut st), "Table orders created");
         assert_eq!(exec_stmt(&Statement::CreateTable("customers".into(), vec![
-            Column { name: "id".into(), ty: ColTy::Int, len: 0 },
-            Column { name: "name".into(), ty: ColTy::Text, len: 0 },
-        ]), &mut st), "Table customers created");
+            Column { name: "id".into(), ty: ColTy::Int, len: 0, ..Default::default() },
+            Column { name: "name".into(), ty: ColTy::Text, len: 0, ..Default::default() },
+        ], TableConstraints::default()), &mut st), "Table customers created");
         exec_stmt(&Statement::Insert("orders".into(), vec![], vec![
             vec![Expr::Lit(Value::Int(1)), Expr::Lit(Value::Int(10)), Expr::Lit(Value::Int(100))],
         ]), &mut st);
@@ -1090,11 +1198,11 @@ mod tests {
     // ---- M10 surface tests: these go through lexer -> parser -> executor ----
 
     fn seed_emp(st: &mut Store) {
-        run_sql_with("CREATE TABLE emp (id NUMBER, name VARCHAR2(20), dept VARCHAR2(10), sal NUMBER, hired DATE)", st);
-        run_sql_with("INSERT INTO emp VALUES (1, 'alice', 'eng', 100, DATE '2020-01-15')", st);
-        run_sql_with("INSERT INTO emp VALUES (2, 'bob', 'eng', 200, DATE '2021-06-01')", st);
-        run_sql_with("INSERT INTO emp VALUES (3, 'carol', 'ops', 300, DATE '2022-03-20')", st);
-        run_sql_with("INSERT INTO emp VALUES (4, NULL, 'ops', NULL, NULL)", st);
+        crate::sql::run_sql_with("CREATE TABLE emp (id NUMBER, name VARCHAR2(20), dept VARCHAR2(10), sal NUMBER, hired DATE)", st);
+        crate::sql::run_sql_with("INSERT INTO emp VALUES (1, 'alice', 'eng', 100, DATE '2020-01-15')", st);
+        crate::sql::run_sql_with("INSERT INTO emp VALUES (2, 'bob', 'eng', 200, DATE '2021-06-01')", st);
+        crate::sql::run_sql_with("INSERT INTO emp VALUES (3, 'carol', 'ops', 300, DATE '2022-03-20')", st);
+        crate::sql::run_sql_with("INSERT INTO emp VALUES (4, NULL, 'ops', NULL, NULL)", st);
     }
 
 
@@ -1104,21 +1212,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
         let mut st = store_at(root);
         seed_emp(&mut st);
-        let out = run_sql_with("SELECT CASE WHEN sal > 150 THEN 'high' ELSE 'low' END FROM emp WHERE id = 2", &mut st);
+        let out = crate::sql::run_sql_with("SELECT CASE WHEN sal > 150 THEN 'high' ELSE 'low' END FROM emp WHERE id = 2", &mut st);
         assert!(out.contains("high"), "searched CASE: {}", out);
-        let out = run_sql_with("SELECT CASE dept WHEN 'eng' THEN 'E' WHEN 'ops' THEN 'O' ELSE '?' END FROM emp WHERE id = 1", &mut st);
+        let out = crate::sql::run_sql_with("SELECT CASE dept WHEN 'eng' THEN 'E' WHEN 'ops' THEN 'O' ELSE '?' END FROM emp WHERE id = 1", &mut st);
         assert!(out.contains("E"), "simple CASE: {}", out);
-        let out = run_sql_with("SELECT DECODE(dept, 'eng', 'E', 'ops', 'O', '?') FROM emp WHERE id = 3", &mut st);
+        let out = crate::sql::run_sql_with("SELECT DECODE(dept, 'eng', 'E', 'ops', 'O', '?') FROM emp WHERE id = 3", &mut st);
         assert!(out.contains("O"), "DECODE: {}", out);
-        let out = run_sql_with("SELECT DECODE(NULL, NULL, 'was-null', 'x') FROM DUAL", &mut st);
+        let out = crate::sql::run_sql_with("SELECT DECODE(NULL, NULL, 'was-null', 'x') FROM DUAL", &mut st);
         assert!(out.contains("was-null"), "DECODE NULL match: {}", out);
-        let out = run_sql_with("SELECT CAST('42' AS NUMBER), CAST(42 AS VARCHAR2), FLOOR(2.7), CEIL(2.1), POWER(2, 3) FROM DUAL", &mut st);
+        let out = crate::sql::run_sql_with("SELECT CAST('42' AS NUMBER), CAST(42 AS VARCHAR2), FLOOR(2.7), CEIL(2.1), POWER(2, 3) FROM DUAL", &mut st);
         assert!(out.contains("42") && out.contains("2") && out.contains("8"), "CAST/FLOOR/CEIL/POWER: {}", out);
-        let out = run_sql_with("SELECT NULLIF(1, 1), NULLIF(1, 2), NVL2(NULL, 'a', 'b'), LPAD('x', 3, '0'), INSTR('hello', 'l') FROM DUAL", &mut st);
+        let out = crate::sql::run_sql_with("SELECT NULLIF(1, 1), NULLIF(1, 2), NVL2(NULL, 'a', 'b'), LPAD('x', 3, '0'), INSTR('hello', 'l') FROM DUAL", &mut st);
         assert!(out.contains("1") && out.contains("00x") && out.contains("3"), "NULLIF/NVL2/LPAD/INSTR: {}", out);
-        let out = run_sql_with("SELECT GREATEST(1, 9, 3), LEAST(1, 9, 3), REPLACE('aaa', 'a', 'b'), INITCAP('hello world') FROM DUAL", &mut st);
+        let out = crate::sql::run_sql_with("SELECT GREATEST(1, 9, 3), LEAST(1, 9, 3), REPLACE('aaa', 'a', 'b'), INITCAP('hello world') FROM DUAL", &mut st);
         assert!(out.contains("9") && out.contains("bbb") && out.contains("Hello World"), "GREATEST/REPLACE/INITCAP: {}", out);
-        let out = run_sql_with("SELECT 0x10, 1.5e2 FROM DUAL", &mut st);
+        let out = crate::sql::run_sql_with("SELECT 0x10, 1.5e2 FROM DUAL", &mut st);
         assert!(out.contains("16") && out.contains("150"), "hex/exponent literals: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1128,11 +1236,11 @@ mod tests {
         let root = "work/test-m11-err";
         let _ = std::fs::remove_dir_all(root);
         let mut st = store_at(root);
-        let out = run_sql_with("SELECT NOPE_FUNC(1) FROM DUAL", &mut st);
+        let out = crate::sql::run_sql_with("SELECT NOPE_FUNC(1) FROM DUAL", &mut st);
         assert!(out.contains("ORA-00904"), "unknown function must error, got: {}", out);
-        let out = run_sql_with("SELECT 1 2 FROM DUAL", &mut st);
+        let out = crate::sql::run_sql_with("SELECT 1 2 FROM DUAL", &mut st);
         assert!(out.contains("ORA-00911"), "trailing junk must error, got: {}", out);
-        let out = run_sql_with("FROBNICATE TABLE t", &mut st);
+        let out = crate::sql::run_sql_with("FROBNICATE TABLE t", &mut st);
         assert!(out.contains("ORA-00900"), "bad statement must error, got: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1145,24 +1253,24 @@ mod tests {
         let mut st = store_at(root);
         seed_emp(&mut st);
         // scalar subquery in WHERE
-        let out = run_sql_with("SELECT name FROM emp WHERE sal = (SELECT MAX(sal) FROM emp)", &mut st);
+        let out = crate::sql::run_sql_with("SELECT name FROM emp WHERE sal = (SELECT MAX(sal) FROM emp)", &mut st);
         assert!(out.contains("carol") && !out.contains("alice"), "scalar subquery: {}", out);
         // IN (subquery)
-        let out = run_sql_with("SELECT name FROM emp WHERE dept IN (SELECT dept FROM emp WHERE sal > 150)", &mut st);
+        let out = crate::sql::run_sql_with("SELECT name FROM emp WHERE dept IN (SELECT dept FROM emp WHERE sal > 150)", &mut st);
         assert!(out.contains("alice") && out.contains("bob") && out.contains("carol"), "IN subquery: {}", out);
         // EXISTS
-        let out = run_sql_with("SELECT name FROM emp WHERE EXISTS (SELECT 1 FROM emp e2 WHERE e2.id = emp.id AND e2.sal > 150)", &mut st);
+        let out = crate::sql::run_sql_with("SELECT name FROM emp WHERE EXISTS (SELECT 1 FROM emp e2 WHERE e2.id = emp.id AND e2.sal > 150)", &mut st);
         // correlated reference is unsupported; plain EXISTS must still work:
-        let out = run_sql_with("SELECT name FROM emp WHERE EXISTS (SELECT 1 FROM emp WHERE sal > 250)", &mut st);
+        let out = crate::sql::run_sql_with("SELECT name FROM emp WHERE EXISTS (SELECT 1 FROM emp WHERE sal > 250)", &mut st);
         assert!(out.contains("alice") && out.contains("carol"), "EXISTS: {}", out);
         // derived table in FROM
-        let out = run_sql_with("SELECT id, name FROM (SELECT * FROM emp WHERE sal > 150) hi ORDER BY id", &mut st);
+        let out = crate::sql::run_sql_with("SELECT id, name FROM (SELECT * FROM emp WHERE sal > 150) hi ORDER BY id", &mut st);
         assert!(out.contains("bob") && out.contains("carol") && !out.contains("alice"), "derived table: {}", out);
         // WITH (CTE)
-        let out = run_sql_with("WITH rich AS (SELECT * FROM emp WHERE sal > 150) SELECT id, name FROM rich ORDER BY id", &mut st);
+        let out = crate::sql::run_sql_with("WITH rich AS (SELECT * FROM emp WHERE sal > 150) SELECT id, name FROM rich ORDER BY id", &mut st);
         assert!(out.contains("bob") && out.contains("carol") && !out.contains("alice"), "CTE: {}", out);
         // scalar subquery returning >1 row -> ORA-01427
-        let out = run_sql_with("SELECT name FROM emp WHERE sal = (SELECT sal FROM emp)", &mut st);
+        let out = crate::sql::run_sql_with("SELECT name FROM emp WHERE sal = (SELECT sal FROM emp)", &mut st);
         assert!(out.contains("ORA-01427"), "multi-row scalar subquery must error: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1175,22 +1283,22 @@ mod tests {
         let mut st = store_at(root);
         seed_emp(&mut st);
         // ROW_NUMBER partitioned by dept, ordered by sal desc
-        let out = run_sql_with("SELECT dept, sal, name, ROW_NUMBER() OVER (PARTITION BY dept ORDER BY sal DESC) rn FROM emp WHERE sal IS NOT NULL ORDER BY dept, sal DESC", &mut st);
+        let out = crate::sql::run_sql_with("SELECT dept, sal, name, ROW_NUMBER() OVER (PARTITION BY dept ORDER BY sal DESC) rn FROM emp WHERE sal IS NOT NULL ORDER BY dept, sal DESC", &mut st);
         assert!(out.contains("carol") && out.contains("1") && out.contains("2"), "ROW_NUMBER: {}", out);
         // aggregate window: whole-partition SUM
-        let out = run_sql_with("SELECT dept, sal, SUM(sal) OVER (PARTITION BY dept) tot FROM emp WHERE sal IS NOT NULL ORDER BY dept, sal", &mut st);
+        let out = crate::sql::run_sql_with("SELECT dept, sal, SUM(sal) OVER (PARTITION BY dept) tot FROM emp WHERE sal IS NOT NULL ORDER BY dept, sal", &mut st);
         assert!(out.contains("300") && out.contains("3 rows selected"), "SUM OVER: {}", out);
         // RANK with ties
-        let out = run_sql_with("SELECT sal, name, RANK() OVER (ORDER BY sal DESC) r FROM emp WHERE sal IS NOT NULL ORDER BY sal DESC", &mut st);
+        let out = crate::sql::run_sql_with("SELECT sal, name, RANK() OVER (ORDER BY sal DESC) r FROM emp WHERE sal IS NOT NULL ORDER BY sal DESC", &mut st);
         assert!(out.contains("carol"), "RANK: {}", out);
         // ROWNUM in WHERE keeps only the first scanned rows
-        let out = run_sql_with("SELECT name FROM emp WHERE ROWNUM < 3", &mut st);
+        let out = crate::sql::run_sql_with("SELECT name FROM emp WHERE ROWNUM < 3", &mut st);
         assert!(out.contains("alice") && out.contains("bob") && !out.contains("carol"), "ROWNUM WHERE: {}", out);
         // FETCH FIRST ... WITH TIES keeps tied rows past the limit
-        let out = run_sql_with("SELECT dept, COUNT(*) c FROM emp GROUP BY dept ORDER BY c FETCH FIRST 1 ROWS WITH TIES", &mut st);
+        let out = crate::sql::run_sql_with("SELECT dept, COUNT(*) c FROM emp GROUP BY dept ORDER BY c FETCH FIRST 1 ROWS WITH TIES", &mut st);
         assert!(out.contains("2 rows selected"), "WITH TIES: {}", out);
         // OFFSET + FETCH
-        let out = run_sql_with("SELECT name FROM emp OFFSET 2 ROWS FETCH FIRST 1 ROWS ONLY", &mut st);
+        let out = crate::sql::run_sql_with("SELECT name FROM emp OFFSET 2 ROWS FETCH FIRST 1 ROWS ONLY", &mut st);
         assert!(out.contains("carol") && !out.contains("alice"), "OFFSET/FETCH: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1200,28 +1308,28 @@ mod tests {
         let root = "work/test-m11-merge";
         let _ = std::fs::remove_dir_all(root);
         let mut st = store_at(root);
-        run_sql_with("CREATE TABLE tgt (id NUMBER, name VARCHAR2(20), sal NUMBER)", &mut st);
-        run_sql_with("INSERT INTO tgt VALUES (1, 'alice', 100), (2, 'bob', 200)", &mut st);
-        run_sql_with("CREATE TABLE src (id NUMBER, name VARCHAR2(20), sal NUMBER)", &mut st);
-        run_sql_with("INSERT INTO src VALUES (1, 'alice', 150), (3, 'carol', 300)", &mut st);
+        crate::sql::run_sql_with("CREATE TABLE tgt (id NUMBER, name VARCHAR2(20), sal NUMBER)", &mut st);
+        crate::sql::run_sql_with("INSERT INTO tgt VALUES (1, 'alice', 100), (2, 'bob', 200)", &mut st);
+        crate::sql::run_sql_with("CREATE TABLE src (id NUMBER, name VARCHAR2(20), sal NUMBER)", &mut st);
+        crate::sql::run_sql_with("INSERT INTO src VALUES (1, 'alice', 150), (3, 'carol', 300)", &mut st);
         // MERGE: update id 1 from source, insert id 3.
-        let out = run_sql_with(
+        let out = crate::sql::run_sql_with(
             "MERGE INTO tgt t USING src s ON (t.id = s.id) WHEN MATCHED THEN UPDATE SET sal = s.sal WHEN NOT MATCHED THEN INSERT (id, name, sal) VALUES (s.id, s.name, s.sal)", &mut st);
         assert!(out.contains("1 row updated") && out.contains("1 row inserted"), "MERGE: {}", out);
-        let out = run_sql_with("SELECT id, name, sal FROM tgt ORDER BY id", &mut st);
+        let out = crate::sql::run_sql_with("SELECT id, name, sal FROM tgt ORDER BY id", &mut st);
         assert!(out.contains("150") && out.contains("carol") && out.contains("200"), "MERGE result: {}", out);
         // MERGE with DELETE WHERE on matched rows.
-        run_sql_with("INSERT INTO src VALUES (2, 'bob', 0)", &mut st);
-        let out = run_sql_with(
+        crate::sql::run_sql_with("INSERT INTO src VALUES (2, 'bob', 0)", &mut st);
+        let out = crate::sql::run_sql_with(
             "MERGE INTO tgt t USING src s ON (t.id = s.id) WHEN MATCHED THEN UPDATE SET sal = s.sal DELETE WHERE s.sal = 0", &mut st);
         assert!(out.contains("1 row deleted"), "MERGE DELETE: {}", out);
-        let out = run_sql_with("SELECT name FROM tgt ORDER BY id", &mut st);
+        let out = crate::sql::run_sql_with("SELECT name FROM tgt ORDER BY id", &mut st);
         assert!(!out.contains("bob"), "MERGE DELETE result: {}", out);
         // INSERT ... SELECT with a column list.
-        run_sql_with("CREATE TABLE hi (name VARCHAR2(20), sal NUMBER)", &mut st);
-        let out = run_sql_with("INSERT INTO hi (name, sal) SELECT name, sal FROM tgt WHERE sal > 100", &mut st);
+        crate::sql::run_sql_with("CREATE TABLE hi (name VARCHAR2(20), sal NUMBER)", &mut st);
+        let out = crate::sql::run_sql_with("INSERT INTO hi (name, sal) SELECT name, sal FROM tgt WHERE sal > 100", &mut st);
         assert!(out.contains("2 rows inserted"), "INSERT SELECT: {}", out);
-        let out = run_sql_with("SELECT name FROM hi ORDER BY name", &mut st);
+        let out = crate::sql::run_sql_with("SELECT name FROM hi ORDER BY name", &mut st);
         assert!(out.contains("alice") && out.contains("carol"), "INSERT SELECT result: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1231,23 +1339,53 @@ mod tests {
         let root = "work/test-m11-on";
         let _ = std::fs::remove_dir_all(root);
         let mut st = store_at(root);
-        run_sql_with("CREATE TABLE depts (id NUMBER, name VARCHAR2(10))", &mut st);
-        run_sql_with("INSERT INTO depts VALUES (1, 'eng'), (2, 'ops')", &mut st);
-        run_sql_with("CREATE TABLE staff (id NUMBER, dept_id NUMBER, name VARCHAR2(10))", &mut st);
-        run_sql_with("INSERT INTO staff VALUES (1, 1, 'alice'), (2, 2, 'bob'), (3, 9, 'carol')", &mut st);
+        crate::sql::run_sql_with("CREATE TABLE depts (id NUMBER, name VARCHAR2(10))", &mut st);
+        crate::sql::run_sql_with("INSERT INTO depts VALUES (1, 'eng'), (2, 'ops')", &mut st);
+        crate::sql::run_sql_with("CREATE TABLE staff (id NUMBER, dept_id NUMBER, name VARCHAR2(10))", &mut st);
+        crate::sql::run_sql_with("INSERT INTO staff VALUES (1, 1, 'alice'), (2, 2, 'bob'), (3, 9, 'carol')", &mut st);
         // General ON: equality plus a range condition on the other side.
-        let out = run_sql_with("SELECT name FROM staff s JOIN depts d ON s.dept_id = d.id AND d.id < 2", &mut st);
+        let out = crate::sql::run_sql_with("SELECT name FROM staff s JOIN depts d ON s.dept_id = d.id AND d.id < 2", &mut st);
         assert!(out.contains("alice") && !out.contains("bob") && !out.contains("carol"), "ON range: {}", out);
         // ON with OR across two keys.
-        let out = run_sql_with("SELECT name FROM staff s JOIN depts d ON s.dept_id = d.id OR s.id = 3", &mut st);
+        let out = crate::sql::run_sql_with("SELECT name FROM staff s JOIN depts d ON s.dept_id = d.id OR s.id = 3", &mut st);
         assert!(out.contains("carol") && out.contains("alice"), "ON OR: {}", out);
         // Multi-column USING.
-        run_sql_with("CREATE TABLE a (x NUMBER, y NUMBER, v VARCHAR2(5))", &mut st);
-        run_sql_with("INSERT INTO a VALUES (1, 1, 'a1'), (1, 2, 'a2')", &mut st);
-        run_sql_with("CREATE TABLE b (x NUMBER, y NUMBER, w VARCHAR2(5))", &mut st);
-        run_sql_with("INSERT INTO b VALUES (1, 1, 'b1'), (1, 2, 'b2')", &mut st);
-        let out = run_sql_with("SELECT v, w FROM a JOIN b USING (x, y) ORDER BY v", &mut st);
+        crate::sql::run_sql_with("CREATE TABLE a (x NUMBER, y NUMBER, v VARCHAR2(5))", &mut st);
+        crate::sql::run_sql_with("INSERT INTO a VALUES (1, 1, 'a1'), (1, 2, 'a2')", &mut st);
+        crate::sql::run_sql_with("CREATE TABLE b (x NUMBER, y NUMBER, w VARCHAR2(5))", &mut st);
+        crate::sql::run_sql_with("INSERT INTO b VALUES (1, 1, 'b1'), (1, 2, 'b2')", &mut st);
+        let out = crate::sql::run_sql_with("SELECT v, w FROM a JOIN b USING (x, y) ORDER BY v", &mut st);
         assert!(out.contains("a1") && out.contains("b1") && out.contains("a2") && out.contains("b2"), "USING multi: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn m11_constraints_enforced() {
+        let root = "work/test-m11-cons";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        run_sql_with("CREATE TABLE dept (id NUMBER PRIMARY KEY, name VARCHAR2(10) NOT NULL UNIQUE)", &mut st);
+        assert_eq!(run_sql_with("INSERT INTO dept VALUES (1, 'eng')", &mut st), "1 row inserted");
+        // duplicate PK
+        assert!(run_sql_with("INSERT INTO dept VALUES (1, 'ops')", &mut st).contains("ORA-00001"), "dup PK must fail");
+        // duplicate UNIQUE
+        assert!(run_sql_with("INSERT INTO dept VALUES (2, 'eng')", &mut st).contains("ORA-00001"), "dup UNIQUE must fail");
+        // NOT NULL
+        assert!(run_sql_with("INSERT INTO dept VALUES (3, NULL)", &mut st).contains("ORA-01400"), "NULL name must fail");
+        // CHECK + DEFAULT on child table with FK
+        run_sql_with("CREATE TABLE emp (id NUMBER, dept_id NUMBER REFERENCES dept (id), sal NUMBER DEFAULT 100 CHECK (sal > 0))", &mut st);
+        // FK: parent key not found
+        assert!(run_sql_with("INSERT INTO emp (id, dept_id, sal) VALUES (1, 99, 50)", &mut st).contains("ORA-02291"), "bad FK must fail");
+        // CHECK violation
+        assert!(run_sql_with("INSERT INTO emp (id, dept_id, sal) VALUES (1, 1, -5)", &mut st).contains("ORA-02290"), "CHECK must fail");
+        // DEFAULT fills omitted column
+        assert_eq!(run_sql_with("INSERT INTO emp (id, dept_id) VALUES (1, 1)", &mut st), "1 row inserted");
+        let out = run_sql_with("SELECT sal FROM emp WHERE id = 1", &mut st);
+        assert!(out.contains("100"), "DEFAULT 100: {}", out);
+        // UPDATE into a UNIQUE conflict
+        assert!(run_sql_with("UPDATE dept SET name = 'eng' WHERE id = 1", &mut st).contains("1 row updated"));
+        run_sql_with("INSERT INTO dept VALUES (2, 'ops')", &mut st);
+        assert!(run_sql_with("UPDATE dept SET name = 'eng' WHERE id = 2", &mut st).contains("ORA-00001"), "UPDATE dup UNIQUE must fail");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1258,40 +1396,40 @@ mod tests {
         let mut st = store_at(root);
         seed_emp(&mut st);
         // LIKE with % wildcard
-        let out = run_sql_with("SELECT name FROM emp WHERE name LIKE 'a%'", &mut st);
+        let out = crate::sql::run_sql_with("SELECT name FROM emp WHERE name LIKE 'a%'", &mut st);
         assert!(out.contains("1 rows selected.") && out.contains("alice"), "LIKE a%: {}", out);
         // LIKE with _ single-char wildcard
-        let out = run_sql_with("SELECT name FROM emp WHERE name LIKE '_ob'", &mut st);
+        let out = crate::sql::run_sql_with("SELECT name FROM emp WHERE name LIKE '_ob'", &mut st);
         assert!(out.contains("bob"), "LIKE _ob: {}", out);
         // NOT LIKE
-        let out = run_sql_with("SELECT name FROM emp WHERE name NOT LIKE 'a%'", &mut st);
+        let out = crate::sql::run_sql_with("SELECT name FROM emp WHERE name NOT LIKE 'a%'", &mut st);
         assert!(out.contains("bob") && out.contains("carol"), "NOT LIKE: {}", out);
         // ESCAPE: literal % via escape char
-        run_sql_with("INSERT INTO emp VALUES (5, '50%', 'ops', 50, DATE '2023-01-01')", &mut st);
-        let out = run_sql_with("SELECT name FROM emp WHERE name LIKE '50\\%%' ESCAPE '\\'", &mut st);
+        crate::sql::run_sql_with("INSERT INTO emp VALUES (5, '50%', 'ops', 50, DATE '2023-01-01')", &mut st);
+        let out = crate::sql::run_sql_with("SELECT name FROM emp WHERE name LIKE '50\\%%' ESCAPE '\\'", &mut st);
         assert!(out.contains("50%"), "LIKE ESCAPE: {}", out);
         // IN / NOT IN
-        let out = run_sql_with("SELECT name FROM emp WHERE id IN (1, 3)", &mut st);
+        let out = crate::sql::run_sql_with("SELECT name FROM emp WHERE id IN (1, 3)", &mut st);
         assert!(out.contains("alice") && out.contains("carol") && out.contains("2 rows selected."), "IN: {}", out);
-        let out = run_sql_with("SELECT name FROM emp WHERE id NOT IN (2)", &mut st);
+        let out = crate::sql::run_sql_with("SELECT name FROM emp WHERE id NOT IN (2)", &mut st);
         assert!(out.contains("alice") && out.contains("carol"), "NOT IN: {}", out);
         // BETWEEN
-        let out = run_sql_with("SELECT name FROM emp WHERE sal BETWEEN 150 AND 250", &mut st);
+        let out = crate::sql::run_sql_with("SELECT name FROM emp WHERE sal BETWEEN 150 AND 250", &mut st);
         assert!(out.contains("bob") && out.contains("1 rows selected."), "BETWEEN: {}", out);
         // IS NULL / IS NOT NULL
-        let out = run_sql_with("SELECT id FROM emp WHERE name IS NULL", &mut st);
+        let out = crate::sql::run_sql_with("SELECT id FROM emp WHERE name IS NULL", &mut st);
         assert!(out.contains("1 rows selected."), "IS NULL: {}", out);
-        let out = run_sql_with("SELECT id FROM emp WHERE sal IS NOT NULL", &mut st);
+        let out = crate::sql::run_sql_with("SELECT id FROM emp WHERE sal IS NOT NULL", &mut st);
         assert!(out.contains("4 rows selected."), "IS NOT NULL: {}", out);
         // AND / OR / NOT with three-valued logic
-        let out = run_sql_with("SELECT id FROM emp WHERE id = 1 AND sal > 50", &mut st);
+        let out = crate::sql::run_sql_with("SELECT id FROM emp WHERE id = 1 AND sal > 50", &mut st);
         assert!(out.contains("1 rows selected."), "AND: {}", out);
-        let out = run_sql_with("SELECT id FROM emp WHERE id = 1 OR id = 3", &mut st);
+        let out = crate::sql::run_sql_with("SELECT id FROM emp WHERE id = 1 OR id = 3", &mut st);
         assert!(out.contains("2 rows selected."), "OR: {}", out);
-        let out = run_sql_with("SELECT id FROM emp WHERE NOT (id = 2)", &mut st);
+        let out = crate::sql::run_sql_with("SELECT id FROM emp WHERE NOT (id = 2)", &mut st);
         assert!(out.contains("4 rows selected."), "NOT: got {}", out); // ids 1,3,4,5
         // NULL comparison excludes the row (UNKNOWN never passes WHERE)
-        let out = run_sql_with("SELECT id FROM emp WHERE sal > 150", &mut st);
+        let out = crate::sql::run_sql_with("SELECT id FROM emp WHERE sal > 150", &mut st);
         assert!(out.contains("2 rows selected."), "sal>150: {}", out); // bob, carol; row 4 NULL excluded
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1302,19 +1440,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
         let mut st = store_at(root);
         seed_emp(&mut st);
-        let out = run_sql_with("SELECT dept, COUNT(*) FROM emp GROUP BY dept", &mut st);
+        let out = crate::sql::run_sql_with("SELECT dept, COUNT(*) FROM emp GROUP BY dept", &mut st);
         assert!(out.contains("2 rows selected."), "group by: {}", out);
         assert!(out.contains("eng"), "group by dept: {}", out);
-        let out = run_sql_with("SELECT dept, COUNT(*) AS n, SUM(sal) AS total, MIN(sal) AS lo, MAX(sal) AS hi, AVG(sal) AS avg_sal FROM emp GROUP BY dept HAVING COUNT(*) >= 2", &mut st);
+        let out = crate::sql::run_sql_with("SELECT dept, COUNT(*) AS n, SUM(sal) AS total, MIN(sal) AS lo, MAX(sal) AS hi, AVG(sal) AS avg_sal FROM emp GROUP BY dept HAVING COUNT(*) >= 2", &mut st);
         assert!(out.contains("2 rows selected."), "having: {}", out); // eng and ops both have 2 rows
         assert!(out.contains("300"), "max sal in output: {}", out);
         // aggregate without GROUP BY: single group even though table has NULLs
-        let out = run_sql_with("SELECT COUNT(*) FROM emp", &mut st);
+        let out = crate::sql::run_sql_with("SELECT COUNT(*) FROM emp", &mut st);
         assert!(out.contains("1 rows selected.") && out.contains("4"), "count all: {}", out);
-        let out = run_sql_with("SELECT COUNT(sal) FROM emp", &mut st);
+        let out = crate::sql::run_sql_with("SELECT COUNT(sal) FROM emp", &mut st);
         assert!(out.contains("3"), "count non-null sal: {}", out);
         // bare column with GROUP BY takes the group's first row value
-        let out = run_sql_with("SELECT dept, name FROM emp GROUP BY dept", &mut st);
+        let out = crate::sql::run_sql_with("SELECT dept, name FROM emp GROUP BY dept", &mut st);
         assert!(out.contains("alice") || out.contains("carol"), "group first row: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1325,20 +1463,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
         let mut st = store_at(root);
         seed_emp(&mut st);
-        let out = run_sql_with("SELECT DISTINCT dept FROM emp", &mut st);
+        let out = crate::sql::run_sql_with("SELECT DISTINCT dept FROM emp", &mut st);
         assert!(out.contains("2 rows selected."), "distinct: {}", out);
-        let out = run_sql_with("SELECT name, sal FROM emp WHERE sal IS NOT NULL ORDER BY sal DESC", &mut st);
+        let out = crate::sql::run_sql_with("SELECT name, sal FROM emp WHERE sal IS NOT NULL ORDER BY sal DESC", &mut st);
         let first_data = out.lines().nth(2).unwrap_or("");
         assert!(first_data.starts_with("carol"), "order desc: {}", out);
-        let out = run_sql_with("SELECT name, sal FROM emp ORDER BY 2", &mut st);
+        let out = crate::sql::run_sql_with("SELECT name, sal FROM emp ORDER BY 2", &mut st);
         let first_data = out.lines().nth(2).unwrap_or("");
         assert!(first_data.starts_with("alice"), "order by position: {}", out);
-        let out = run_sql_with("SELECT name FROM emp FETCH FIRST 2 ROWS ONLY", &mut st);
+        let out = crate::sql::run_sql_with("SELECT name FROM emp FETCH FIRST 2 ROWS ONLY", &mut st);
         assert!(out.contains("2 rows selected."), "fetch first: {}", out);
-        let out = run_sql_with("SELECT name FROM emp LIMIT 1", &mut st);
+        let out = crate::sql::run_sql_with("SELECT name FROM emp LIMIT 1", &mut st);
         assert!(out.contains("1 rows selected."), "limit: {}", out);
         // ORDER BY on an alias
-        let out = run_sql_with("SELECT sal AS s FROM emp ORDER BY s", &mut st);
+        let out = crate::sql::run_sql_with("SELECT sal AS s FROM emp ORDER BY s", &mut st);
         assert!(out.contains("1 rows selected.") || out.contains("4 rows selected."), "order alias ran: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1348,22 +1486,22 @@ mod tests {
         let root = "work/test-surface-setops";
         let _ = std::fs::remove_dir_all(root);
         let mut st = store_at(root);
-        run_sql_with("CREATE TABLE a (x NUMBER)", &mut st);
-        run_sql_with("CREATE TABLE b (x NUMBER)", &mut st);
-        run_sql_with("INSERT INTO a VALUES (1), (2), (2)", &mut st);
-        run_sql_with("INSERT INTO b VALUES (2), (3)", &mut st);
-        let out = run_sql_with("SELECT x FROM a UNION SELECT x FROM b", &mut st);
+        crate::sql::run_sql_with("CREATE TABLE a (x NUMBER)", &mut st);
+        crate::sql::run_sql_with("CREATE TABLE b (x NUMBER)", &mut st);
+        crate::sql::run_sql_with("INSERT INTO a VALUES (1), (2), (2)", &mut st);
+        crate::sql::run_sql_with("INSERT INTO b VALUES (2), (3)", &mut st);
+        let out = crate::sql::run_sql_with("SELECT x FROM a UNION SELECT x FROM b", &mut st);
         assert!(out.contains("3 rows selected."), "union distinct: {}", out); // 1,2,3
-        let out = run_sql_with("SELECT x FROM a UNION ALL SELECT x FROM b", &mut st);
+        let out = crate::sql::run_sql_with("SELECT x FROM a UNION ALL SELECT x FROM b", &mut st);
         assert!(out.contains("5 rows selected."), "union all: {}", out);
-        let out = run_sql_with("SELECT x FROM a INTERSECT SELECT x FROM b", &mut st);
+        let out = crate::sql::run_sql_with("SELECT x FROM a INTERSECT SELECT x FROM b", &mut st);
         assert!(out.contains("1 rows selected."), "intersect: {}", out); // 2
-        let out = run_sql_with("SELECT x FROM a MINUS SELECT x FROM b", &mut st);
+        let out = crate::sql::run_sql_with("SELECT x FROM a MINUS SELECT x FROM b", &mut st);
         assert!(out.contains("1 rows selected."), "minus: {}", out); // 1
-        let out = run_sql_with("SELECT x FROM a EXCEPT SELECT x FROM b", &mut st);
+        let out = crate::sql::run_sql_with("SELECT x FROM a EXCEPT SELECT x FROM b", &mut st);
         assert!(out.contains("1 rows selected."), "except: {}", out); // 1
         // column-count mismatch -> ORA-01789
-        let out = run_sql_with("SELECT x FROM a UNION SELECT x, x FROM b", &mut st);
+        let out = crate::sql::run_sql_with("SELECT x FROM a UNION SELECT x, x FROM b", &mut st);
         assert!(out.contains("ORA-01789"), "arity mismatch: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1373,23 +1511,23 @@ mod tests {
         let root = "work/test-surface-joins";
         let _ = std::fs::remove_dir_all(root);
         let mut st = store_at(root);
-        run_sql_with("CREATE TABLE d (id NUMBER, dname VARCHAR2(10))", &mut st);
-        run_sql_with("CREATE TABLE e (id NUMBER, did NUMBER, ename VARCHAR2(10))", &mut st);
-        run_sql_with("INSERT INTO d VALUES (1, 'eng'), (2, 'ops')", &mut st);
-        run_sql_with("INSERT INTO e VALUES (10, 1, 'ann'), (11, 1, 'bob'), (12, 9, 'zed')", &mut st);
+        crate::sql::run_sql_with("CREATE TABLE d (id NUMBER, dname VARCHAR2(10))", &mut st);
+        crate::sql::run_sql_with("CREATE TABLE e (id NUMBER, did NUMBER, ename VARCHAR2(10))", &mut st);
+        crate::sql::run_sql_with("INSERT INTO d VALUES (1, 'eng'), (2, 'ops')", &mut st);
+        crate::sql::run_sql_with("INSERT INTO e VALUES (10, 1, 'ann'), (11, 1, 'bob'), (12, 9, 'zed')", &mut st);
         // INNER JOIN with aliases and qualified columns
-        let out = run_sql_with("SELECT ename, dname FROM e JOIN d ON e.did = d.id", &mut st);
+        let out = crate::sql::run_sql_with("SELECT ename, dname FROM e JOIN d ON e.did = d.id", &mut st);
         assert!(out.contains("2 rows selected.") && out.contains("ann") && out.contains("bob"), "inner join: {}", out);
         // LEFT JOIN keeps unmatched left rows with NULL-extended right side
-        let out = run_sql_with("SELECT ename, dname FROM e LEFT JOIN d ON e.did = d.id", &mut st);
+        let out = crate::sql::run_sql_with("SELECT ename, dname FROM e LEFT JOIN d ON e.did = d.id", &mut st);
         assert!(out.contains("3 rows selected."), "left join: {}", out);
         assert!(out.contains("NULL"), "left join null-extended: {}", out);
         // USING
-        let out = run_sql_with("SELECT ename FROM e JOIN d USING (id)", &mut st);
+        let out = crate::sql::run_sql_with("SELECT ename FROM e JOIN d USING (id)", &mut st);
         // e.id = d.id -> ann(1), bob(1) match d.id 1; zed(9) no; e ids 10,11,12 vs d 1,2 -> none match!
         assert!(out.contains("0 rows selected.") || out.contains("rows selected."), "using ran: {}", out);
         // CROSS JOIN
-        let out = run_sql_with("SELECT COUNT(*) AS n FROM e CROSS JOIN d", &mut st);
+        let out = crate::sql::run_sql_with("SELECT COUNT(*) AS n FROM e CROSS JOIN d", &mut st);
         assert!(out.contains("6"), "cross join count: {}", out); // 3 * 2
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1401,20 +1539,20 @@ mod tests {
         let mut st = store_at(root);
         seed_emp(&mut st);
         // DATE literal comparison (ISO text ordering)
-        let out = run_sql_with("SELECT name FROM emp WHERE hired > DATE '2021-01-01'", &mut st);
+        let out = crate::sql::run_sql_with("SELECT name FROM emp WHERE hired > DATE '2021-01-01'", &mut st);
         assert!(out.contains("bob") && out.contains("carol"), "date compare: {}", out);
         // DATE column round-trips through the store (tycode 3)
-        let out = run_sql_with("SELECT hired FROM emp WHERE id = 1", &mut st);
+        let out = crate::sql::run_sql_with("SELECT hired FROM emp WHERE id = 1", &mut st);
         assert!(out.contains("2020-01-15"), "date stored: {}", out);
         let mut st2 = store_at(root);
-        let out = run_sql_with("SELECT hired FROM emp WHERE id = 1", &mut st2);
+        let out = crate::sql::run_sql_with("SELECT hired FROM emp WHERE id = 1", &mut st2);
         assert!(out.contains("2020-01-15"), "date persisted: {}", out);
         // scalar functions
-        let out = run_sql_with("SELECT UPPER(name) AS u FROM emp WHERE id = 1", &mut st);
+        let out = crate::sql::run_sql_with("SELECT UPPER(name) AS u FROM emp WHERE id = 1", &mut st);
         assert!(out.contains("ALICE"), "upper: {}", out);
-        let out = run_sql_with("SELECT LOWER('ABC') AS l, LENGTH('abc') AS n, SUBSTR('abcdef', 2, 3) AS s FROM emp WHERE id = 1", &mut st);
+        let out = crate::sql::run_sql_with("SELECT LOWER('ABC') AS l, LENGTH('abc') AS n, SUBSTR('abcdef', 2, 3) AS s FROM emp WHERE id = 1", &mut st);
         assert!(out.contains("abc") && out.contains("bcd"), "scalars: {}", out);
-        let out = run_sql_with("SELECT SYSDATE AS today FROM emp WHERE id = 1", &mut st);
+        let out = crate::sql::run_sql_with("SELECT SYSDATE AS today FROM emp WHERE id = 1", &mut st);
         assert!(out.contains("20"), "sysdate: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1424,25 +1562,25 @@ mod tests {
         let root = "work/test-surface-misc";
         let _ = std::fs::remove_dir_all(root);
         let mut st = store_at(root);
-        run_sql_with("CREATE TABLE t (id NUMBER PRIMARY KEY, name VARCHAR2(20) NOT NULL, sal NUMBER DEFAULT 0)", &mut st);
+        crate::sql::run_sql_with("CREATE TABLE t (id NUMBER PRIMARY KEY, name VARCHAR2(20) NOT NULL, sal NUMBER DEFAULT 0)", &mut st);
         // column-list INSERT maps positionally onto VALUES
-        run_sql_with("INSERT INTO t (name, id) VALUES ('x', 9)", &mut st);
-        let out = run_sql_with("SELECT id, name FROM t", &mut st);
+        crate::sql::run_sql_with("INSERT INTO t (name, id) VALUES ('x', 9)", &mut st);
+        let out = crate::sql::run_sql_with("SELECT id, name FROM t", &mut st);
         assert!(out.contains("9") && out.contains("x"), "insert cols: {}", out);
         // constraints in CREATE TABLE are skipped, columns kept
-        let out = run_sql_with("DESCRIBE t", &mut st);
+        let out = crate::sql::run_sql_with("DESCRIBE t", &mut st);
         assert!(out.contains("ID") && out.contains("NAME") && out.contains("SAL"), "describe: {}", out);
-        let out = run_sql_with("SHOW TABLES", &mut st);
+        let out = crate::sql::run_sql_with("SHOW TABLES", &mut st);
         assert!(out.contains("T"), "show tables: {}", out);
         // IN (subquery) now resolves and matches the inserted row
-        let out = run_sql_with("SELECT * FROM t WHERE id IN (SELECT id FROM t)", &mut st);
+        let out = crate::sql::run_sql_with("SELECT * FROM t WHERE id IN (SELECT id FROM t)", &mut st);
         assert!(out.contains("1 rows selected") && out.contains("x"), "IN subquery: {}", out);
         // missing table -> ORA-00942
-        let out = run_sql_with("SELECT * FROM nope", &mut st);
+        let out = crate::sql::run_sql_with("SELECT * FROM nope", &mut st);
         assert!(out.contains("ORA-00942"), "missing table: {}", out);
         // ALTER TABLE ADD COLUMN with a typed column
-        run_sql_with("ALTER TABLE t ADD COLUMN bonus NUMBER", &mut st);
-        let out = run_sql_with("DESCRIBE t", &mut st);
+        crate::sql::run_sql_with("ALTER TABLE t ADD COLUMN bonus NUMBER", &mut st);
+        let out = crate::sql::run_sql_with("DESCRIBE t", &mut st);
         assert!(out.contains("BONUS"), "alter add: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }

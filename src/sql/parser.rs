@@ -250,16 +250,23 @@ impl Parser {
 
     fn parse_create_table(&mut self) -> Statement {
         let name = self.ident();
-        let mut cols = Vec::new();
+        let mut cols: Vec<Column> = Vec::new();
+        let mut constraints = crate::sql::ast::TableConstraints::default();
         if self.eat_punct('(') {
             loop {
-                // table-level constraint: skip it
-                if matches!(self.peek(), Tok::Ident(s) if matches!(s.as_str(), "PRIMARY"|"UNIQUE"|"FOREIGN"|"CHECK"|"CONSTRAINT")) {
-                    self.skip_until_comma_or_paren();
+                if self.eat_kw("CONSTRAINT") { self.ident(); } // optional constraint name
+                if matches!(self.peek(), Tok::Ident(s) if matches!(s.as_str(), "PRIMARY"|"UNIQUE"|"FOREIGN"|"CHECK")) {
+                    self.parse_table_constraint(&mut constraints);
                 } else {
                     let cname = self.ident();
                     if cname.is_empty() { break; }
                     let ty = self.column_type();
+                    // column_type does not consume textual type names
+                    // (VARCHAR2, CHAR, CLOB, ...); swallow one here so the
+                    // (length) parse and constraint trailers see the right token.
+                    if matches!(self.peek(), Tok::Ident(s) if matches!(s.as_str(), "VARCHAR"|"VARCHAR2"|"CHAR"|"NCHAR"|"CLOB"|"NCLOB"|"BLOB"|"RAW"|"LONG")) {
+                        self.next();
+                    }
                     // optional (precision[,scale]) / (length)
                     let len = if self.at_punct('(') {
                         self.next();
@@ -268,16 +275,85 @@ impl Parser {
                         while depth > 0 { match self.next() { Tok::Punct('(') => depth += 1, Tok::Punct(')') => depth -= 1, Tok::Eof => break, _ => {} } }
                         l as usize
                     } else { 0 };
-                    // column trailers: PRIMARY KEY / NOT NULL / UNIQUE / DEFAULT ... / REFERENCES ...
-                    self.skip_until_comma_or_paren();
-                    cols.push(Column { name: cname, ty, len });
+                    let mut col = Column { name: cname, ty, len, ..Default::default() };
+                    self.parse_column_constraints(&mut col, &mut constraints);
+                    cols.push(col);
                 }
                 if !self.eat_punct(',') { break; }
                 if self.at_punct(')') { break; }
             }
             self.eat_punct(')');
         }
-        Statement::CreateTable(name, cols)
+        Statement::CreateTable(name, cols, constraints)
+    }
+
+    /// Column trailers after the type: PRIMARY KEY / NOT NULL / NULL /
+    /// UNIQUE / DEFAULT expr / CHECK (expr) / REFERENCES t [(col)].
+    fn parse_column_constraints(&mut self, col: &mut Column, constraints: &mut crate::sql::ast::TableConstraints) {
+        loop {
+            if self.eat_kw("PRIMARY") {
+                self.eat_kw("KEY");
+                col.primary_key = true; col.not_null = true; col.unique = true;
+            } else if self.eat_kw("NOT") {
+                self.eat_kw("NULL"); col.not_null = true;
+            } else if self.eat_kw("NULL") {
+                col.not_null = false;
+            } else if self.eat_kw("UNIQUE") {
+                col.unique = true;
+            } else if self.eat_kw("DEFAULT") {
+                col.default = Some(self.condition());
+            } else if self.eat_kw("CHECK") {
+                self.eat_punct('(');
+                col.check = Some(self.condition());
+                self.eat_punct(')');
+            } else if self.eat_kw("REFERENCES") {
+                let ref_table = self.ident();
+                let mut ref_cols = Vec::new();
+                if self.eat_punct('(') {
+                    loop { ref_cols.push(self.ident()); if !self.eat_punct(',') { break; } }
+                    self.eat_punct(')');
+                }
+                constraints.foreign_keys.push(crate::sql::ast::ForeignKey {
+                    cols: vec![col.name.clone()], ref_table, ref_cols });
+                // Optional ON DELETE / ON UPDATE actions: not enforced.
+                while self.eat_kw("ON") { let _ = self.ident(); let _ = self.ident(); }
+            } else { break; }
+        }
+    }
+
+    /// Table-level: PRIMARY KEY (cols) / UNIQUE (cols) / CHECK (expr) /
+    /// FOREIGN KEY (cols) REFERENCES t [(cols)].
+    fn parse_table_constraint(&mut self, constraints: &mut crate::sql::ast::TableConstraints) {
+        if self.eat_kw("PRIMARY") {
+            self.eat_kw("KEY");
+            constraints.primary_key = self.paren_ident_list();
+        } else if self.eat_kw("UNIQUE") {
+            constraints.unique_sets.push(self.paren_ident_list());
+        } else if self.eat_kw("CHECK") {
+            self.eat_punct('(');
+            constraints.checks.push(self.condition());
+            self.eat_punct(')');
+        } else if self.eat_kw("FOREIGN") {
+            self.eat_kw("KEY");
+            let cols = self.paren_ident_list();
+            self.eat_kw("REFERENCES");
+            let ref_table = self.ident();
+            let ref_cols = if self.at_punct('(') { self.paren_ident_list() } else { Vec::new() };
+            constraints.foreign_keys.push(crate::sql::ast::ForeignKey { cols, ref_table, ref_cols });
+            while self.eat_kw("ON") { let _ = self.ident(); let _ = self.ident(); }
+        }
+    }
+
+    /// `(name, name, ...)` identifier list.
+    fn paren_ident_list(&mut self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.eat_punct('(') {
+            if !self.at_punct(')') {
+                loop { out.push(self.ident()); if !self.eat_punct(',') { break; } }
+            }
+            self.eat_punct(')');
+        }
+        out
     }
 
     fn parse_create_index(&mut self) -> Statement {

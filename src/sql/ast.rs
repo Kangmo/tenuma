@@ -5,10 +5,59 @@ use std::fmt;
 pub enum ColTy { Int, Float, Text, Date }
 
 #[derive(Debug, Clone)]
-pub struct Column { pub name: String, pub ty: ColTy, pub len: usize }
+pub struct Column {
+    pub name: String,
+    pub ty: ColTy,
+    pub len: usize,
+    pub not_null: bool,
+    pub unique: bool,
+    pub primary_key: bool,
+    pub default: Option<Expr>,
+    /// Column-level `CHECK (expr)`.
+    pub check: Option<Expr>,
+}
+
+impl Default for Column {
+    fn default() -> Self {
+        Column { name: String::new(), ty: ColTy::Int, len: 0, not_null: false, unique: false,
+                 primary_key: false, default: None, check: None }
+    }
+}
+
+/// One foreign key: local columns referencing columns of another table.
+#[derive(Debug, Clone, Default)]
+pub struct ForeignKey {
+    pub cols: Vec<String>,
+    pub ref_table: String,
+    pub ref_cols: Vec<String>,
+}
+
+/// Table-level constraints parsed from `CREATE TABLE` (kept on `Table`,
+/// enforced on INSERT/UPDATE/MERGE; not persisted to disk).
+#[derive(Debug, Clone, Default)]
+pub struct TableConstraints {
+    /// Table-level `PRIMARY KEY (cols)`.
+    pub primary_key: Vec<String>,
+    /// Each entry is one table-level `UNIQUE (cols)` set.
+    pub unique_sets: Vec<Vec<String>>,
+    /// Table-level `CHECK (expr)` expressions.
+    pub checks: Vec<Expr>,
+    pub foreign_keys: Vec<ForeignKey>,
+}
 
 #[derive(Debug, Clone)]
-pub struct Table { pub name: String, pub cols: Vec<Column>, pub rows: Vec<Vec<Value>> }
+pub struct Table {
+    pub name: String,
+    pub cols: Vec<Column>,
+    pub rows: Vec<Vec<Value>>,
+    pub constraints: TableConstraints,
+}
+
+impl Default for Table {
+    fn default() -> Self {
+        Table { name: String::new(), cols: Vec::new(), rows: Vec::new(), constraints: TableConstraints::default() }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub enum Value { Null, Int(i64), Float(f64), Text(String), Bool(bool) }
@@ -124,7 +173,7 @@ pub struct JoinSpec {
 pub enum Statement {
     CreateDatabase(String),
     DropDatabase(String),
-    CreateTable(String, Vec<Column>),
+    CreateTable(String, Vec<Column>, TableConstraints),
     DropTable(String),
     CreateIndex(String, String, String),
     AddColumn(String, String, ColTy),

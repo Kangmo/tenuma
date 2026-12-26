@@ -226,3 +226,28 @@ Mental trace:
   not join). The legacy equality path is unchanged when no `on_expr`.
 - Tests: `m11_general_on_and_using_multi` — `ON ... AND d.id < 2`,
   `ON ... OR ...`, multi-column `USING (x, y)`. 24/24 green.
+
+## M11f — CREATE TABLE constraint parsing and enforcement
+
+Mental trace:
+- AST: `Column` gained `not_null`, `unique`, `primary_key`, `default`,
+  `check`; new `TableConstraints` (table PK, UNIQUE sets, CHECK exprs,
+  `ForeignKey`s) stored on `Table`; `CreateTable` now carries them.
+  Column flag bits (NOT NULL/UNIQUE/PK) persist in the store's column
+  encoding; table-level constraints are session-scoped (Exprs are not
+  serialized).
+- Parser: `parse_create_table` no longer skips constraint text.
+  `parse_column_constraints` handles PRIMARY KEY / NOT NULL / UNIQUE /
+  DEFAULT / CHECK / REFERENCES; `parse_table_constraint` handles the
+  table-level forms. Bug found while testing: `column_type` never consumed
+  textual type names (VARCHAR2/CHAR/...), which the old
+  `skip_until_comma_or_paren` used to swallow — now consumed explicitly.
+- Executor: `validate_candidate` checks NOT NULL (incl. PK), uniqueness
+  (column flags + table PK/UNIQUE sets, NULLs never conflict), CHECK
+  (only explicit FALSE rejects), and FK existence (defaulting to the
+  parent's PK). `apply_defaults` fills unsupplied columns. Insert builds
+  and validates all rows before writing; Update validates each candidate
+  against the working copy (skip = self) before write-back; InsertSelect
+  and MERGE validate the same way.
+- Tests: `m11_constraints_enforced` (dup PK/UNIQUE, NOT NULL, FK, CHECK,
+  DEFAULT, UPDATE conflict). 25/25 green.

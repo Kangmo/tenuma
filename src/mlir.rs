@@ -12,7 +12,7 @@
 // queries (UNION / INTERSECT / MINUS / EXCEPT, with ALL multiset semantics).
 
 use crate::sql as sqlmod;
-use crate::sql::ast::{Column, ColTy, Expr, JoinSpec, Statement, Table, Value};
+use crate::sql::ast::{Column, ColTy, Expr, JoinSpec, Statement, Table, TableConstraints, Value};
 use crate::store::Store;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -63,7 +63,7 @@ pub fn execute_ops(store: &mut Store, ops: &mut Vec<Op>) -> RunResult {
                     tables = op.tables.clone();
                 } else if op.table.eq_ignore_ascii_case("DUAL") {
                     current = vec![vec![Value::Text("X".into())]];
-                    col_defs = vec![Column { name: "DUMMY".into(), ty: ColTy::Text, len: 1 }];
+                    col_defs = vec![Column { name: "DUMMY".into(), ty: ColTy::Text, len: 1, ..Default::default() }];
                     tables = vec!["DUAL".into()];
                 } else if let Some(t) = store.db.table(&op.table) {
                     current = t.rows.clone();
@@ -197,7 +197,7 @@ fn build_base(store: &Store, tables: &[String], joins: &[JoinSpec]) -> Result<(V
     let (mut rows, mut col_defs, mut tabs): (Vec<Vec<Value>>, Vec<Column>, Vec<String>) =
         if primary.eq_ignore_ascii_case("DUAL") && joins.is_empty() {
             (vec![vec![Value::Text("X".into())]],
-             vec![Column { name: "DUMMY".into(), ty: ColTy::Text, len: 1 }],
+             vec![Column { name: "DUMMY".into(), ty: ColTy::Text, len: 1, ..Default::default() }],
              vec!["DUAL".into()])
         } else {
             match store.db.table(&primary) {
@@ -545,10 +545,10 @@ pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, 
                     let (dcols, drows) = select_rows(store, query)?;
                     let dcol_defs: Vec<Column> = dcols.iter().map(|c| {
                         let ty = drows.iter().find_map(|r| r.first().and_then(|v| match v { Value::Int(_) => Some(ColTy::Int), Value::Float(_) => Some(ColTy::Float), _ => None })).unwrap_or(ColTy::Text);
-                        Column { name: c.clone(), ty, len: 0 }
+                        Column { name: c.clone(), ty, len: 0, ..Default::default() }
                     }).collect();
                     store.db.tables.retain(|t| !t.name.eq_ignore_ascii_case(name));
-                    store.db.tables.push(crate::sql::ast::Table { name: name.clone(), cols: dcol_defs, rows: drows });
+                    store.db.tables.push(crate::sql::ast::Table { name: name.clone(), cols: dcol_defs, rows: drows, ..Default::default() });
                     materialized.push(name.clone());
                 }
                 let where_expr = match where_expr {
@@ -724,7 +724,7 @@ mod parse_tests {
     mod native_tests {
         use crate::native;
         use crate::store::Store;
-        use crate::sql::ast::{Statement, Column, ColTy, Value, Expr};
+        use crate::sql::ast::{Statement, Column, ColTy, Value, Expr, TableConstraints};
 
         #[test]
         fn native_join_differential() {
@@ -733,14 +733,14 @@ mod parse_tests {
             let mut st = Store::new(root);
             st.load();
             crate::sql::exec_stmt(&Statement::CreateTable("orders".into(), vec![
-                Column { name: "id".into(), ty: ColTy::Int, len: 0 },
-                Column { name: "customer_id".into(), ty: ColTy::Int, len: 0 },
-                Column { name: "total".into(), ty: ColTy::Int, len: 0 },
-            ]), &mut st);
+                Column { name: "id".into(), ty: ColTy::Int, len: 0, ..Default::default() },
+                Column { name: "customer_id".into(), ty: ColTy::Int, len: 0, ..Default::default() },
+                Column { name: "total".into(), ty: ColTy::Int, len: 0, ..Default::default() },
+            ], TableConstraints::default()), &mut st);
             crate::sql::exec_stmt(&Statement::CreateTable("customers".into(), vec![
-                Column { name: "id".into(), ty: ColTy::Int, len: 0 },
-                Column { name: "name".into(), ty: ColTy::Text, len: 0 },
-            ]), &mut st);
+                Column { name: "id".into(), ty: ColTy::Int, len: 0, ..Default::default() },
+                Column { name: "name".into(), ty: ColTy::Text, len: 0, ..Default::default() },
+            ], TableConstraints::default()), &mut st);
             crate::sql::exec_stmt(&Statement::Insert("orders".into(), vec![], vec![
                 vec![Expr::Lit(Value::Int(1)), Expr::Lit(Value::Int(10)), Expr::Lit(Value::Int(100))],
             ]), &mut st);

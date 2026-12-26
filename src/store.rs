@@ -102,7 +102,9 @@ fn encode_table(t: &Table) -> String {
         if i > 0 { cols.push(','); }
         let tycode = match c.ty { ColTy::Int => 0, ColTy::Float => 1, ColTy::Text => 2, ColTy::Date => 3 };
         cols.push('['); cols.push('"'); cols.push_str(&c.name); cols.push('"');
-        cols.push_str(&format!(",{},{}", tycode, c.len)); cols.push(']');
+        cols.push_str(&format!(",{},{}", tycode, c.len));
+        let flags: u8 = (c.not_null as u8) | ((c.unique as u8) << 1) | ((c.primary_key as u8) << 2);
+        cols.push_str(&format!(",{}", flags)); cols.push(']');
     }
     cols.push(']');
     let mut rows = String::from("[");
@@ -222,7 +224,11 @@ fn parse_col(s: &str) -> Column {
         _ => ColTy::Text,
     };
     let len = parts.next().and_then(|x| x.trim().parse::<usize>().ok()).unwrap_or(0);
-    Column { name, ty, len }
+    // Fourth field (when present): constraint flag bitmask
+    // 1 = NOT NULL, 2 = UNIQUE, 4 = PRIMARY KEY.
+    let flags = parts.next().and_then(|x| x.trim().parse::<u8>().ok()).unwrap_or(0);
+    Column { name, ty, len, not_null: flags & 1 != 0, unique: flags & 2 != 0,
+             primary_key: flags & 4 != 0, ..Default::default() }
 }
 
 fn parse_row(s: &str, cols: &[Column]) -> Vec<Value> {
@@ -291,7 +297,7 @@ fn decode_table(txt: &str) -> std::io::Result<Table> {
             if !g.trim().is_empty() { rows.push(parse_row(&g, &cols)); }
         }
     }
-    Ok(Table { name, cols, rows })
+    Ok(Table { name, cols, rows, ..Default::default() })
 }
 
 fn find_close(s: &str, start: usize) -> usize {
@@ -313,8 +319,8 @@ mod store_tests {
     #[test]
     fn encode_parse_roundtrip() {
         let db = Db { tables: vec![Table { name: "items".into(),
-            cols: vec![Column { name: "id".into(), ty: ColTy::Int, len: 0 }, Column { name: "label".into(), ty: ColTy::Text, len: 0 }],
-            rows: vec![vec![Value::Int(2), Value::Text("BETA".into())]] }] };
+            cols: vec![Column { name: "id".into(), ty: ColTy::Int, len: 0, ..Default::default() }, Column { name: "label".into(), ty: ColTy::Text, len: 0, ..Default::default() }],
+            rows: vec![vec![Value::Int(2), Value::Text("BETA".into())]], ..Default::default() }] };
         let enc = encode_db(&db);
         println!("ENC: {}", enc);
         let parsed = parse_db(&enc).unwrap();
@@ -332,9 +338,10 @@ impl Store {
             if db.table("ORACLE_USERS").is_none() {
                 db.add_table(crate::sql::ast::Table {
                     name: "ORACLE_USERS".into(),
+                    constraints: Default::default(),
                     cols: vec![
-                        Column { name: "username".into(), ty: ColTy::Text, len: 0 },
-                        Column { name: "password".into(), ty: ColTy::Text, len: 0 },
+                        Column { name: "username".into(), ty: ColTy::Text, len: 0, ..Default::default() },
+                        Column { name: "password".into(), ty: ColTy::Text, len: 0, ..Default::default() },
                     ],
                     rows: vec![
                         vec![Value::Text("SYS".into()), Value::Text("ORACLE".into())],

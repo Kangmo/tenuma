@@ -111,7 +111,7 @@ Missing: `STDDEV`/`VARIANCE`, `LISTAGG`, `XMLAGG`, `MEDIAN`, `CORR`,
 
 | Feature | Status | Gap |
 |---|---|---|
-| `CREATE TABLE` (columns, types, lengths) | partial | constraints skipped wholesale (`skip_until_comma_or_paren`); `PRIMARY KEY`, `UNIQUE`, `NOT NULL`, `DEFAULT`, `CHECK`, `REFERENCES` parsed-and-discarded, never enforced |
+| `CREATE TABLE` (columns, types, lengths) | done | constraints parsed and enforced on INSERT/UPDATE/INSERT...SELECT/MERGE (M11f); table-level constraints not persisted across reload |
 | `CREATE TABLE … AS SELECT` | missing | no parser support |
 | `CREATE INDEX` | partial | single column only; no `UNIQUE`, `ON` expression, `USING BTREE` |
 | `ALTER TABLE ADD COLUMN` | partial | add-column only; `DROP`/`MODIFY`/`RENAME` missing |
