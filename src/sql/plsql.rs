@@ -1140,6 +1140,11 @@ impl<'store> PlExecutor<'store> {
 }
 
 pub fn execute_pl_block(block: &PlBlock, store: &mut Store) -> String {
+    // Numeric-only blocks run as generated machine code; anything else
+    // (and any runtime abort) falls through to the interpreter.
+    if let Some(result) = crate::plsql_codegen::try_execute_compiled(block) {
+        return result;
+    }
     let mut executor = PlExecutor::new(store);
     let mut env = PlEnv::new();
     match executor.exec_block(block, &mut env) {

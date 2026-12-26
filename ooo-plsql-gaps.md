@@ -11,6 +11,17 @@ basic cursors (`OPEN`/`FETCH`/`CLOSE`, `%ISOPEN`/`%FOUND`/`%NOTFOUND`/
 `TOO_MANY_ROWS`, `ZERO_DIVIDE`, `OTHERS`), `RETURN`, nested blocks
 with shadowing, and `SQL%ROWCOUNT`/`SQL%FOUND` after DML.
 
+Compiled (M15): numeric-only anonymous blocks (NUMBER variables,
+assignment, IF/ELSIF/ELSE, LOOP/WHILE/FOR incl. REVERSE, EXIT
+[WHEN], NULL, DBMS_OUTPUT.PUT_LINE) run as generated x86-64 via
+`plsql_mir` + `plsql_codegen`; everything else falls back to the
+interpreter. Compiled blocks still diverge from the interpreter in
+two cosmetic ways: integral FLOAT values print without decimals
+(`55` rather than `55.000000000000000`), and boolean-typed
+assignments/PUT_LINE arguments are never compiled (they fall back).
+
+Interpreter-only (compiled path rejects, interpreter still works):
+
 Deferred:
 
 - Packages, package-level state, overloaded routines, and schema-level

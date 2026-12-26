@@ -27,13 +27,13 @@ extern "C" {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NumType { Int, Float, Bool }
+pub(crate) enum NumType { Int, Float, Bool }
 
 /// Static numeric type of an expression, or None when the expression is not
 /// codegen-able. Column references have unknown type: they are allowed in
 /// arithmetic (resolved at run time) but division with two unknown/Int
 /// operands is rejected so integer division keeps interpreter semantics.
-fn codegen_type(expr: &Expr) -> Option<NumType> {
+pub(crate) fn codegen_type(expr: &Expr) -> Option<NumType> {
     match expr {
         Expr::Lit(Value::Int(_)) => Some(NumType::Int),
         Expr::Lit(Value::Float(_)) => Some(NumType::Float),

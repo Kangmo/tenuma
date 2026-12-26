@@ -447,3 +447,44 @@ Mental trace:
   `xorpd`'s ModRM reg field is the destination — both caught by disassembling
   the emitted bytes with objdump.
 - Tests: `m14_jit_numeric_expressions`. 36/36 green.
+
+## M15 — PL/SQL statement MLIR + x86-64 codegen for numeric blocks
+
+Mental trace:
+- New `src/plsql_mir.rs`: lowers a `PlBlock` into basic blocks of
+  `Init`/`Assign`/`PutLine`/`Jump`/`JumpIfFalse`/`ExitLoop`/
+  `IterationGuard`/`ForInit`/`ForStep` (expressions stay AST `Expr`,
+  reusing `codegen::codegen_type` for eligibility). Declarations must
+  be numeric-typed variables with codegen-able defaults; every column
+  reference must resolve to an in-scope declaration or FOR variable;
+  boolean-typed values are rejected in value positions (a stored
+  1.0/0.0 would print as a number). `EXIT` lowers to `ExitLoop` and a
+  fixup pass rewrites it to `Jump` of the innermost loop end. FOR
+  bounds are evaluated once into hidden `__FOR_LOW_n`/`__FOR_HIGH_n`
+  slots; the header tests the loop variable against the bound slot.
+  Anything else — SQL, SELECT INTO, calls, cursors, handlers,
+  RETURN/RAISE, nested blocks, non-numeric variables — returns None.
+- New `src/plsql_codegen.rs`: emits a function taking a mutable f64
+  frame (MIR order), a PUT_LINE callback and a context pointer, held
+  in callee-saved rbx/r12/r13 so libm calls cannot clobber them.
+  NaN is the NULL sentinel (propagates through arithmetic, falsy in
+  conditions via the JumpIfFalse comisd/jp test; comparisons with a
+  NaN operand yield 0.0). A zero divisor jumps to an abort path
+  returning 1, and each loop header counts iterations against
+  MAX_LOOP_ITERATIONS — an abort discards output and the block is
+  re-run through the interpreter. PUT_LINE formats integral values
+  as integers and others with `{:.15}` like `Value::Float::to_text`.
+  Blocks are cached by `{:?}` of the `PlBlock`; mappings leak for
+  the process lifetime, as in `codegen.rs`.
+- `execute_pl_block` tries `try_execute_compiled` first and falls
+  back to `PlExecutor` on any non-compilable block or runtime abort;
+  compiled blocks touch no store state, so the fallback is exact.
+  `codegen::codegen_type`/`NumType` became `pub(crate)` for reuse.
+- Debugging notes: `mov r/m64, r64` (89) takes the source in the reg
+  field — `mov rdi, r13` is `4C 89 EF`, not `E8`; `cvttsd2si` is
+  `F2 48 0F 2C /r` (the `0F` matters). Both caught by disassembling
+  the emitted bytes with objdump.
+- Tests: `m15_while_loop_sums_and_put_line`,
+  `m15_if_elsif_else_selection`, `m15_for_reverse_loop`, `m15_exit_when`,
+  `m15_mixed_block_falls_back` (numeric loop + SELECT INTO runs the
+  interpreter). 41/41 green.

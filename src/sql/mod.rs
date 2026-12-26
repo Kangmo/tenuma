@@ -1963,6 +1963,70 @@ mod tests {
     }
 
     #[test]
+    fn m15_while_loop_sums_and_put_line() {
+        let root = "work/test-m15-while";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        let out = run_sql_with("DECLARE v_total NUMBER := 0; v_i NUMBER := 1; BEGIN WHILE v_i <= 10 LOOP v_total := v_total + v_i; v_i := v_i + 1; END LOOP; DBMS_OUTPUT.PUT_LINE(v_total); END;", &mut st);
+        assert_eq!(out, "55", "WHILE loop summing 1..=10: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn m15_if_elsif_else_selection() {
+        let root = "work/test-m15-if";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        let out = run_sql_with("DECLARE v_value NUMBER := 5; v_result NUMBER := 0; BEGIN IF v_value > 10 THEN v_result := 100; ELSIF v_value > 3 THEN v_result := 200; ELSE v_result := 300; END IF; DBMS_OUTPUT.PUT_LINE(v_result); END;", &mut st);
+        assert_eq!(out, "200", "IF/ELSIF branch: {}", out);
+        let out = run_sql_with("DECLARE v_value NUMBER := 1; v_result NUMBER := 0; BEGIN IF v_value > 10 THEN v_result := 100; ELSIF v_value > 3 THEN v_result := 200; ELSE v_result := 300; END IF; DBMS_OUTPUT.PUT_LINE(v_result); END;", &mut st);
+        assert_eq!(out, "300", "IF/ELSE branch: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn m15_for_reverse_loop() {
+        let root = "work/test-m15-for";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        let out = run_sql_with("BEGIN FOR i IN REVERSE 1..5 LOOP DBMS_OUTPUT.PUT_LINE(i); END LOOP; END;", &mut st);
+        assert_eq!(out, "5\n4\n3\n2\n1", "FOR ... REVERSE order: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn m15_exit_when() {
+        let root = "work/test-m15-exit";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        let out = run_sql_with("DECLARE v_n NUMBER := 0; BEGIN LOOP v_n := v_n + 1; EXIT WHEN v_n >= 3; END LOOP; DBMS_OUTPUT.PUT_LINE(v_n); END;", &mut st);
+        assert_eq!(out, "3", "EXIT WHEN: {}", out);
+        let out = run_sql_with("DECLARE v_n NUMBER := 0; BEGIN LOOP v_n := v_n + 1; EXIT; END LOOP; DBMS_OUTPUT.PUT_LINE(v_n); END;", &mut st);
+        assert_eq!(out, "1", "plain EXIT: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn m15_mixed_block_falls_back() {
+        let root = "work/test-m15-mixed";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        // Numeric loop plus SELECT INTO: not compilable, so the whole
+        // block runs through the interpreter and still works.
+        let out = run_sql_with("DECLARE v_sal NUMBER; v_total NUMBER := 0; v_i NUMBER := 1; BEGIN WHILE v_i <= 3 LOOP v_total := v_total + v_i; v_i := v_i + 1; END LOOP; SELECT sal INTO v_sal FROM emp WHERE id = 2; DBMS_OUTPUT.PUT_LINE(v_total + v_sal); END;", &mut st);
+        assert!(out.starts_with("206"), "mixed numeric loop + SELECT INTO: {}", out);
+        // Non-numeric declarations stay on the interpreter too.
+        let out = run_sql_with("DECLARE v_label VARCHAR2(20) := 'compiled?'; BEGIN DBMS_OUTPUT.PUT_LINE(v_label); END;", &mut st);
+        assert!(out.contains("compiled?"), "VARCHAR2 block fallback: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn surface_conditions() {
         let root = "work/test-surface-cond";
         let _ = std::fs::remove_dir_all(root);
