@@ -2112,3 +2112,14 @@ release in capture 79 matched the measured executable.
   independent processes, injected fault and exact cold contents. The
   test reads an ASCII syscall trace at the offset saved after warm-up.
   No production timing hooks or disk format changes.
+
+### 20119a6 post-commit review, 2026-12-28
+
+Reviewed 30 bidirectional graph roots including the write group, test
+helpers, control sessions, publication lock and recovery workload.
+Checked backup::copy_snapshot, serve and Engine::commit as direct
+callers. Backup and initial creation use a default snapshot and sync
+directories. Only the elected writer can reuse established slots.
+Resolved generic edges against File::open, Error::kind and iterator
+methods. Slot::map does not take part in publication. No additional
+defect found. Capture 80 shows a fresh live recovery and overlap.
