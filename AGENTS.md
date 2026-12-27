@@ -19,7 +19,7 @@ Standing Larry rules in force for this folder:
 9. Check the date (KST) before ETAs; never run two heavy build/gate processes at once;
    `pgrep` older ones first.
 10. Every source change gets a mental-trace review (all callers/callees) logged in
-    `ooo-review.md`; unresolved issues go in `ooo-issues.md` with reproduce/root cause/
+    `subject-review.md`; unresolved issues go in `subject-issues.md` with reproduce/root cause/
     solution/resolved fields.
 11. Author of record: Larry Kim (`github.com/_kangmo`). Language of record: English.
 

@@ -1,4 +1,4 @@
-# ooo-exp.md — Experience, pitfalls and known issues (Oracle DBMS Rust clone)
+# subject-exp.md — Experience, pitfalls and known issues (Oracle DBMS Rust clone)
 
 ## What worked (observed)
 
@@ -44,7 +44,7 @@
 7. **`store::parse_db`** uses a hand-written scanner (no serde) — validated round-trip but
    not fuzz-tested against nested/escaping content.
 
-## Issues ledger (ooo-issues.md cross-reference)
+## Issues ledger (subject-issues.md cross-reference)
 
 | # | Issue | Status |
 |---|-------|--------|

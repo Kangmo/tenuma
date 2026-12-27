@@ -52,7 +52,7 @@ pub fn start_server(server: &Server) {
 fn handle_conn(mut stream: TcpStream, sid: u32, _store: std::sync::Arc<Mutex<Store>>) {
     // Oracle Net is client-first: the server sends NO unsolicited greeting.
     // The old greeting made sqlplus parse it as a TNS packet → ORA-12569.
-    // (M9 RE evidence: ooo-exp.md "M9 wire format — CONFIRMED".)
+    // (M9 RE evidence: subject-exp.md "M9 wire format — CONFIRMED".)
     match read_tns_packet(&mut stream) {
         Ok(Some(pkt)) => answer_connect(&mut stream, sid, &pkt),
         Ok(None) => eprintln!("session {sid}: closed before first packet"),

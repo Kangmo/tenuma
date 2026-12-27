@@ -8,7 +8,7 @@ Oracle v0.1.2, sha256 `0c1a37c3…`), not by copying reference source.
 
 - `src/` — the `oracle` binary (see `src/main.rs`)
 - `work/` — scratch, captures (`work/shots/`), downloaded reference binary
-- `docs/` — design docs (mirrors `ooo-*.md`)
+- `docs/` — design docs (mirrors `subject-*.md`)
 
 ## Build
 

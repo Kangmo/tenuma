@@ -1,4 +1,4 @@
-# ooo-plan.md — Oracle DBMS Server Rust Clone Milestone Plan
+# subject-plan.md — Oracle DBMS Server Rust Clone Milestone Plan
 
 ## Scope
 
@@ -12,7 +12,7 @@ symbol-rich setuid ELF), REA, and live runs of the reference tools (`sqlplus`,
 
 | # | Milestone | Deliverable | Verification |
 |---|-----------|-------------|--------------|
-| M0 | Scaffold | `Cargo.toml`, `src/main.rs`, `.gitignore`, `AGENTS.md`, `ooo-req.md`, `ooo-plan.md`, data home | `cargo build --release`; `oracle --help`; 3 tests green | `5f4e6a7` |
+| M0 | Scaffold | `Cargo.toml`, `src/main.rs`, `.gitignore`, `AGENTS.md`, `subject-req.md`, `subject-plan.md`, data home | `cargo build --release`; `oracle --help`; 3 tests green | `5f4e6a7` |
 | M1 | Server + SQL engine | TCP listener 1521, greeting emit, auth handshake, query exchange, full SQL engine, file store + journal | 4 unit tests green; raw TTC client round-trip verified | `10a5936` |
 | M2 | Auth + protocol | Username/password validation, bad-credential errors, credential table | error path covered by tests; checksum gap documented | `adb6a3f` |
 | M3 | Storage + transactions | Persistent data files, journaling, COMMIT/ROLLBACK semantics | restart-persistence + rollback tests green | `62e1f1e` |
@@ -43,7 +43,7 @@ symbol-rich setuid ELF), REA, and live runs of the reference tools (`sqlplus`,
 3. Parser and storage are written from scratch in Rust (no `sqlparser`, no SQLite)
    so the clone is genuinely rebuilt, not a wrapper.
 4. REA evidence goes to `work/rea-evidence/`; symbol/disassembly facts to
-   `work/notes/`; both recorded in `ooo-exp.md`.
+   `work/notes/`; both recorded in `subject-exp.md`.
 
 ## Risks / open questions
 
