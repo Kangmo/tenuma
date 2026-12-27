@@ -321,3 +321,6 @@ Copying a live HA directory can mix generations when the writer recycles slots. 
 
 ## M39f
 Throughput measured after preparation overstated the benefit of the first parallel implementation for a one-off workload. Record per-run preparation plus execution and then take the median. Interleave old and new executables against the same immutable input when unrelated host load changes.
+
+## M40b
+Per-statement client calls would make each write a separate durable commit. A sized batch can be processed in one transaction. Bound both the payload size and statement count because even short inputs allocate full AST records. Verify every reply before a kill and the entire table contents after restarting.

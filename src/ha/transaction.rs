@@ -147,7 +147,50 @@ impl Session {
             }
             _ => {}
         }
-        match tx.apply(&stmt) {
+        let result = tx.apply(&stmt);
+        self.complete(engine, tx, explicit, result)
+    }
+
+    pub fn batch(&mut self, body: &str, workers: usize, engine: &Engine) -> String {
+        if self.aborted {
+            return "ORA-02091: transaction rolled back, issue ROLLBACK".into();
+        }
+        let explicit = self.transaction.is_some();
+        let mut tx = self
+            .transaction
+            .take()
+            .unwrap_or_else(|| Transaction::new(&engine.snapshot(), &mut self.lookups));
+        let result = (|| {
+            // Bound the number of parsed statements as well as the wire bytes.
+            const MAX_STATEMENTS: usize = 16_384;
+            let lines: Vec<_> = body
+                .lines()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .take(MAX_STATEMENTS + 1)
+                .collect();
+            if lines.len() > MAX_STATEMENTS {
+                return Err("ORA-00096: too many statements in batch".into());
+            }
+            let parsed = sql::batch::parse_batch(&lines, workers)?;
+            let plan = sql::batch::Batch::prepare(&mut tx.store, &parsed, workers)?;
+            let replies = plan.execute()?;
+            tx.dirty |= parsed
+                .iter()
+                .any(|s| !matches!(s, Statement::Select { .. }));
+            Ok(replies.join("\n"))
+        })();
+        self.complete(engine, tx, explicit, result)
+    }
+
+    fn complete(
+        &mut self,
+        engine: &Engine,
+        tx: Transaction,
+        explicit: bool,
+        result: Result<String, String>,
+    ) -> String {
+        match result {
             Err(error) => {
                 self.aborted = explicit;
                 error

@@ -285,3 +285,24 @@ has no rollback service. SQL starts with text, includes scoped thread
 creation and can roll back the full batch. Neither rate measures durable
 commit throughput. Higher worker counts did not benefit indexed C on this
 small fixture. Host scheduling affects the sub-millisecond measurements.
+
+## Durable batch correctness control
+
+Build the client and library with `cargo build --release --locked --bin oracle --lib`.
+Run `bash tests/benchmark/tpcc/check.sh` and set `trace` to the printed trace directory.
+From the repository root run the checks in order.
+
+```sh
+for n in 1 2 4; do
+    WORKERS=$n bash tests/benchmark/tpcc/durable.sh "$trace" || break
+done
+```
+
+The control validates the sequential replay against the fixture, then
+exports its exact SQL replies and table queries. A new service loads the
+fixture in one transaction. It publishes the 4,851 statements as a second
+transaction, advancing generation 2 to 3. The harness compares every
+response byte, kills its own primary with SIGKILL, starts the other member
+and compares all nine tables including 19,511 rows. All three worker counts
+passed. This checks one durable commit for the whole workload. It does
+not measure independent transaction throughput or tpmC.

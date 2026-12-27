@@ -34,7 +34,7 @@ fn main() {
         .strip_prefix("batch-")
         .map(|n| n.parse::<usize>().unwrap());
     let parsed = match mode.as_str() {
-        "text" => None,
+        "text" | "export" => None,
         _ if workers.is_some() => {
             Some(oracle_rust::sql::batch::parse_batch(&sql, workers.unwrap()).unwrap())
         }
@@ -43,7 +43,7 @@ fn main() {
                 .map(|s| Parser::new(Lexer::new(s).tokens()).parse())
                 .collect::<Vec<_>>(),
         ),
-        _ => panic!("expected text, parsed or batch-N"),
+        _ => panic!("expected text, export, parsed or batch-N"),
     };
     let batch = workers.map(|n| {
         let plan = Batch::prepare(&mut store, parsed.as_ref().unwrap(), n).unwrap();
@@ -65,14 +65,35 @@ fn main() {
     }
     let elapsed = start.elapsed();
     let mut reads = String::new();
-    for (statement, output) in sql.iter().zip(outputs) {
+    for (statement, output) in sql.iter().zip(&outputs) {
         assert!(!output.starts_with("ORA-"), "{output}");
         if statement.starts_with("SELECT ") {
-            canonical::read(&mut reads, &output);
+            canonical::read(&mut reads, output);
         }
     }
     check("reads.expected", &reads);
     check("final.expected", &canonical::snapshot(&store));
+    if mode == "export" {
+        // Dedicated untimed control for the durable CLI. Compare even
+        // affected-row counts, column headers and exact numeric formatting.
+        fs::write("replies.expected", format!("{}\n", outputs.join("\n"))).unwrap();
+        let queries: Vec<_> = store
+            .db
+            .tables
+            .iter()
+            .map(|table| format!("select * from {}", table.name))
+            .collect();
+        let mut expected = String::new();
+        for query in &queries {
+            let out = run_sql_with(query, &mut store);
+            assert!(!out.starts_with("ORA-"), "{out}");
+            expected.push_str(&out);
+            expected.push('\n');
+        }
+        fs::write("tables.sql", format!("{}\n", queries.join("\n"))).unwrap();
+        fs::write("tables.expected", expected).unwrap();
+        return;
+    }
     println!(
         "sql-{mode} prepare_ns={} elapsed_ns={} ops_s={:.2}",
         prepare.as_nanos(),

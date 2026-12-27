@@ -165,8 +165,33 @@ and then `execute()`. Use 1 to 64 workers on a resident store. The plan
 splits table-local reads, inserts and updates across scoped workers and
 returns replies in statement order. A failed worker rolls back the whole
 batch. An existing transaction can still roll back a successful batch.
-The compiler rejects joins, session-dependent expressions, foreign keys
-and other unproven dependencies before launch. The ordinary SQL entry points
-support the broader syntax. The HA wire protocol remains one statement per
-request. See [paired measurements](oracle-rust-benchmarks.md#scoped-row-undo)
+The compiler rejects joins, session-dependent expressions, foreign keys,
+CHECK constraints, defaults and other unproven dependencies before launch. The ordinary SQL entry points
+support the broader syntax. See [paired measurements](oracle-rust-benchmarks.md#parallel-parsing-and-compilation)
 for execution and preparation costs.
+
+To use the same execution path on a running HA primary, pass all statements
+to a single client invocation. Create the tables first using the regular
+client. This example uses two independent tables in a fresh HA database.
+
+```sh
+target/release/oracle --connect work/cluster <<'SQL'
+CREATE TABLE balances (id NUMBER PRIMARY KEY, balance NUMBER)
+INSERT INTO balances VALUES(1,100)
+CREATE TABLE audit_events (id NUMBER PRIMARY KEY, amount NUMBER)
+SQL
+target/release/oracle --connect work/cluster --batch-workers 2 <<'SQL'
+UPDATE balances SET balance=balance+10 WHERE id=1
+INSERT INTO audit_events VALUES(1,10)
+SELECT balance FROM balances WHERE id=1
+SQL
+```
+
+The batch client reads stdin through EOF, with one complete statement per
+line. Each request can contain up to 16,384 nonempty statements and 16 MiB.
+DDL and explicit transaction commands are outside the batch subset. SQL
+errors return a nonzero exit status. A successful write batch publishes one
+durable generation. A read-only batch uses the current snapshot. A dropped
+connection after publication can leave the client uncertain about the
+outcome. Check business keys before retrying. Assign no more workers than
+available CPUs and budget memory for private copies of modified HA tables.

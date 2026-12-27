@@ -365,3 +365,63 @@ fn live_backup_restores_only_published_data_to_new_directory() {
     let mut restarted = cluster.start("0");
     cluster.primary("0", &mut restarted).count(2);
 }
+
+#[test]
+fn native_batch_publishes_once_and_rolls_back_every_table_on_error() {
+    use std::process::Stdio;
+    let dir = Cluster::new("batch-commit");
+    let mut first = dir.start("0");
+    let mut session = dir.primary("0", &mut first);
+    session.check("create table a(id int primary key, v int)", "created");
+    session.check("create table b(id int primary key, v int)", "created");
+    session.check("status", "generation=3");
+    let batch = |text: &str| {
+        let mut command = Command::new(ORACLE)
+            .arg("--connect")
+            .arg(&dir.0)
+            .args(["--batch-workers", "4"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        command
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+        command.wait_with_output().unwrap()
+    };
+    let out=batch("insert into a values(1,7)\ninsert into b values(1,4)\nselect v from a where id=1\nselect v from b where id=1\n");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.find("7.000").unwrap() < text.find("4.000").unwrap());
+    session.check("status", "generation=4");
+    let failed = batch("update a set v=v-3 where id=1\ninsert into b values(1,8)\n");
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("ORA-00001"));
+    session.check("status", "generation=4");
+    let read = batch("select v from a where id=1\nselect v from b where id=1\n");
+    assert!(read.status.success());
+    session.check("status", "generation=4");
+    session.check("begin", "Begin");
+    let payload = "update a set v=v+10 where id=1\nupdate b set v=v-10 where id=1";
+    session.check(
+        &format!("@batch 2 {}\n{payload}", payload.len() + 1),
+        "updated",
+    );
+    session.check("select v from a where id=1", "17.000");
+    let mut other = Client::connect(&dir.0).unwrap();
+    other.check("select v from a where id=1", "7.000");
+    drop(first);
+    let mut restarted = dir.start("1");
+    let mut recovered = dir.primary("1", &mut restarted);
+    recovered.check("status", "generation=4");
+    recovered.check("select v from a where id=1", "7.000");
+    recovered.check("select v from b where id=1", "4.000");
+}

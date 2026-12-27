@@ -778,3 +778,6 @@ Traced startup option validation, source lock acquisition, typed snapshot decodi
 
 ## M39f
 Reviewed parse_batch, worker limits, chunk sizing, Worker::compile and Batch::execute. The parser uses independent token buffers and non-overlapping result slices. Statement position is preserved for uneven chunk sizes. A worker-limit or syntax error is reported before execution. A single scoped helper now drives all three stages. The caller runs the first lane. Any spawned threads are joined before returning a normal error. A worker spawn failure cannot publish a partial batch. The locality check is still authoritative for supported statements. Thread-local routine calls are outside this API.
+
+## M40b
+Traced --connect and --batch-workers into length-bounded reads and replies, Session::batch, Batch::prepare / execute, Session::complete, Transaction::finish and Engine::commit. A truncated body fails before parse and closes the connection. An explicit session keeps successful changes private, discards them on disconnect and enters the existing aborted state after a SQL error. Read-only plans cannot run volatile expressions. An implicit batch publishes one full generation after conflict checks. The caller must reconcile a lost response. Checked the standalone kill harness uses only its own child PID and private workspace.

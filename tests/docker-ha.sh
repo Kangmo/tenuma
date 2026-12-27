@@ -64,15 +64,34 @@ expect_rows() {
     rows=$(echo 'select id from t order by id' | sql)
     echo "$rows"
     test "$rows" = "$1"
+    verify_batch
 }
 kill_member() {
     echo "SIGKILL $1"
     timeout 20 docker kill --signal KILL "$1" >/dev/null
     test "$(timeout 10 docker inspect --format '{{.State.ExitCode}}' "$1")" = 137
 }
+# Verify both sides of one multi-worker publication on every successor.
+batch() {
+    timeout 12 target/release/oracle --connect "$cluster" --batch-workers 2
+}
+verify_batch() {
+    actual=$(printf '%s\n' 'select v from batch_a where id=1' 'select v from batch_b where id=1' | batch)
+    test "$actual" = '1 rows selected.
+V
+7.000000000000000
+
+1 rows selected.
+V
+4.000000000000000'
+}
 first=$(launch 0 "$1")
 primary 0
 verify_masks "$first" "$1"
+printf '%s\n' 'create table batch_a(id int primary key,v int)' \
+    'create table batch_b(id int primary key,v int)' | sql
+printf '%s\n' 'insert into batch_a values(1,7)' 'insert into batch_b values(1,4)' | batch
+verify_batch
 # A single member must recover using only its local disk, with no standby.
 if test "$#" -eq 1; then
     query='select * from accounts order by id'
@@ -130,6 +149,7 @@ $head_before"
     primary 0
     verify_masks "$first" "$1"
     test "$(echo STATUS | sql)" = "$head_before"
+    verify_batch
     echo "$query" | sql >"$dir/restart.log"
     cat "$dir/restart.log"
     test "$(cat "$dir/restart.log")" = "$committed"
@@ -146,6 +166,7 @@ Commit'
     echo "$query" | sql >"$dir/second-restart.log"
     cat "$dir/second-restart.log"
     test "$(cat "$dir/second-restart.log")" = "$recovered"
+    verify_batch
     echo 'PASS single-node recovery, open transaction discarded and acknowledged commits retained'
     exit 0
 fi

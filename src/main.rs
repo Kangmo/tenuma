@@ -5,6 +5,7 @@ use std::io::{self, BufRead};
 const USAGE: &str = "Usage: oracle [-srvr | --sql] [-l port] [--memory | -d dir] [--numa policy]
   --ha DIR --member N  run HA member 0 or 1 on a shared local directory
   --connect DIR       SQL session with current HA primary
+  --batch-workers N   send stdin as one atomic SQL batch with --connect
   --backup DIR --to NEW   copy one committed HA snapshot to a new directory
   --restore DIR --to NEW  restore a snapshot into a new HA directory
   -srvr, -server      start the TNS listener (default)
@@ -21,6 +22,7 @@ fn run() -> io::Result<()> {
     let mut cluster = None;
     let mut member = None;
     let mut connect = None;
+    let mut workers = None;
     let mut port = None;
     let mut directory = None;
     let mut memory = false;
@@ -40,6 +42,9 @@ fn run() -> io::Result<()> {
             "--to" if destination.is_none() => destination = Some(value()?),
             "--ha" => cluster = Some(value()?),
             "--member" => member = Some(value()?.parse::<u8>().map_err(io::Error::other)?),
+            "--batch-workers" if workers.is_none() => {
+                workers = Some(value()?.parse::<usize>().map_err(io::Error::other)?)
+            }
             "--connect" => connect = Some(value()?),
             "--sql" => local = true,
             "--memory" => memory = true,
@@ -55,6 +60,7 @@ fn run() -> io::Result<()> {
     }
     let ha_mode = cluster.is_some() || connect.is_some() || copy.is_some();
     if memory && directory.is_some()
+        || workers.is_some() && connect.is_none()
         || local && (server || port.is_some())
         || cluster.is_some() != member.is_some()
         || cluster.is_some() && connect.is_some()
@@ -65,7 +71,10 @@ fn run() -> io::Result<()> {
         return Err(io::Error::other("conflicting startup options"));
     }
     if let Some(path) = connect {
-        return ha::connect(path.as_ref());
+        return match workers {
+            Some(n) => ha::connect_batch(path.as_ref(), n),
+            None => ha::connect(path.as_ref()),
+        };
     }
     eprintln!("oracle: NUMA {}", numa::configure(&policy)?);
     if let (Some((operation, source)), Some(dest)) = (copy, destination) {

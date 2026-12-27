@@ -1,7 +1,9 @@
 // Single-host failover. All members must see the same local directory,
 // kernel locks and socket. Only the lock holder may publish or listen.
 mod backup;
+mod wire;
 pub use backup::copy_snapshot;
+pub use wire::{connect, connect_batch};
 mod storage;
 mod transaction;
 
@@ -147,30 +149,14 @@ fn handle(stream: UnixStream, engine: &Engine) -> io::Result<()> {
         if count as u64 > MAX_REQUEST || !line.ends_with('\n') {
             return Err(io::Error::other("oversized or incomplete request"));
         }
-        let result = session.execute(line.trim(), engine);
+        let result = if let Some(header) = line.strip_prefix("@batch ") {
+            let (workers, body) = wire::read_batch(header, &mut input)?;
+            session.batch(&body, workers, engine)
+        } else {
+            session.execute(line.trim(), engine)
+        };
         let socket = input.get_mut();
         socket.write_all(&(result.len() as u64).to_be_bytes())?;
         socket.write_all(result.as_bytes())?;
     }
-}
-
-pub fn connect(root: &Path) -> io::Result<()> {
-    let mut socket = UnixStream::connect(root.join("primary.sock"))?;
-    let mut out = io::stdout().lock();
-    for line in io::stdin().lock().lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        writeln!(socket, "{line}")?;
-        let mut length = [0; 8];
-        socket.read_exact(&mut length)?;
-        let size = u64::from_be_bytes(length);
-        if io::copy(&mut (&socket).take(size), &mut out)? != size {
-            return Err(io::Error::other("incomplete response"));
-        }
-        writeln!(out)?;
-        out.flush()?;
-    }
-    Ok(())
 }
