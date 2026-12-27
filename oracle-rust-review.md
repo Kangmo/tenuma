@@ -2628,3 +2628,16 @@ I42 are pre-existing and do not depend on the optimization.
   alias a live replacement. Existing file I/O failure semantics
   remain outside replicated crash guarantees. I42 covers standalone
   catalog restoration. I43 covers the measured throughput decline.
+
+### M39ac3a — e69371a post-commit review
+
+Reindexed src and tests and checked 43 graph roots. Traced the two
+callers of the native statement dispatcher and checked macro-bound
+statement arms manually. The graph treats matches! in needs_snapshot
+as a column comparison. The source is a statement-kind guard, with
+no expression execution. Both HA and local commit validate before
+writing. A detached candidate is never externally visible on failed
+validation. Explicit SQL keeps the existing private view, with
+independent rollback and repair tests. No new correctness defect
+found. Verified the measured release and capture 95. I42 and I43
+remain open.
