@@ -600,3 +600,18 @@ Mental trace:
 - `src/sql/mod.rs`: exec arms register/drop synonyms and types in the
   session `Db`, and rename tables/columns in place.
 - Tests: `m17_synonym_type_rename`. 54/54 green.
+
+## M17e — NEXT_DAY, LAST_DAY, CONVERT, XMLAGG, CORR, REGR_* (2026-12-27)
+
+- `src/sql/parser.rs`: NEXT_DAY, LAST_DAY, CONVERT, CORR, XMLAGG and
+  the REGR_* family added to KNOWN_FUNCTIONS.
+- `src/sql/mod.rs`: `NEXT_DAY` (strictly next occurrence, full and
+  abbreviated weekday names, via days_from_civil/civil_from_days) and
+  `LAST_DAY` (month-end via days_in_month); `CONVERT` returns the
+  text unchanged (charset conversion is a documented no-op);
+  `eval_regression` computes CORR and REGR_COUNT/AVGX/AVGY/SLOPE/
+  INTERCEPT/R2/SXX/SYY/SXY over (y, x) numeric pairs skipping
+  NULL/non-numeric rows; `XMLAGG` concatenates non-NULL values
+  (XMLType rendering is out of scope for the clone). All regression
+  names added to `is_agg`.
+- Tests: `m17_date_convert_and_regression_functions`. 55/55 green.

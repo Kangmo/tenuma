@@ -116,6 +116,17 @@ pub fn like_match(pattern: &str, value: &str, esc: Option<char>) -> bool {
     prev[v.len()]
 }
 
+/// Howard Hinnant's days_from_civil — (y, m, d) -> days since 1970-01-01.
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y_adj = if m <= 2 { y - 1 } else { y };
+    let era = y_adj.div_euclid(400);
+    let yoe = y_adj.rem_euclid(400);
+    let mp = (m as i64 + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
 /// Howard Hinnant's civil_from_days — days since Unix epoch -> (y, m, d).
 fn civil_from_days(z0: i64) -> (i64, u32, u32) {
     let z = z0 + 719468;
@@ -507,6 +518,37 @@ pub fn eval_call(name: &str, args: &[Expr], row: &RowCtx) -> Value {
                 _ => Value::Null,
             }
         }
+        "NEXT_DAY" => {
+            let (date, day) = (args.get(0).map(|e| eval(e, row)), args.get(1).map(|e| eval(e, row)));
+            match (date, day) {
+                (Some(Value::Text(t)), Some(Value::Text(day_name))) => {
+                    let (y, m, d) = match parse_ymd(&t) { Some(v) => v, None => return Value::Null };
+                    let want: i64 = match day_name.to_uppercase().as_str() {
+                        "SUN" | "SUNDAY" => 0, "MON" | "MONDAY" => 1, "TUE" | "TUESDAY" => 2,
+                        "WED" | "WEDNESDAY" => 3, "THU" | "THURSDAY" => 4,
+                        "FRI" | "FRIDAY" => 5, "SAT" | "SATURDAY" => 6, _ => return Value::Null,
+                    };
+                    // 1970-01-01 was a Thursday (weekday 4, Sunday = 0).
+                    let days = days_from_civil(y, m, d);
+                    let current = (days.rem_euclid(7) + 4) % 7;
+                    let delta = (want - current).rem_euclid(7);
+                    let target = days + if delta == 0 { 7 } else { delta };
+                    let (ny, nm, nd) = civil_from_days(target);
+                    Value::Text(format!("{:04}-{:02}-{:02}", ny, nm, nd))
+                }
+                _ => Value::Null,
+            }
+        }
+        "LAST_DAY" => match args.get(0).map(|e| eval(e, row)) {
+            Some(Value::Text(t)) => match parse_ymd(&t) {
+                Some((y, m, _)) => Value::Text(format!("{:04}-{:02}-{:02}", y, m, days_in_month(y, m))),
+                None => Value::Null,
+            },
+            _ => Value::Null,
+        },
+        // Charset conversion is a no-op in this clone: the text is returned
+        // unchanged (both charsets are treated as UTF-8).
+        "CONVERT" => args.get(0).map(|e| eval(e, row)).unwrap_or(Value::Null),
         "ADD_MONTHS" => {
             let (date, months) = (args.get(0).map(|e| eval(e, row)), args.get(1).map(|e| eval(e, row)));
             match (date, months) {
@@ -608,7 +650,50 @@ pub fn eval_call(name: &str, args: &[Expr], row: &RowCtx) -> Value {
     }
 }
 
-pub fn is_agg(name: &str) -> bool { matches!(name, "COUNT" | "SUM" | "AVG" | "MIN" | "MAX" | "STDDEV" | "VARIANCE" | "MEDIAN" | "LISTAGG") }
+pub fn is_agg(name: &str) -> bool { matches!(name, "COUNT" | "SUM" | "AVG" | "MIN" | "MAX" | "STDDEV" | "VARIANCE" | "MEDIAN" | "LISTAGG" | "CORR" | "REGR_COUNT" | "REGR_AVGX" | "REGR_AVGY" | "REGR_SLOPE" | "REGR_INTERCEPT" | "REGR_R2" | "REGR_SXX" | "REGR_SYY" | "REGR_SXY" | "XMLAGG") }
+
+/// Regression aggregates over (y, x) numeric pairs, skipping rows where
+/// either side is NULL or non-numeric. REGR_COUNT counts usable pairs.
+fn eval_regression(name: &str, args: &[Expr], rows: &[Vec<Value>], cols: &[Column], tables: &[String]) -> Value {
+    if args.len() < 2 { return Value::Null; }
+    let mut pairs: Vec<(f64, f64)> = Vec::new();
+    for r in rows {
+        let y = eval(&args[0], &RowCtx::new(cols, r, tables));
+        let x = eval(&args[1], &RowCtx::new(cols, r, tables));
+        if let (Some(yv), Some(xv)) = (as_f64(&y), as_f64(&x)) { pairs.push((yv, xv)); }
+    }
+    let n = pairs.len() as f64;
+    if name == "REGR_COUNT" { return Value::Int(pairs.len() as i64); }
+    if pairs.is_empty() { return Value::Null; }
+    let (sum_y, sum_x): (f64, f64) = pairs.iter().fold((0.0, 0.0), |(sy, sx), (y, x)| (sy + y, sx + x));
+    let (sum_yy, sum_xx, sum_xy): (f64, f64, f64) = pairs.iter().fold((0.0, 0.0, 0.0), |(syy, sxx, sxy), (y, x)| (syy + y * y, sxx + x * x, sxy + x * y));
+    let sxx = sum_xx - sum_x * sum_x / n;
+    let syy = sum_yy - sum_y * sum_y / n;
+    let sxy = sum_xy - sum_x * sum_y / n;
+    match name {
+        "REGR_AVGX" => Value::Float(sum_x / n),
+        "REGR_AVGY" => Value::Float(sum_y / n),
+        "REGR_SXX" => Value::Float(sxx),
+        "REGR_SYY" => Value::Float(syy),
+        "REGR_SXY" => Value::Float(sxy),
+        "REGR_SLOPE" => if sxx == 0.0 { Value::Null } else { Value::Float(sxy / sxx) },
+        "REGR_INTERCEPT" => {
+            if sxx == 0.0 { Value::Null } else { Value::Float(sum_y / n - (sxy / sxx) * (sum_x / n)) }
+        }
+        "REGR_R2" | "CORR" => {
+            if sxx == 0.0 || syy == 0.0 { Value::Null }
+            else {
+                let corr = sxy / (sxx * syy).sqrt();
+                Value::Float(if name == "CORR" { corr } else { corr * corr })
+            }
+        }
+        _ => Value::Null,
+    }
+}
+
+fn as_f64(v: &Value) -> Option<f64> {
+    match v { Value::Int(i) => Some(*i as f64), Value::Float(f) => Some(*f), _ => None }
+}
 
 /// Aggregate evaluation over a group of rows. COUNT(*) is detected via the
 /// Lit(Text("*")) argument the parser emits for `COUNT(*)`.
@@ -616,6 +701,18 @@ pub fn eval_agg(name: &str, args: &[Expr], distinct: bool, rows: &[Vec<Value>], 
     let cell = |r: &Vec<Value>, e: &Expr| eval(e, &RowCtx::new(cols, r, tables));
     if name == "COUNT" && (args.is_empty() || matches!(args.get(0), Some(Expr::Lit(Value::Text(s))) if s == "*")) {
         return Value::Int(rows.len() as i64);
+    }
+    if matches!(name, "CORR" | "REGR_COUNT" | "REGR_AVGX" | "REGR_AVGY" | "REGR_SLOPE" | "REGR_INTERCEPT" | "REGR_R2" | "REGR_SXX" | "REGR_SYY" | "REGR_SXY") {
+        return eval_regression(name, args, rows, cols, tables);
+    }
+    if name == "XMLAGG" {
+        if args.is_empty() { return Value::Null; }
+        let values: Vec<String> = rows.iter()
+            .map(|r| eval(&args[0], &RowCtx::new(cols, r, tables)))
+            .filter(|v| !v.is_null())
+            .map(|v| v.to_text())
+            .collect();
+        return Value::Text(values.join(""));
     }
     if args.is_empty() { return Value::Null; }
     // Non-NULL values of the argument, deduplicated when DISTINCT.
@@ -2787,6 +2884,33 @@ mod tests {
         assert!(out.contains("renamed"), "rename column: {}", out);
         let out = crate::sql::run_sql_with("SELECT id, salary FROM employees ORDER BY id", &mut st);
         assert!(out.contains("salary") || out.contains("SALARY"), "renamed column: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn m17_date_convert_and_regression_functions() {
+        let root = "work/test-m17-functions";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        // 2024-01-01 was a Monday; NEXT_DAY for Tuesday is the next day.
+        let out = crate::sql::run_sql_with("SELECT NEXT_DAY(DATE '2024-01-01', 'TUE') FROM DUAL", &mut st);
+        assert!(out.contains("2024-01-02"), "next_day: {}", out);
+        // Same weekday rolls forward a full week.
+        let out = crate::sql::run_sql_with("SELECT NEXT_DAY(DATE '2024-01-01', 'MON') FROM DUAL", &mut st);
+        assert!(out.contains("2024-01-08"), "next_day same weekday: {}", out);
+        let out = crate::sql::run_sql_with("SELECT LAST_DAY(DATE '2024-02-10') FROM DUAL", &mut st);
+        assert!(out.contains("2024-02-29"), "last_day leap: {}", out);
+        let out = crate::sql::run_sql_with("SELECT CONVERT('hello', 'UTF8', 'US7ASCII') FROM DUAL", &mut st);
+        assert!(out.contains("hello"), "convert: {}", out);
+        // Regression over y = 2x + 1: slope 2, intercept 1, R2 1.
+        crate::sql::run_sql_with("CREATE TABLE pts (x NUMBER, y NUMBER)", &mut st);
+        for (x, y) in [(1, 3), (2, 5), (3, 7), (4, 9)] {
+            crate::sql::run_sql_with(&format!("INSERT INTO pts VALUES ({}, {})", x, y), &mut st);
+        }
+        let out = crate::sql::run_sql_with("SELECT REGR_SLOPE(y, x), REGR_INTERCEPT(y, x), REGR_COUNT(y, x), REGR_R2(y, x), CORR(y, x) FROM pts", &mut st);
+        assert!(out.contains("2.000000") && out.contains("1.000000") && out.contains(" 4 |"), "regression: {}", out);
+        let out = crate::sql::run_sql_with("SELECT XMLAGG(name) FROM (SELECT 'a' AS name FROM DUAL UNION ALL SELECT 'b' FROM DUAL)", &mut st);
+        assert!(out.contains("ab"), "xmlagg: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
 
