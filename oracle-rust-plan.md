@@ -1022,3 +1022,34 @@ changes separately from the gains on warehouse statements.
   snapshots and execution deadlines still need resource limits.
   Durable writer contention, PL/SQL compatibility, physical multi-node
   scaling and recovery from loss of the shared host remain open.
+
+#### M39ac2b — Inline the checked numeric call
+
+- EXISTS / GAP. The 246af59 prepared expression passes two stack
+  arguments on every numeric visit. The compact-metadata experiment
+  did not consistently improve the row controls. Forced inlining
+  improved both placements against a matched scratch build.
+- COMPOSITION / GAP. Reuse Prepared::evaluate and inline only that
+  private implementation. Check the old release for an out-of-line call
+  before changing source. Run the same test and row controls on the
+  actual optimized release. Verify both wide and narrow numbers, NULL,
+  typed fallback, oversize frames, rollback, durable replay and the
+  mapped reply protocol. Retain only a measured improvement.
+
+M39ac2b EXISTS / HAVE for the checked numeric fast path, both release
+placements, typed exits, the two reply modes and crash recovery. The
+retained helper no longer costs an additional call per numeric row.
+
+- M39ac2c EXISTS / GAP. Profile the ORDER_LINE group after inlining
+  and separate staging, constraints, output and undo before changing
+  work assignment. Repeat the variable four-worker placement with CPU
+  scheduling diagnostics. Preserve dependency and error order.
+- M40d2 COMPOSITION / GAP. Bound intermediate allocations and retained
+  snapshots, add safe deadlines and address independent durable writer
+  contention. Per-host failover does not protect against host loss.
+  PL/SQL coverage, physical multi-socket qualification and storage
+  failure testing remain open.
+- I15 EXISTS / HAVE for the original ordering baseline. I16 and I17
+  EXISTS / GAP for the owned full update and standalone formatter.
+  Compare owned and borrowed execution in the same binary before
+  deciding whether to change reply ownership.

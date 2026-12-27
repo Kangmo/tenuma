@@ -1419,3 +1419,15 @@ leave binder scratch reusable or empty. Where graph edges stop at
 typed aliases or native callbacks, followed Program::with_inputs,
 Worker::compile, Plan::run and Update::execute directly. No further
 correctness defect found. I15–I17 retain the timing observations.
+
+### M39ac2b pre-commit
+
+Inspected Prepared::evaluate, run and run_bound, PreparedExpr::with_inputs
+and eval_jit. The only change asks the compiler to inline the numeric
+helper. Both callers keep the same owned frame or checked subslice,
+schema slots and result type. Every early return remains before the
+native call or before conversion of an inadmissible result. The
+generated function pointer remains live through its Arc. Neither the
+numeric ABI nor the provenance or length of its arguments changes.
+The diagnostic assembly check first found a call instruction in each
+of the two mutually exclusive branches. Each row takes at most one.

@@ -348,6 +348,9 @@ impl Prepared {
         Self::evaluate(&self.compiled, self.result_type, &self.slots, frame, row)
     }
 
+    // The numeric ABI is called for every candidate. Keep the frame and
+    // bound slots in the caller to avoid spilling arguments onto the stack.
+    #[inline(always)]
     fn evaluate(
         compiled: &Code,
         result_type: NumType,

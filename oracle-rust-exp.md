@@ -675,3 +675,15 @@ two-column projection, sixteen statements invoke the numeric predicate
 checks and the numeric helper spills two arguments onto the stack.
 Keep the full-scan control separate from the statement-heavy workload
 and measure each candidate before attributing the slowdown. See I16.
+
+Passing two slices and the result type to a separate helper introduced
+stack arguments on x86-64. Combining metadata into a single object
+removed those arguments but did not consistently improve the trial.
+The same source built in a diagnostic crate also timed differently from
+the actual release. Validate any inlining decision in the shipping
+build and keep the typed and numeric exits intact.
+
+The historical owned update lost all pairs against 728d127 while the
+borrowed update beat the recent releases. The older runner calls execute
+and the newer runner calls execute_into. Compare like ownership first.
+Use both entry points within one executable to isolate the remaining gap.

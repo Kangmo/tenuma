@@ -265,3 +265,36 @@ from code placement before attributing the change. Resolved no.
   numeric dispatch and binding while preserving the frame length check.
   Include ordered, NULL, wide integer, fractional and missing inputs.
   Resolved no.
+
+### M39ac2b controlled retest
+
+The additional full-scan regression introduced in 246af59 is resolved.
+Repeat 30 alternating pairs at 1,024 rows on each of CPUs 2 and 44.
+The numeric path had added a non-inlined helper with stack arguments
+in every predicate. Inlining the checked implementation restored both
+cold and warm projection beyond 20c2ace on both CPUs. Ordered reads and
+updates also improved. Grouping metadata alone was insufficient.
+The older I15, I16 and I17 baselines differ. Standalone formatting was
+0.58% and 7.24% slower than 246af59 but 13.85% and 13.65% faster than
+20c2ace. Keep these historical issues open for controlled comparison
+with the original baselines.
+
+### Historical controls after M39ac2b
+
+Repeat the [original row controls](oracle-rust-benchmarks.md#original-row-controls)
+using the exact original caller API, thirty rounds per CPU. Rebuild the
+unchanged 728d127 runner with the current release library to test owned
+strings and use the current unmetered cost runner for borrowed output.
+
+- I15 resolved for the original ordered first-row fixture. The checked
+  numeric call now runs inline. Against 401cbff the owned result took
+  7.28% and 7.58% less time, winning all 60 pairs.
+- I16 projection recovered. Against 728d127, owned cold projection
+  took 10.44% and 11.13% less time. Borrowed projection also improved
+  against b1c292d. The owned update still took 7.68% and 7.74% longer
+  against 728d127 in spite of faster borrowed updates versus 20c2ace.
+  Resolved no for the update. Compare both entry points in one binary
+  and isolate reply ownership, staging and code placement.
+- I17 remains open. Standalone format took 4.72% and 3.97% longer than
+  b1c292d, losing 23 of 30 pairs on each CPU. The input was materialized
+  before the timer. Isolate writer placement and conversion separately.

@@ -2308,3 +2308,191 @@ concurrent clients write to the same warehouse.
 
 The volatile prepared speedup does not resolve durable writer contention.
 More concurrent writers produced additional retries and long tails.
+
+## Inline numeric dispatch and local client verification, 2026-12-27
+
+A scan of 1,024 matching rows across sixteen two-column statements
+evaluates the predicate 16,384 times. In the 246af59 release,
+PreparedExpr::with_inputs passed two arguments on the stack at each
+numeric call. Both its local and shared branches called the same
+out-of-line helper. Grouping immutable metadata into a single object
+reduced argument count but gave mixed results in a scratch build.
+Forcing the checked numeric helper inline improved the four prepared
+phases on both CPUs versus an otherwise identical scratch control.
+This experiment rotated the three scratch variants and two actual
+releases over 200 fresh processes. Their absolute timings differed, so
+the acceptance test uses the release binaries separately.
+
+The release caller now invokes the generated numeric entry directly.
+The frame-length check, typed native exits and private argument storage
+are unchanged. At one and four workers trace A still allocated 9,382
+and 9,416 objects at bind and freed 6,068 and 6,103 in execution.
+The execution traces contained 24 and 97 system calls and no executable
+publications. Warm projection used 977 bytes in nine allocations with
+no growth.
+
+### Full scans
+
+Each comparison used 30 alternating pairs per CPU and reference version.
+The first two columns of changes compare elapsed time with 246af59.
+The other two use the older 20c2ace build to check for recovery of the
+regression from the preceding section. Negative is faster. All values
+are paired medians at 1,024 rows.
+
+| Operation | CPU 2 vs 246af59 | CPU 44 vs 246af59 | CPU 2 vs 20c2ace | CPU 44 vs 20c2ace |
+|---|---:|---:|---:|---:|
+| Standalone format | +0.58% | +7.24% | −13.85% | −13.65% |
+| Ordered first row | −12.30% | −12.43% | −9.97% | −10.38% |
+| Cold projection | −14.65% | −13.13% | −2.34% | −2.23% |
+| Reused projection | −15.83% | −16.09% | −5.44% | −6.95% |
+| Full update | −18.49% | −17.82% | −16.23% | −15.81% |
+
+Each prepared phase won every pair versus 246af59. Against 20c2ace,
+cold projection won 22 and 24 of 30 pairs. Reused projection won
+29 on each CPU. Ordered reads and updates won all pairs. The standalone
+format phase receives materialized rows and does not invoke the numeric
+JIT. Its change against 246af59 remains unexplained. See I17.
+
+### Matched execution
+
+Use the two frozen seeds, the same worker placements and the unchanged
+Clang C executables and timing boundaries from the preceding section.
+Compare the inlined release with 246af59. The table shows medians in
+mixed requests/s, paired changes, wins and the separate SQL preparation
+and execution times. Ratio is indexed C throughput divided by SQL.
+
+| Seed | Workers | CPU | Previous SQL | Current SQL | Change | Wins | Prepare ms | Execute ms | Scan C | Indexed C | Ratio |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 201,799 | 204,310 | +2.04% | 12/15 | 23.494 | 2.937 | 220,110 | 1,144,488 | 5.60× |
+| A | 1 | 44 | 205,658 | 207,827 | +0.96% | 11/15 | 23.076 | 2.887 | 226,886 | 1,181,054 | 5.68× |
+| A | 2 | 2 | 291,461 | 295,179 | +1.48% | 11/15 | 16.973 | 2.033 | 306,096 | 1,003,103 | 3.40× |
+| A | 2 | 44 | 292,766 | 297,552 | +1.28% | 15/15 | 16.419 | 2.016 | 289,850 | 1,033,914 | 3.47× |
+| A | 4 | 2 | 461,231 | 474,441 | +1.22% | 11/15 | 12.903 | 1.265 | 270,586 | 717,111 | 1.51× |
+| A | 4 | 44 | 502,372 | 514,793 | +2.78% | 13/15 | 11.793 | 1.166 | 308,080 | 948,723 | 1.84× |
+| B | 1 | 2 | 203,048 | 206,781 | +1.82% | 11/15 | 23.615 | 2.902 | 215,678 | 1,153,638 | 5.58× |
+| B | 1 | 44 | 206,903 | 208,289 | +0.28% | 12/15 | 23.069 | 2.881 | 221,892 | 1,193,600 | 5.73× |
+| B | 2 | 2 | 293,590 | 296,403 | +1.09% | 11/15 | 16.931 | 2.024 | 301,078 | 1,003,103 | 3.38× |
+| B | 2 | 44 | 294,791 | 297,894 | +0.98% | 11/15 | 16.640 | 2.014 | 327,984 | 1,041,699 | 3.50× |
+| B | 4 | 2 | 488,995 | 489,940 | +1.39% | 8/15 | 12.476 | 1.225 | 277,150 | 717,086 | 1.46× |
+| B | 4 | 44 | 510,366 | 517,448 | +1.75% | 12/15 | 11.735 | 1.160 | 336,642 | 940,187 | 1.82× |
+
+The new build won 138 of 180 pairs with a 1.25% median paired gain.
+The four-worker rates span 474,441–517,448 for SQL and 717,086–948,723
+for indexed C. The C advantage is 1.46–1.84× within each matching cell.
+These numbers exclude parsing, binding and compilation for SQL. They
+also exclude durable publication. The typed C reference has less work
+per request. It leaves out SQL reply formatting and undo.
+
+### Direct shared-memory client
+
+This retest uses the release HA binary and the persistent direct client
+from the [shared reply experiment](#native-shared-reply-service-2026-12-27).
+The client allocates a reusable receive buffer only for socket payloads.
+For a mapped reply it reads the eight-byte header, validates the size,
+checksums a view of the read-only mapping, releases that view and sends
+the acknowledgement. It allocates no private payload buffer. The server
+still copies the completed reply into one connection-private 2 MiB slot.
+This copy keeps speculative worker data out of the client mapping.
+
+The numbers include the actual SQL query and consumption of all bytes.
+Each pair alternates the two connections. The server uses CPU 2.
+Times are median µs per request. Negative paired change is faster.
+
+| Bytes | Client CPU | Repeats | Stream µs | Negotiated µs | Paired change | Negotiated wins |
+|---:|---:|---:|---:|---:|---:|---:|
+| 6,020 | 3 | 256 | 28.47 | 28.55 | +0.25% | 5/15 |
+| 6,020 | 44 | 256 | 33.49 | 33.70 | −0.22% | 8/15 |
+| 96,036 | 3 | 128 | 65.47 | 52.51 | −19.80% | 15/15 |
+| 96,036 | 44 | 128 | 76.53 | 66.36 | −13.21% | 15/15 |
+| 384,084 | 3 | 48 | 194.05 | 139.71 | −28.01% | 15/15 |
+| 384,084 | 44 | 48 | 214.32 | 183.82 | −14.29% | 15/15 |
+| 1,536,277 | 3 | 24 | 1,839.18 | 1,688.61 | −8.38% | 15/15 |
+| 1,536,277 | 44 | 24 | 1,865.80 | 1,805.36 | −3.21% | 15/15 |
+
+All 90 eligible pairs favored the mapping. Both connections carried the
+6,020-byte control inline. This direct client consumes data in place.
+For CLI output through pipes the earlier splice comparison still applies.
+
+### Balanced SQL repeat
+
+The two releases take turns launching first. There are 30 pairs per
+configuration and 720 fresh processes.
+
+| Seed | Workers | CPU | Previous SQL | Current SQL | Paired change | Wins |
+|---|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 205,316 | 208,185 | +1.43% | 27/30 |
+| A | 1 | 44 | 208,106 | 210,427 | +1.25% | 26/30 |
+| A | 2 | 2 | 293,152 | 299,421 | +1.85% | 24/30 |
+| A | 2 | 44 | 294,703 | 300,211 | +1.98% | 28/30 |
+| A | 4 | 2 | 479,882 | 499,998 | +3.27% | 19/30 |
+| A | 4 | 44 | 508,744 | 512,448 | +1.37% | 21/30 |
+| B | 1 | 2 | 207,272 | 207,849 | +0.59% | 22/30 |
+| B | 1 | 44 | 207,660 | 208,845 | +0.49% | 22/30 |
+| B | 2 | 2 | 295,522 | 299,575 | +0.85% | 21/30 |
+| B | 2 | 44 | 296,681 | 301,084 | +1.10% | 25/30 |
+| B | 4 | 2 | 398,103 | 363,076 | -0.09% | 15/30 |
+| B | 4 | 44 | 502,462 | 516,613 | +3.02% | 22/30 |
+
+Pooling the 120 pairs per worker count gives +0.98%, +1.51% and +1.87%
+with 97, 98 and 77 wins. Seed B on CPUs 2–5 was inconclusive at four
+workers. It split 15–15 and lost 0.09% in paired throughput. Its
+separate medians were 398,103 and 363,076. The middle half of runs
+ranged from 298,254 to 463,095 before and 233,634 to 477,236 after.
+The comparable current range on CPUs 44–47 was 501,041 to 520,527.
+Timing varied in preparation as well. These measurements do not
+establish why the spread increased. No trials were removed.
+
+### Independent durable retest
+
+Each configuration ran 400 write transactions and 200 reads, checked all
+replies, killed the primary with a further uncommitted write and verified
+all nine tables after promotion and cold restart at generation
+402. The following rates include the transaction work, synchronous
+publication and serialization retries. Each entry is one run. The
+concurrent clients write to the same warehouse.
+
+| Seed | Clients | Requests/s | Serialization conflicts | p99 ms |
+|---|---:|---:|---:|---:|
+| A | 1 | 45.73 | 0 | 44.7 |
+| A | 2 | 43.50 | 315 | 261.8 |
+| A | 4 | 42.83 | 771 | 550.3 |
+| B | 1 | 44.16 | 0 | 45.7 |
+| B | 2 | 37.13 | 309 | 345.5 |
+| B | 4 | 30.87 | 845 | 615.9 |
+
+The volatile prepared speedup does not resolve durable writer contention.
+More concurrent writers produced additional retries and long tails.
+
+### Original row controls
+
+The original 401cbff and 728d127 runners use the same source and
+require independently owned strings. Rebuilt that exact runner against
+the current release library. Compare b1c292d to the current runner
+using borrowed results. The standalone format fixture is identical
+in those two versions and takes materialized rows. Rotate the five
+executables over thirty rounds in both directions per CPU, check the
+actual outputs and compare each old binary with the current binary
+using the same API. Times are median ns per operation at 1,024 rows.
+Change is the median paired elapsed change. Negative is faster.
+
+| CPU | Operation | Baseline | Runner | Previous ns | Current ns | Change | Wins |
+|---:|---|---|---|---:|---:|---:|---:|
+| 2 | prepared_first | 401cbff | owned | 31,995 | 29,631 | -7.28% | 30/30 |
+| 2 | prepared_project | 728d127 | owned | 52,673 | 47,115 | -10.44% | 29/30 |
+| 2 | prepared_update | 728d127 | owned | 53,337 | 57,407 | +7.68% | 0/30 |
+| 2 | prepared_project | b1c292d | borrowed | 56,598 | 48,970 | -11.92% | 24/30 |
+| 2 | prepared_reuse | b1c292d | borrowed | 55,498 | 45,539 | -16.72% | 29/30 |
+| 2 | format | b1c292d | borrowed | 8,940 | 9,437 | +4.72% | 7/30 |
+| 44 | prepared_first | 401cbff | owned | 31,999 | 29,769 | -7.58% | 30/30 |
+| 44 | prepared_project | 728d127 | owned | 52,965 | 47,063 | -11.13% | 30/30 |
+| 44 | prepared_update | 728d127 | owned | 53,495 | 57,596 | +7.74% | 0/30 |
+| 44 | prepared_project | b1c292d | borrowed | 54,754 | 49,729 | -8.86% | 23/30 |
+| 44 | prepared_reuse | b1c292d | borrowed | 52,913 | 46,078 | -8.59% | 30/30 |
+| 44 | format | b1c292d | borrowed | 8,822 | 9,265 | +3.97% | 7/30 |
+
+I15 recovered in all 60 pairs. The projection part of I16 also
+recovered, including the owned API. The owned full update lost every
+pair against 728d127, even though the borrowed update improved against
+both recent releases. Rebuilding the caller changes both the output
+ownership and the executable layout. Isolate those before attributing
+the difference. I17 remains slower on both CPUs against b1c292d.
