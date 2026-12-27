@@ -1988,3 +1988,11 @@ See I28 for the repeatable single-worker cost.
   rows, the wire format or the persistence format. The unit checks
   compare exact variants and values and exercise both routes to
   publication. The size limit is specific to the x86-64 build.
+
+Post-commit 74fc78a. Reviewed 45 entries after indexing source and
+tests. The index flattens the two inline test names into sql.prepared.
+Resolved both by their recorded identifiers. Followed both kernel
+calls through the actual emitter and direct worker callbacks. No
+lifetime, bounds or error-publication defect was found. The compiler
+emitted an extra tag check on shared calls. I16 and M39ac2k track
+the warmed scan regression.
