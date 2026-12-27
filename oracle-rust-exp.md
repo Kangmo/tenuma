@@ -249,3 +249,8 @@ interaction the client expects. Live `oracle -srvr` capture is a dead end
 - A 3×4 NATURAL join yielded 12 rows and USING (id,k) could compare R.ID with R.ID → parser trace showed an alias swallowing NATURAL and tables.last() already naming the RHS → reserve NATURAL and identify the preceding table. Check exact row pairs rather than presence of labels.
 - Empty join or SAMPLE 0 yielded the primary table → Scan treated an empty materialized input as a missing one → pass the existing Seed operation. NULL pairs joined through text rendering → reject NULL keys before comparing.
 - Borrowed textual lookup failed lifetime checking → a probe can live less long than the index → tie the result to both borrows. Keep probe keys borrowed.
+
+## 2026-12-27 M25b
+- Every buffer address changed after one sparse UPDATE → the executor cloned the target and replacement rows → stage only changed rows and validate against the staged view → check unaffected storage identity and late uniqueness failures.
+- Batch loads copied the entire table for each candidate → validation requested a materialized slice → pass a cloneable borrowed iterator over committed and staged rows, then move new rows into the table → preserve statement atomicity without data copies.
+- Simple predicates looked up generated code and allocated scratch space for every row → reuse Prepared with a cleared numeric frame and a lowered interpreter fallback per scan → exercise numeric, NULL and text in the same operator.

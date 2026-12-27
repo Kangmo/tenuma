@@ -318,33 +318,55 @@ fn lookup_compiled(expr: &Expr) -> Option<Compiled> {
 /// resolved to a number, or the result is non-finite (e.g. division by
 /// zero) — the caller then falls back to the MLIR interpreter.
 pub fn eval_jit(expr: &Expr, row: &RowCtx) -> Option<Value> {
-    let result_type = codegen_type(expr)?;
-    let compiled = lookup_compiled(expr)?;
-    let mut frame: Vec<f64> = Vec::with_capacity(compiled.vars.len());
-    for name in &compiled.vars {
-        let value = if name.eq_ignore_ascii_case("ROWNUM") {
-            if row.rownum > 0 { Some(Value::Int(row.rownum)) } else { None }
-        } else {
-            row.lookup(name)
-        }?;
-        frame.push(match value {
-            Value::Int(n) => n as f64,
-            Value::Float(f) => f,
-            Value::Bool(b) => if b { 1.0 } else { 0.0 },
-            _ => return None,
-        });
+    Prepared::new(expr)?.run(row)
+}
+
+/// Native expression with reusable per-scan scratch space. The entry point
+/// and variable order come from the same compiled cache record.
+pub(crate) struct Prepared {
+    compiled: Compiled,
+    result_type: NumType,
+    frame: Vec<f64>,
+}
+
+impl Prepared {
+    pub(crate) fn new(expr: &Expr) -> Option<Self> {
+        let result_type = codegen_type(expr)?;
+        let compiled = lookup_compiled(expr)?;
+        let frame = Vec::with_capacity(compiled.vars.len());
+        Some(Self { compiled, result_type, frame })
     }
-    let result = unsafe { (compiled.func)(frame.as_ptr()) };
-    if !result.is_finite() { return None; }
-    Some(match result_type {
-        NumType::Bool => Value::Bool(result != 0.0),
-        NumType::Int => {
-            if result.fract() == 0.0 && result.abs() < 9_007_199_254_740_992.0 {
-                Value::Int(result as i64)
+
+    pub(crate) fn run(&mut self, row: &RowCtx) -> Option<Value> {
+        let compiled = &self.compiled;
+        let frame = &mut self.frame;
+        frame.clear();
+        for name in &compiled.vars {
+            let value = if name.eq_ignore_ascii_case("ROWNUM") {
+                if row.rownum > 0 { Some(Value::Int(row.rownum)) } else { None }
             } else {
-                return None;
-            }
+                row.lookup(name)
+            }?;
+            frame.push(match value {
+                Value::Int(n) => n as f64,
+                Value::Float(f) => f,
+                Value::Bool(b) => if b { 1.0 } else { 0.0 },
+                _ => return None,
+            });
         }
-        NumType::Float => Value::Float(result),
-    })
+        let result = unsafe { (compiled.func)(frame.as_ptr()) };
+        if !result.is_finite() { return None; }
+        Some(match self.result_type {
+            NumType::Bool => Value::Bool(result != 0.0),
+            NumType::Int => {
+                if result.fract() == 0.0 && result.abs() < 9_007_199_254_740_992.0 {
+                    Value::Int(result as i64)
+                } else {
+                    return None;
+                }
+            }
+            NumType::Float => Value::Float(result),
+        })
+    }
+
 }

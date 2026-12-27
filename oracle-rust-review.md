@@ -700,3 +700,9 @@ Reindexed 21 src files, traced configure and all nine finish_statement callers t
 
 ## M25a pre-commit
 Traced parser table_ref and both USING paths through build_base, exec_update_from, exec_delete_using, select_rows and execute_ops. Probe positions come from enumerated right rows. Index construction checks key bounds before access, NULLs do not match, and mixed types fall back. Qualified ON retains its full expression. Moved Seed inputs avoid a second copy and preserve empty relations. No new unsafe code.
+
+## M25a post-commit 04570e8
+Reindexed src and checked callers select_rows, exec_delete_using and exec_update_from. Traced equality selection through the index and comparison fallback. Empty input and malformed keys do not produce out-of-bounds indices. The ordered bucket traversal preserves left order for UPDATE FROM. No further defect reproduced.
+
+## M25b pre-commit
+Checked exec_stmt callers, PL/SQL substitution and select_rows → execute_ops. Only a standalone ungrouped COUNT(*) without HAVING or DISTINCT is reduced directly. Filtered rows keep pre-filter indices. Group buckets store vector positions so hashing cannot reorder groups. Revalidated prepared frame clearing after interpreter fallback and the variable count before native calls. Read all validation callers. Existing row iterators see earlier staged candidates and stale row references end before publication. The SQL JIT still retains one executable mapping per predicate variant. Reproduction and fix plan in M26.

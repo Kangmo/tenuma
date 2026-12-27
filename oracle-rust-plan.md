@@ -118,11 +118,17 @@ symbol-rich setuid ELF), REA, and live runs of the reference tools (`sqlplus`,
 |---|---|---|---|
 | M24 storage and entry | COMPOSITION | HAVE | Default RAM Store, explicit -d compatibility, typed Arc table snapshots on explicit begin/savepoint only, local --sql via run_sql_with. Verify no file I/O, restart, errors, rollback, full suite. |
 | M24 NUMA | NEW | HAVE | Linux auto interleave eligible memory nodes, off, explicit interleave and node:N with CPU intersection. Apply before load and benchmark generation. Verify syscall behavior, restricted affinity and two-node guest. |
-| M25 DML | EXISTS | GAP | After M24, validate borrowed existing and staged rows, avoid copying complete tables for sparse updates. Check failed statements and returning rows. |
-| M25 SELECT | COMPOSITION | PARTIAL | After M24, filter borrowed scans, move intermediate data, probe ordered hash buckets on USING/NATURAL with SQL NULL semantics and retain ON fallback. Compare full results and run both adapted harnesses. |
+| M25 DML | EXISTS | HAVE | After M24, validate borrowed existing and staged rows, avoid copying complete tables for sparse updates. Check failed statements and returning rows. |
+| M25 SELECT | COMPOSITION | HAVE | After M24, filter borrowed scans, move intermediate data, probe ordered hash buckets on USING/NATURAL with SQL NULL semantics and retain ON fallback. Compare full results and run both adapted harnesses. |
 
 Gate each milestone on isolated bounded tests, interactive CLI and post-commit code review. Previous proposed M18–M22 remain separate. M25 takes up the equality join portion of M23.
 
 ### M25 execution order
 - M25a: validate join key interpretation against parser output. Use ordered right-hand buckets keyed by common non-null values. Preserve general-expression evaluation and outer-join order. Represent already computed inputs with Seed, even when empty.
 - M25b: use borrowed existing and staged row iterators, stage only UPDATE matches, filter directly on the resident source, reuse compiled predicates per scan and measure full workload equivalence. Reuse the existing codegen.rs frame and mlir/expr.rs fallback.
+
+### M26 — SQL expression cache, after M25b
+
+| Milestone | Component | Supply | Design and gate |
+|---|---|---|---|
+| M26 | EXISTS | GAP | Bound SQL JIT executable memory. Keep mappings alive while prepared scans hold a reference, release them on eviction. Check distinct-predicate growth in /proc, eviction during active evaluation, release tests and both benchmarks. |

@@ -48,13 +48,21 @@ fn new_op(kind: OpKind) -> Op {
 
 pub struct RunResult { pub rows: Vec<Vec<Value>> }
 
+fn counts_all_rows(op: &Op) -> bool {
+    op.kind == OpKind::GroupBy && op.condition.is_none()
+        && op.group_keys.is_empty() && op.group_sets.is_empty()
+        && matches!(op.exprs.as_slice(), [Expr::Call {name, args, distinct: false}]
+            if sqlmod::is_count_star(name, args))
+}
+
 pub fn execute_ops(store: &mut Store, ops: &mut Vec<Op>) -> RunResult {
     let mut current: Vec<Vec<Value>> = Vec::new();
     let mut col_defs: Vec<Column> = Vec::new();
     let mut tables: Vec<String> = Vec::new();
     /// ROWNUM per current row (scan position, 1-based, before WHERE).
     let mut rownums: Vec<i64> = Vec::new();
-    for op in ops.drain(..) {
+    let mut pipeline = ops.drain(..).peekable();
+    while let Some(op) = pipeline.next() {
         match op.kind {
             OpKind::Seed => {
                 current = op.rows;
@@ -73,9 +81,36 @@ pub fn execute_ops(store: &mut Store, ops: &mut Vec<Op>) -> RunResult {
                     col_defs = vec![Column { name: "DUMMY".into(), ty: ColTy::Text, len: 1, ..Default::default() }];
                     tables = vec!["DUAL".into()];
                 } else if let Some(t) = store.db.table(&op.table) {
-                    current = t.rows.clone();
                     col_defs = t.cols.clone();
-                    tables = vec![op.table.clone(); t.cols.len()];
+                    tables = vec![op.table; t.cols.len()];
+                    // Fuse WHERE with the resident scan. Reject rows before
+                    // materializing them and retain original ROWNUM positions.
+                    let mut predicate = pipeline.next_if(|op| op.kind == OpKind::Filter)
+                        .and_then(|op| op.condition.as_ref().map(sqlmod::Predicate::new));
+                    let count = pipeline.next_if(counts_all_rows).is_some();
+                    if count && predicate.is_none() {
+                        current = vec![vec![Value::Int(t.rows.len() as i64)]];
+                        rownums = vec![1];
+                        continue;
+                    }
+                    current.clear();
+                    rownums.clear();
+                    let mut matched = 0i64;
+                    for (i, row) in t.rows.iter().enumerate() {
+                        let mut ctx = sqlmod::RowCtx::new(&col_defs, row, &tables);
+                        ctx.rownum = i as i64 + 1;
+                        if predicate.as_mut().is_some_and(|p| !p.matches(&ctx)) { continue; }
+                        matched += 1;
+                        if !count {
+                            current.push(row.clone());
+                            rownums.push(ctx.rownum);
+                        }
+                    }
+                    if count {
+                        current.push(vec![Value::Int(matched)]);
+                        rownums.push(1);
+                    }
+                    continue;
                 } else {
                     current = vec![];
                 }
@@ -91,11 +126,12 @@ pub fn execute_ops(store: &mut Store, ops: &mut Vec<Op>) -> RunResult {
             OpKind::Filter => {
                 let mut kept = Vec::new();
                 let mut kept_rownums = Vec::new();
-                for (idx, r) in current.iter().enumerate() {
-                    let mut ctx = sqlmod::RowCtx::new(&col_defs, r, &tables);
+                let mut predicate = op.condition.as_ref().map(sqlmod::Predicate::new);
+                for (idx, r) in current.into_iter().enumerate() {
+                    let mut ctx = sqlmod::RowCtx::new(&col_defs, &r, &tables);
                     ctx.rownum = idx as i64 + 1;
-                    if op.condition.as_ref().map_or(true, |c| sqlmod::truthy_expr(c, &ctx)) {
-                        kept.push(r.clone());
+                    if predicate.as_mut().is_none_or(|p| p.matches(&ctx)) {
+                        kept.push(r);
                         kept_rownums.push(idx as i64 + 1);
                     }
                 }
@@ -141,23 +177,27 @@ pub fn execute_ops(store: &mut Store, ops: &mut Vec<Op>) -> RunResult {
                     tables = vec![];
                     continue;
                 }
-                let mut groups: Vec<(Vec<Value>, Vec<Vec<Value>>)> = Vec::new();
-                for r in &current {
-                    let key: Vec<Value> = op.group_keys.iter()
-                        .map(|k| sqlmod::eval(k, &sqlmod::RowCtx::new(&col_defs, r, &tables)))
-                        .collect();
-                    match groups.iter().position(|(gk, _)| {
-                        gk.len() == key.len() && gk.iter().zip(key.iter()).all(|(a, b)| a.to_text() == b.to_text())
-                    }) {
-                        Some(pi) => groups[pi].1.push(r.clone()),
-                        None => groups.push((key, vec![r.clone()])),
+                // Hash group positions, not output order. Keep the original
+                // text-based equivalence and move the rows into their groups.
+                let mut groups: Vec<Vec<Vec<Value>>> = Vec::new();
+                if op.group_keys.is_empty() {
+                    // A bare aggregate always has one group, even on no input.
+                    groups.push(current);
+                } else {
+                    let mut positions = std::collections::HashMap::new();
+                    for row in current {
+                        let ctx = sqlmod::RowCtx::new(&col_defs, &row, &tables);
+                        let key: Vec<_> = op.group_keys.iter()
+                            .map(|k| sqlmod::eval(k, &ctx).to_text()).collect();
+                        let index = *positions.entry(key).or_insert_with(|| {
+                            groups.push(Vec::new());
+                            groups.len() - 1
+                        });
+                        groups[index].push(row);
                     }
                 }
-                // Bare aggregate over zero rows still yields one group
-                // (Oracle: SELECT COUNT(*) FROM empty_table -> one row, 0).
-                if op.group_keys.is_empty() && groups.is_empty() { groups.push((vec![], vec![])); }
                 let mut out = Vec::new();
-                for (_, grows) in &groups {
+                for grows in &groups {
                     if let Some(h) = &op.condition {
                         if !sqlmod::truthy_group_expr(h, grows, &col_defs, &tables) { continue; }
                     }
@@ -790,7 +830,18 @@ pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, 
                     Some(w) => Some(resolve_subqueries(w, store)?),
                     None => None,
                 };
-                let (mut rows, mut col_defs, tabs) = build_base(store, tables, joins)?;
+                // Plain tables can stay resident until the Scan op consumes
+                // the predicate. Other sources need materialization first.
+                let resident = joins.is_empty() && sample.is_none() && connect_by.is_none()
+                    && tables.first().is_some_and(|name| !name.eq_ignore_ascii_case("DUAL"));
+                let (mut rows, mut col_defs, tabs) = if resident {
+                    let name = &tables[0];
+                    let table = store.db.table(name)
+                        .ok_or_else(|| format!("ORA-00942: table or view does not exist ({name})"))?;
+                    (Vec::new(), table.cols.clone(), vec![name.clone(); table.cols.len()])
+                } else {
+                    build_base(store, tables, joins)?
+                };
                 if let Some((percent, seed)) = sample {
                     // Deterministic LCG sampling (before WHERE, like Oracle).
                     let mut state: u64 = seed.unwrap_or(1) as u64 | 1;
@@ -845,7 +896,7 @@ pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, 
                     // Window functions need the whole post-WHERE row set:
                     // run Scan+Filter, compute window values, then project.
                     let mut pre = Vec::new();
-                    let mut scan = new_op(OpKind::Seed);
+                    let mut scan = new_op(if resident { OpKind::Scan } else { OpKind::Seed });
                     scan.table = tables.first().cloned().unwrap_or_else(|| "DUAL".into());
                     scan.rows = rows;
                     scan.col_defs = col_defs.clone();
@@ -888,7 +939,7 @@ pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, 
                     return Ok((out_cols, execute_ops(store, &mut post).rows));
                 }
             let mut ops = Vec::new();
-            let mut scan = new_op(OpKind::Seed);
+            let mut scan = new_op(if resident { OpKind::Scan } else { OpKind::Seed });
             scan.table = tables.first().cloned().unwrap_or_else(|| "DUAL".into());
             scan.rows = rows;
             scan.col_defs = col_defs.clone();

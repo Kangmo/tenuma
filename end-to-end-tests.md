@@ -8,6 +8,6 @@ The CLI has usage and startup, a local SQL session (line input, results/errors, 
 - [x] TC-04 Begin, rollback, commit, named savepoints and metadata.
 - [x] TC-05 Default, disabled, interleaved and bound placement, restricted CPUs, multi-node Linux.
 - [x] TC-06 Server construction, users and client-first CONNECT.
-- [ ] TC-07 Batch insert, returning, uniqueness, sparse update and statement atomicity.
-- [ ] TC-08 Filter, ROWNUM, empty input, duplicates, NULLs, outer and compound joins.
-- [ ] TC-09 Adapted TPC-H and TPC-C workloads, verified counts and results.
+- [x] TC-07 Batch insert, returning, uniqueness, sparse update and statement atomicity.
+- [x] TC-08 Filter, ROWNUM, empty input, duplicates, NULLs, outer and compound joins.
+- [x] TC-09 Adapted TPC-H and TPC-C workloads, verified counts and results.

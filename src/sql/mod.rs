@@ -696,11 +696,15 @@ fn as_f64(v: &Value) -> Option<f64> {
     match v { Value::Int(i) => Some(*i as f64), Value::Float(f) => Some(*f), _ => None }
 }
 
+pub(crate) fn is_count_star(name: &str, args: &[Expr]) -> bool {
+    name == "COUNT" && (args.is_empty() || matches!(args.first(), Some(Expr::Lit(Value::Text(s))) if s == "*"))
+}
+
 /// Aggregate evaluation over a group of rows. COUNT(*) is detected via the
 /// Lit(Text("*")) argument the parser emits for `COUNT(*)`.
 pub fn eval_agg(name: &str, args: &[Expr], distinct: bool, rows: &[Vec<Value>], cols: &[Column], tables: &[String]) -> Value {
     let cell = |r: &Vec<Value>, e: &Expr| eval(e, &RowCtx::new(cols, r, tables));
-    if name == "COUNT" && (args.is_empty() || matches!(args.get(0), Some(Expr::Lit(Value::Text(s))) if s == "*")) {
+    if is_count_star(name, args) {
         return Value::Int(rows.len() as i64);
     }
     if matches!(name, "CORR" | "REGR_COUNT" | "REGR_AVGX" | "REGR_AVGY" | "REGR_SLOPE" | "REGR_INTERCEPT" | "REGR_R2" | "REGR_SXX" | "REGR_SYY" | "REGR_SXY") {
@@ -873,6 +877,9 @@ pub fn truthy_group_expr(e: &Expr, rows: &[Vec<Value>], cols: &[Column], tables:
 /// and PL/SQL alike — goes through this path; the x86-64 JIT in
 /// `codegen` consumes the same lowered form for numeric expressions.
 pub fn eval(expr: &Expr, row: &RowCtx) -> Value {
+    // A literal already is its result. Do not allocate executable pages per
+    // distinct value in a bulk load.
+    if let Expr::Lit(value) = expr { return value.clone(); }
     // Numeric/boolean expressions run as generated x86-64 machine code;
     // everything else (and any non-finite JIT result) uses the MLIR
     // interpreter over the same lowered form.
@@ -905,8 +912,25 @@ pub(crate) fn cast_value(v: &Value, ty: &str) -> Value {
     }
 }
 
-fn matches_condition(cond: &Option<Expr>, r: &[Value], cols: &[Column]) -> bool {
-    match cond { Some(c) => truthy(eval(c, &RowCtx::new(cols, r, &[]))), None => true }
+/// Prepare once per operator. A NULL or text row can still select the
+/// interpreter even when numeric rows in the same scan use native code.
+pub(crate) struct Predicate {
+    native: Option<crate::codegen::Prepared>,
+    fallback: mlir::expr::Program,
+}
+
+impl Predicate {
+    pub(crate) fn new(expr: &Expr) -> Self {
+        Self {
+            native: crate::codegen::Prepared::new(expr),
+            fallback: mlir::expr::lower(expr),
+        }
+    }
+
+    pub(crate) fn matches(&mut self, row: &RowCtx) -> bool {
+        let result = self.native.as_mut().and_then(|native| native.run(row));
+        truthy(result.unwrap_or_else(|| mlir::expr::run(&self.fallback, row)))
+    }
 }
 
 /// Substitute `PRIOR expr` subexpressions with the parent row's values
@@ -990,18 +1014,18 @@ pub fn combine_sets(op: &str, all: bool, l: Vec<Vec<Value>>, r: Vec<Vec<Value>>)
 /// `INSERT INTO t [(cols)] SELECT ...` — run the query, then map each result
 /// row onto the target columns (by column list when given, else positionally).
 fn exec_insert_select(table: &str, cols: &[String], query: &Statement, store: &mut Store) -> String {
-    let target = match store.db.table(table) {
-        Some(t) => t.clone(),
-        None => return format!("ORA-00942: table or view does not exist ({})", table),
-    };
     let (query_cols, query_rows) = match crate::mlir::select_rows(store, query) {
         Ok(x) => x,
         Err(e) => return e,
     };
+    let target = match store.db.table(table) {
+        Some(t) => t,
+        None => return format!("ORA-00942: table or view does not exist ({})", table),
+    };
     if cols.is_empty() && !query_rows.is_empty() && query_cols.len() != target.cols.len() {
         return format!("ORA-00947: not enough values (query has {} columns, target has {})", query_cols.len(), target.cols.len());
     }
-    let mut new_rows: Vec<Vec<Value>> = Vec::new();
+    let mut new_rows = Vec::with_capacity(query_rows.len());
     for query_row in &query_rows {
         let mut full = vec![Value::Null; target.cols.len()];
         let mut supplied = vec![false; target.cols.len()];
@@ -1009,16 +1033,15 @@ fn exec_insert_select(table: &str, cols: &[String], query: &Statement, store: &m
             for (i, v) in query_row.iter().enumerate() { if i < target.cols.len() { full[i] = v.clone(); supplied[i] = true; } }
         } else {
             for (ci, cn) in cols.iter().enumerate() {
-                if let Some(idx) = col_index(&target, cn) {
+                if let Some(idx) = col_index(target, cn) {
                     full[idx] = query_row.get(ci).cloned().unwrap_or(Value::Null);
                     supplied[idx] = true;
                 }
             }
         }
-        apply_defaults(&target, &mut full, &supplied);
-        let mut existing: Vec<Vec<Value>> = target.rows.clone();
-        existing.extend(new_rows.iter().cloned());
-        if let Err(e) = validate_candidate(store, &target, &full, &existing, None) { return e; }
+        apply_defaults(target, &mut full, &supplied);
+        let existing = target.rows.iter().chain(&new_rows);
+        if let Err(e) = validate_candidate(store, target, &full, existing, None) { return e; }
         new_rows.push(full);
     }
     let inserted = new_rows.len();
@@ -1103,7 +1126,7 @@ fn exec_merge(merge: &Statement, store: &mut Store) -> String {
                             new_target_rows[ti][idx] = eval(expr, &ctx);
                         }
                     }
-                    if let Err(e) = validate_candidate(store, &target_table, &new_target_rows[ti], &new_target_rows, Some(ti)) { return e; }
+                    if let Err(e) = validate_candidate(store, &target_table, &new_target_rows[ti], new_target_rows.iter(), Some(ti)) { return e; }
                     updated += 1;
                 }
                 if let Some(delete_cond) = matched_delete {
@@ -1134,7 +1157,7 @@ fn exec_merge(merge: &Statement, store: &mut Store) -> String {
                             }
                         }
                     }
-                    if let Err(e) = validate_candidate(store, &target_table, &full, &new_target_rows, None) { return e; }
+                    if let Err(e) = validate_candidate(store, &target_table, &full, new_target_rows.iter(), None) { return e; }
                     new_target_rows.push(full);
                     inserted += 1;
                 }
@@ -1176,7 +1199,10 @@ fn apply_defaults(table: &Table, row: &mut [Value], supplied: &[bool]) {
 /// Validate a candidate row against NOT NULL, UNIQUE/PK, CHECK and FK
 /// constraints. `existing` holds the rows the candidate is compared with
 /// (skip `skip` when validating an UPDATE of that row in place).
-fn validate_candidate(store: &Store, table: &Table, candidate: &[Value], existing: &[Vec<Value>], skip: Option<usize>) -> Result<(), String> {
+fn validate_candidate<'a>(
+    store: &Store, table: &Table, candidate: &[Value],
+    existing: impl Iterator<Item = &'a Vec<Value>> + Clone, skip: Option<usize>,
+) -> Result<(), String> {
     let ctx = RowCtx::new(&table.cols, candidate, &[]);
     for (i, col) in table.cols.iter().enumerate() {
         let is_pk = col.primary_key || table.constraints.primary_key.iter().any(|n| n.eq_ignore_ascii_case(&col.name));
@@ -1199,7 +1225,7 @@ fn validate_candidate(store: &Store, table: &Table, candidate: &[Value], existin
     }
     for idxs in &key_sets {
         if idxs.iter().any(|&i| candidate.get(i).map(Value::is_null).unwrap_or(true)) { continue; } // NULLs never conflict
-        for (ri, other) in existing.iter().enumerate() {
+        for (ri, other) in existing.clone().enumerate() {
             if Some(ri) == skip { continue; }
             if keys_match(candidate, other, idxs) {
                 return Err("ORA-00001: unique constraint violated".to_string());
@@ -1218,16 +1244,16 @@ fn validate_candidate(store: &Store, table: &Table, candidate: &[Value], existin
     for fk in &table.constraints.foreign_keys {
         let local: Vec<usize> = fk.cols.iter().filter_map(|n| col_index(table, n)).collect();
         if local.len() != fk.cols.len() || local.iter().any(|&i| candidate.get(i).map(Value::is_null).unwrap_or(true)) { continue; }
-        let parent = match store.db.table(&fk.ref_table) { Some(t) => t.clone(), None => continue };
+        let parent = match store.db.table(&fk.ref_table) { Some(t) => t, None => continue };
         let ref_idxs: Vec<usize> = if fk.ref_cols.is_empty() {
             let pk: Vec<String> = if !parent.constraints.primary_key.is_empty() {
                 parent.constraints.primary_key.clone()
             } else {
                 parent.cols.iter().filter(|c| c.primary_key).map(|c| c.name.clone()).collect()
             };
-            pk.iter().filter_map(|n| col_index(&parent, n)).collect()
+            pk.iter().filter_map(|n| col_index(parent, n)).collect()
         } else {
-            fk.ref_cols.iter().filter_map(|n| col_index(&parent, n)).collect()
+            fk.ref_cols.iter().filter_map(|n| col_index(parent, n)).collect()
         };
         if ref_idxs.len() != fk.cols.len() { continue; }
         let found = parent.rows.iter().any(|prow| {
@@ -1266,36 +1292,25 @@ pub fn sort_and_limit_rows(cols: &[String], rows: &mut Vec<Vec<Value>>, order: &
 /// Build, validate and append every VALUES row. Returns the inserted rows
 /// so callers (plain INSERT, INSERT ... RETURNING) can report on them.
 /// All rows are validated before any of them is written.
-fn insert_values(store: &mut Store, table: &str, cols: &[String], rows: &[Vec<Expr>]) -> Result<Vec<Vec<Value>>, String> {
+fn insert_values<'a>(
+    store: &'a mut Store, table: &str, cols: &[String], rows: &[Vec<Expr>],
+) -> Result<&'a [Vec<Value>], String> {
     let target = match store.db.table(table) {
-        Some(t) => t.clone(),
+        Some(t) => t,
         None => return Err(format!("ORA-00942: table or view does not exist ({})", table)),
     };
-    let mut new_rows: Vec<Vec<Value>> = Vec::new();
+    let context = RowCtx::new(&target.cols, &[], &[]);
+    let mut new_rows = Vec::with_capacity(rows.len());
     for row_exprs in rows {
-        let mut full = vec![Value::Null; target.cols.len()];
-        let mut supplied = vec![false; target.cols.len()];
-        if cols.is_empty() {
-            for (i, e) in row_exprs.iter().enumerate() {
-                if i < target.cols.len() { full[i] = eval(e, &RowCtx::new(&target.cols, &[], &[])); supplied[i] = true; }
-            }
-        } else {
-            for (ci, cn) in cols.iter().enumerate() {
-                if let Some(idx) = col_index(&target, cn) {
-                    full[idx] = row_exprs.get(ci).map(|e| eval(e, &RowCtx::new(&target.cols, &[], &[]))).unwrap_or(Value::Null);
-                    supplied[idx] = true;
-                }
-            }
-        }
-        apply_defaults(&target, &mut full, &supplied);
-        let mut existing: Vec<Vec<Value>> = target.rows.clone();
-        existing.extend(new_rows.iter().cloned());
-        validate_candidate(store, &target, &full, &existing, None)?;
+        let full = build_insert_row(target, cols, row_exprs, &context);
+        let existing = target.rows.iter().chain(&new_rows);
+        validate_candidate(store, target, &full, existing, None)?;
         new_rows.push(full);
     }
-    if let Some(tb) = store.db.table_mut(table) { tb.rows.extend(new_rows.clone()); }
+    let start = target.rows.len();
+    store.db.table_mut(table).unwrap().rows.extend(new_rows);
     store.finish_statement().map_err(storage_error)?;
-    Ok(new_rows)
+    Ok(&store.db.table(table).unwrap().rows[start..])
 }
 
 
@@ -1344,27 +1359,26 @@ fn exec_insert_multi(first: bool, branches: &[crate::sql::ast::InsertMultiBranch
             };
             if !matched { continue; }
             let target = match store.db.table(&branch.table) {
-                Some(t) => t.clone(),
+                Some(t) => t,
                 None => return format!("ORA-00942: table or view does not exist ({})", branch.table),
             };
             for row_exprs in &branch.values {
-                let full = build_insert_row(&target, &branch.cols, row_exprs, &ctx);
-                let mut existing: Vec<Vec<Value>> = target.rows.clone();
-                if let Some((_, staged)) = pending.iter().find(|(name, _)| name.eq_ignore_ascii_case(&branch.table)) {
-                    existing.extend(staged.iter().cloned());
-                }
-                if let Err(e) = validate_candidate(store, &target, &full, &existing, None) { return e; }
-                match pending.iter_mut().find(|(name, _)| name.eq_ignore_ascii_case(&branch.table)) {
+                let full = build_insert_row(target, &branch.cols, row_exprs, &ctx);
+                let staged = pending.iter().find(|(name, _)| name.eq_ignore_ascii_case(&target.name))
+                    .map_or(&[][..], |(_, rows)| rows.as_slice());
+                let existing = target.rows.iter().chain(staged);
+                if let Err(e) = validate_candidate(store, target, &full, existing, None) { return e; }
+                match pending.iter_mut().find(|(name, _)| name.eq_ignore_ascii_case(&target.name)) {
                     Some((_, staged)) => staged.push(full),
-                    None => pending.push((branch.table.clone(), vec![full])),
+                    None => pending.push((target.name.clone(), vec![full])),
                 }
                 total += 1;
             }
             if first { break; }
         }
     }
-    for (name, staged) in &pending {
-        if let Some(tb) = store.db.table_mut(name) { tb.rows.extend(staged.iter().cloned()); }
+    for (name, staged) in pending {
+        if let Some(tb) = store.db.table_mut(&name) { tb.rows.extend(staged); }
     }
     if let Err(e) = store.finish_statement() { return storage_error(e); }
     format!("{} row{} inserted", total, if total == 1 { "" } else { "s" })
@@ -1376,7 +1390,7 @@ fn exec_insert_multi(first: bool, branches: &[crate::sql::ast::InsertMultiBranch
 /// combined row, so they may reference FROM columns.
 fn exec_update_from(table: &str, assigns: &[(String, Expr)], from_tables: &[String], joins: &[crate::sql::ast::JoinSpec], cond: &Option<Expr>, store: &mut Store) -> String {
     let target = match store.db.table(table) {
-        Some(t) => t.clone(),
+        Some(t) => t,
         None => return format!("ORA-00942: table or view does not exist ({})", table),
     };
     let (from_rows, from_cols, from_tabs) = match mlir::build_base(store, from_tables, joins) {
@@ -1397,11 +1411,11 @@ fn exec_update_from(table: &str, assigns: &[(String, Expr)], from_tables: &[Stri
             if !matches!(cond, Some(c) if truthy(eval(c, &ctx))) { continue; }
             let mut candidate = rows[ri].clone();
             for (colname, e) in assigns {
-                if let Some(idx) = col_index(&target, colname) {
+                if let Some(idx) = col_index(target, colname) {
                     candidate[idx] = eval(e, &ctx);
                 }
             }
-            if let Err(e) = validate_candidate(store, &target, &candidate, &rows, Some(ri)) { return e; }
+            if let Err(e) = validate_candidate(store, target, &candidate, rows.iter(), Some(ri)) { return e; }
             rows[ri] = candidate;
             updated += 1;
             break;
@@ -1417,7 +1431,7 @@ fn exec_update_from(table: &str, assigns: &[(String, Expr)], from_tables: &[Stri
 /// the combined target+FROM row.
 fn exec_delete_using(table: &str, from_tables: &[String], joins: &[crate::sql::ast::JoinSpec], cond: &Option<Expr>, store: &mut Store) -> String {
     let target = match store.db.table(table) {
-        Some(t) => t.clone(),
+        Some(t) => t,
         None => return format!("ORA-00942: table or view does not exist ({})", table),
     };
     let (from_rows, from_cols, from_tabs) = match mlir::build_base(store, from_tables, joins) {
@@ -1460,9 +1474,9 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
             format!("Table {} created", name)
         }
         Statement::DropTable(name, if_exists) => {
-            let t = store.db.table(name).cloned();
+            let t = store.db.table(name).map(|t| (t.name.clone(), t.rows.len()));
             match t {
-                Some(t) => { store.db.remove_table(&t.name); if let Err(e) = store.finish_statement() { return storage_error(e); } format!("{} rows dropped", t.rows.len()) }
+                Some((name, count)) => { store.db.remove_table(&name); if let Err(e) = store.finish_statement() { return storage_error(e); } format!("{} rows dropped", count) }
                 None if *if_exists => "Table dropped".to_string(),
                 None => "ORA-00942: table or view does not exist".to_string(),
             }
@@ -1549,12 +1563,12 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
             Err(message) => message,
         },
         Statement::InsertReturning(table, cols, rows, returning) => {
-            let target = match store.db.table(table) { Some(t) => t.clone(), None => return format!("ORA-00942: table or view does not exist ({})", table) };
+            let columns = match store.db.table(table) { Some(t) => t.cols.clone(), None => return format!("ORA-00942: table or view does not exist ({})", table) };
             let inserted = match insert_values(store, table, cols, rows) { Ok(r) => r, Err(e) => return e };
             // RETURNING expressions are evaluated against each inserted row.
             let mut lines: Vec<String> = Vec::new();
-            for inserted_row in &inserted {
-                let row_ctx = RowCtx::new(&target.cols, inserted_row, &[]);
+            for inserted_row in inserted {
+                let row_ctx = RowCtx::new(&columns, inserted_row, &[]);
                 lines.push(returning.iter().map(|e| eval(e, &row_ctx).to_text()).collect::<Vec<_>>().join(", "));
             }
             let mut out = format!("{} row{} inserted", inserted.len(), if inserted.len() == 1 { "" } else { "s" });
@@ -1632,30 +1646,44 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
             mlir::format_result(&lc, &rows)
         }
         Statement::Update(table, assigns, cond) => {
-            let target = match store.db.table(table) { Some(t) => t.clone(), None => return format!("ORA-00942: table or view does not exist ({})", table) };
-            let mut rows = target.rows.clone();
-            let mut n = 0;
-            for ri in 0..rows.len() {
-                if matches_condition(cond, &rows[ri], &target.cols) {
-                    let mut candidate = rows[ri].clone();
-                    for (colname, e) in assigns {
-                        if let Some(idx) = col_index(&target, colname) {
-                            candidate[idx] = eval(e, &RowCtx::new(&target.cols, &rows[ri], &[]));
-                        }
+            let target = match store.db.table(table) { Some(t) => t, None => return format!("ORA-00942: table or view does not exist ({})", table) };
+            let mut predicate = cond.as_ref().map(Predicate::new);
+            let mut changes = std::collections::HashMap::new();
+            for (index, row) in target.rows.iter().enumerate() {
+                let context = RowCtx::new(&target.cols, row, &[]);
+                if predicate.as_mut().is_some_and(|p| !p.matches(&context)) { continue; }
+                let mut candidate = row.clone();
+                for (name, expr) in assigns {
+                    if let Some(column) = col_index(target, name) {
+                        candidate[column] = eval(expr, &context);
                     }
-                    if let Err(e) = validate_candidate(store, &target, &candidate, &rows, Some(ri)) { return e; }
-                    rows[ri] = candidate;
-                    n += 1;
                 }
+                // Validate against previously staged replacements. A failed
+                // CHECK/UNIQUE/FK must not publish any part of this statement.
+                let visible = target.rows.iter().enumerate()
+                    .map(|(i, old)| changes.get(&i).unwrap_or(old));
+                if let Err(e) = validate_candidate(store, target, &candidate, visible, Some(index)) {
+                    return e;
+                }
+                changes.insert(index, candidate);
             }
-            if let Some(tb) = store.db.table_mut(table) { tb.rows = rows; }
+            let n = changes.len();
+            if n != 0 {
+                let target = store.db.table_mut(table).unwrap();
+                for (index, row) in changes { target.rows[index] = row; }
+            }
             if let Err(e) = store.finish_statement() { return storage_error(e); }
             format!("{} row{} updated", n, if n == 1 { "" } else { "s" })
         }
         Statement::Delete(table, cond) => {
             let mut n = 0;
             if let Some(tb) = store.db.table_mut(table) {
-                tb.rows.retain(|r| { if matches_condition(cond, r, &tb.cols) { n += 1; false } else { true } });
+                let mut predicate = cond.as_ref().map(Predicate::new);
+                let before = tb.rows.len();
+                tb.rows.retain(|r| predicate.as_mut().is_some_and(|p| {
+                    !p.matches(&RowCtx::new(&tb.cols, r, &[]))
+                }));
+                n = before - tb.rows.len();
             }
             if let Err(e) = store.finish_statement() { return storage_error(e); }
             format!("{} row{} deleted", n, if n == 1 { "" } else { "s" })
