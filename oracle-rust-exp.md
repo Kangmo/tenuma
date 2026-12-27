@@ -1002,3 +1002,17 @@ suppressed and prove rejection with an actual 64 KiB slot.
 - The live rollback case initially kept its updates. Standalone writes
   auto-commit in this mode. Issue BEGIN before staging both changes and
   verify the actual values after rollback.
+
+### M39ac2m — Keep the type of a numeric input when binding
+
+- Symptom. Prepared warehouse execution checked 13,360 or 13,372
+  column names even though every visit already had a bound entry.
+- Cause. An absent column and the row-number pseudocolumn both
+  produced None. The native frame loader had to classify each name
+  before deciding how to obtain its value.
+- Resolution. Store the input kind with the schema binding. Read
+  the row number from the current row, never from the bind-time
+  schema. Keep unbound scalar evaluation allocation-free for slots.
+- Lesson. Check variable classification inside the timed phase
+  separately from binding and verify that the same executable can
+  serve multiple bindings without leaking column positions.

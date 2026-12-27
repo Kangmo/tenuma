@@ -4373,3 +4373,202 @@ against the range implementation by median margins of 17.57% and
 itself took 1.41% longer than the prior diagnostic for first projection
 and 1.17% less for reuse. That differs from the release controls.
 This experiment does not establish the cause of the release slowdown.
+
+## Bound numeric inputs, 2026-12-28
+
+The indexed C program reads fields by offset. The numeric SQL JIT
+also binds column positions, but the old frame loader still checked
+each variable name for ROWNUM on every call. A missing input had
+the same binding as ROWNUM. The new loader keeps the input kind
+with each binding and reads the current row number on demand.
+Both numeric and typed machine code continue to run.
+
+### Matched warehouse rates
+
+The unchanged optimized Clang and prepared replay harnesses used
+the same two frozen 600-request traces as the consecutive index
+comparison. Preparation includes parsing and JIT publication.
+SQL execution includes lazy indexes, replies and cleanup. The
+C reference uses native tuning, -O3, full LTO and profile feedback.
+Each row gives medians for 15 runs per implementation and CPU is the
+first in a consecutive set. All 720 replays passed their read or reply
+and final-state checks. Rates are resident requests/s on the adapted
+workload, outside the official TPC-C protocol.
+
+Paired throughput versus 2bb9a40 rose 1.08% overall (122/180).
+By worker count the changes were +1.17% (47/60), +1.34% (44/60)
+and +0.13% (31/60). Four-worker placement differences exceeded
+the aggregate change. The rate medians may have a different ordering
+than the paired differences, as in B on CPUs 44–47.
+
+| Seed | Workers | CPU | Prior SQL | SQL | Paired change | Wins | Prepare ms | Execute ms | Scan C | Indexed C | Indexed / SQL |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 266,865 | 269,078 | +0.70% | 9/15 | 22.525 | 2.230 | 228,964 | 1,176,489 | 4.37× |
+| A | 1 | 44 | 267,676 | 271,001 | +1.26% | 12/15 | 22.401 | 2.214 | 223,170 | 1,190,382 | 4.39× |
+| A | 2 | 2 | 357,044 | 365,463 | +2.00% | 11/15 | 16.539 | 1.642 | 316,978 | 1,033,560 | 2.83× |
+| A | 2 | 44 | 365,919 | 367,622 | +1.08% | 9/15 | 16.297 | 1.632 | 336,691 | 1,010,315 | 2.75× |
+| A | 4 | 2 | 584,159 | 570,491 | -3.33% | 5/15 | 11.933 | 1.052 | 261,843 | 740,796 | 1.30× |
+| A | 4 | 44 | 660,663 | 658,223 | -0.49% | 6/15 | 11.445 | 0.912 | 297,478 | 926,960 | 1.41× |
+| B | 1 | 2 | 267,687 | 270,377 | +1.10% | 12/15 | 22.586 | 2.219 | 222,900 | 1,181,409 | 4.37× |
+| B | 1 | 44 | 267,406 | 271,318 | +1.43% | 14/15 | 22.533 | 2.211 | 227,049 | 1,188,373 | 4.38× |
+| B | 2 | 2 | 363,463 | 367,085 | +1.63% | 10/15 | 16.393 | 1.634 | 311,363 | 1,049,004 | 2.86× |
+| B | 2 | 44 | 360,565 | 365,591 | +1.10% | 14/15 | 16.289 | 1.641 | 318,054 | 1,048,784 | 2.87× |
+| B | 4 | 2 | 566,348 | 576,544 | +0.50% | 11/15 | 12.122 | 1.041 | 288,320 | 716,261 | 1.24× |
+| B | 4 | 44 | 648,676 | 646,644 | +0.43% | 9/15 | 11.370 | 0.928 | 323,833 | 905,242 | 1.40× |
+
+A separate 576-execution control used all six orders of the three
+versions four times per cell. Against 2bb9a40 it measured +1.17%
+with one worker (85/96) and +1.25% with four (61/96). Against
+74fc78a, before the consecutive index change, the differences were
++4.62% (96/96) and +3.22% (74/96). The one-worker result was
+repeatable across the two experiments. The four-worker gain depends
+more on placement and run order.
+
+| Seed | Workers | CPU | vs 74fc78a | Wins | vs 2bb9a40 | Wins |
+|---|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | +4.00% | 24/24 | +1.24% | 20/24 |
+| A | 4 | 2 | +1.93% | 16/24 | +0.44% | 12/24 |
+| A | 1 | 44 | +4.29% | 24/24 | +1.24% | 22/24 |
+| A | 4 | 44 | +3.27% | 19/24 | +4.54% | 18/24 |
+| B | 1 | 2 | +4.73% | 24/24 | +0.95% | 20/24 |
+| B | 4 | 2 | +2.68% | 17/24 | +0.14% | 12/24 |
+| B | 1 | 44 | +4.94% | 24/24 | +0.93% | 23/24 |
+| B | 4 | 44 | +3.64% | 22/24 | +1.71% | 19/24 |
+
+### Prepared row controls
+
+Each binary order covered 24 comparisons of 1,024-row fixtures on
+CPUs 2 and 44. The changes are paired elapsed time relative to
+2bb9a40. Negative values mean less time. Binding and execution
+allocation counts, growth, frees and bytes matched on both warehouse
+traces at one and four workers. Each group of sixteen unordered
+projection statements traced just two munmap calls on first use
+and two with reused output. No per-row syscall was observed.
+
+| Operation | First order | Wins | Reversed order | Wins |
+|---|---:|---:|---:|---:|
+| prepared_points | -2.37% | 19/24 | -1.76% | 20/24 |
+| prepared_replies | -3.95% | 22/24 | -3.59% | 24/24 |
+| prepared_dense | -0.52% | 13/24 | +0.31% | 11/24 |
+| prepared_groups | +0.48% | 8/24 | +2.09% | 6/24 |
+| prepared_project | -1.81% | 17/24 | -2.09% | 20/24 |
+| prepared_reuse | -0.30% | 13/24 | -0.34% | 12/24 |
+| prepared_first | -2.30% | 22/24 | -3.32% | 23/24 |
+| prepared_update | -3.35% | 20/24 | -3.10% | 18/24 |
+
+### Mapped replies with bound inputs
+
+Using the same 2 MiB slot, client placements, connection order,
+byte checks and CRC32 as the [prior local comparison](#client-timing-with-consecutive-indexes),
+all 288 eligible pairs favored in-place consumption. Total latency
+includes query execution. Payload time stops before the client scans
+the bytes for CRC32. It measures the creation of a view on mapped
+results. One server copy remains. This compares transports within
+the new build. It does not attribute their difference to binding.
+
+| Reply bytes | Socket µs | Negotiated µs | Paired latency | Wins | Socket payload µs | Negotiated payload µs |
+|---:|---:|---:|---:|---:|---:|---:|
+| 6,020 | 31.40 | 31.17 | +0.05% | 45/96 | 4.56 | 4.59 |
+| 96,036 | 68.44 | 57.38 | −16.45% | 96/96 | 18.54 | 0.30 |
+| 384,084 | 204.87 | 165.84 | −19.45% | 96/96 | 67.00 | 0.31 |
+| 1,536,277 | 715.35 | 521.10 | −27.02% | 96/96 | 265.56 | 0.32 |
+
+Both modes keep the 6,020-byte control on the socket. In both build
+profiles, two clients held separate unacknowledged mappings across
+SIGKILL. Each retained its own bytes. Restart retained the committed
+change to the pair key and discarded 65 uncommitted updates.
+
+### Input checks and projection shapes
+
+Separate diagnostic builds reset counters directly before execute.
+The old frame loader classified 13,360 names on A and 13,372 on B,
+all with slot entries. At one and four workers, the new build read
+the same number of bound inputs with zero name classifications.
+Neither release executable contained these counters.
+
+A second driver linked the two release libraries to a narrower
+version of the row fixture. It prepared 16 identical statements on
+1,024 rows, then executed into fresh or reused output. Each pair
+compared all replies with standalone SQL and compared the result
+bytes between versions. There were 24 alternating pairs per CPU,
+on 2 and 44. Times are median microseconds per 16 statements.
+A negative paired change means less time.
+
+The reject case selects ID and LABEL with QTY < 0 and produces no
+rows. Literal uses 1 = 1. Number and text select just ID or LABEL
+with QTY >= 0. Mixed selects both with that filter. Rownum uses
+ROWNUM > 0. Two combines the QTY and ID nonnegative tests. Long
+also tests ROWNUM > 0. All but reject return 1,024 rows.
+
+| Shape | 2bb9a40 µs | Bound inputs µs | Paired change | Wins |
+|---|---:|---:|---:|---:|
+| reject_fresh | 271.20 | 260.01 | -5.08% | 48/48 |
+| reject_reused | 266.20 | 253.21 | -5.24% | 48/48 |
+| literal_fresh | 1108.31 | 1171.46 | +5.48% | 3/48 |
+| literal_reused | 649.35 | 710.40 | +10.36% | 1/48 |
+| number_fresh | 560.08 | 585.72 | +4.25% | 12/48 |
+| number_reused | 552.04 | 564.86 | +1.88% | 15/48 |
+| text_fresh | 494.53 | 515.06 | +4.60% | 14/48 |
+| text_reused | 482.79 | 505.38 | +4.36% | 14/48 |
+| mixed_fresh | 828.28 | 864.60 | +4.18% | 4/48 |
+| mixed_reused | 696.49 | 739.52 | +5.79% | 1/48 |
+| rownum_fresh | 708.90 | 729.50 | +2.49% | 10/48 |
+| rownum_reused | 700.76 | 731.33 | +3.92% | 8/48 |
+| two_fresh | 830.76 | 808.46 | -2.75% | 46/48 |
+| two_reused | 822.72 | 801.90 | -2.67% | 43/48 |
+| long_fresh | 1092.39 | 931.32 | -14.80% | 48/48 |
+| long_reused | 1084.60 | 922.73 | -14.91% | 48/48 |
+
+#### Mixed projection crossover
+
+The narrower driver and the standard row driver disagree for the
+same mixed SQL. Running all four executables in all 24 orders on
+each CPU reproduced the difference. Both drivers linked the same
+release libraries. The surrounding fixtures, process state and
+code addresses differ. The generated candidate and two-field stream
+helpers had equal lengths across binaries. This is insufficient to
+attribute the difference to code alignment or any single cause.
+
+| Driver | Buffers | 2bb9a40 µs | Bound inputs µs | Paired change | Wins |
+|---|---|---:|---:|---:|---:|
+| Standard | First | 820.31 | 806.35 | −2.11% | 34/48 |
+| Standard | Reused | 784.88 | 784.13 | −0.89% | 27/48 |
+| Narrower | First | 831.66 | 868.91 | +4.61% | 2/48 |
+| Narrower | Reused | 694.16 | 741.49 | +6.04% | 2/48 |
+
+The prepared warehouse comparisons and the two- and three-input
+controls support retaining the binding. I16 remains open for full
+projections. There is no general claim of faster rendering.
+
+### Independent client commits after numeric binding
+
+These requests include publication and durability in a separate
+server process. Every run matched 400 commits and 200 reads. After
+SIGKILL, all nine recovered tables matched at generation 402.
+
+| Seed | Clients | Requests/s | Conflicts | p50 ms | p99 ms |
+|---|---:|---:|---:|---:|---:|
+| A | 1 | 45.57 | 0 | 30.43 | 42.76 |
+| A | 2 | 45.56 | 0 | 60.30 | 80.27 |
+| A | 4 | 45.69 | 0 | 73.62 | 158.32 |
+| B | 1 | 43.32 | 0 | 29.82 | 57.54 |
+| B | 2 | 32.04 | 0 | 84.40 | 123.31 |
+| B | 4 | 31.64 | 0 | 130.59 | 227.48 |
+
+A separate B trace of fsync and rename again missed the untraced
+slowdown. It reached 42.29, 41.60 and 41.20 requests/s. The interval
+union counts overlapping replica calls only once. Excluding two
+initializations, each run synchronously completed 4,610 fsync calls
+and recovered the expected generation. These traced timings include
+instrumentation overhead. They locate a cost without establishing
+the cause of I27.
+
+| Clients | Replica s | Manifest s | Root s | Total wall s | In fsync |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 4.981 | 2.568 | 2.566 | 14.186 | 71.3% |
+| 2 | 4.993 | 2.563 | 2.563 | 14.424 | 70.1% |
+| 4 | 4.969 | 2.594 | 2.577 | 14.564 | 69.6% |
+
+The host Docker kill, virtual two-node promotion and cold restart,
+and guest reset checks passed. The host exposes only physical node 0.
+The five analytical queries completed without engine errors.

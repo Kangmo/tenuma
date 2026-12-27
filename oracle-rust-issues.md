@@ -502,3 +502,29 @@ strings and use the current unmetered cost runner for borrowed output.
   requests/s with 218.43 ms p99. The five other cases reached
   45.66–46.46. No serialization conflicts occurred. Collect stage
   timings on the slow run itself before changing publication.
+
+### M39ac2m — I16 and worker timing
+
+- Reproduce I16 with the same 1,024-row projection fixture on CPUs 2
+  and 44. Against 2bb9a40 this change reduced first-use time by
+  1.81–2.09% and reused time by 0.30–0.34%. The reused differences
+  are small with only 13 and 12 wins per 24 pairs. The prior loss
+  remains unresolved. The often-repeated input-name check was real
+  on both warehouse traces. The time it cost cannot explain the
+  entire change to full scans.
+- One-worker throughput gained 1.17% in each comparison to 2bb9a40.
+  The earlier one-worker deficit against 84f44f4 was not independently
+  retested in this round. Four-worker trials varied by placement.
+- I16 crossover. Link the two release libraries against both the
+  standard rows driver and its 1,024-row projection-only variant.
+  Rotate all four binaries in all 24 orders on CPUs 2 and 44.
+  The standard first/reuse comparisons saved 2.11/0.89%. The narrower
+  ones lost 4.61/6.04%. The literal-only case also lost time despite
+  using no named inputs. Separate prior queries and allocator state
+  from binary layout by varying the sequence in a single executable.
+  Root cause unresolved.
+- I27 remains open. Untraced B/2 and B/4 fell to 32.04 and 31.64.
+  Traced runs reached 41.60 and 41.20. The union of replica, manifest
+  and root sync intervals took 70.1% and 69.6% of traced time.
+  Capture stage durations inside the process over multiple sequences
+  to identify slow samples without a syscall tracer.

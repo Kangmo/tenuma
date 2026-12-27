@@ -2060,3 +2060,21 @@ start test and both live CLI profiles verify the original count. No
 new correctness issue found. The performance findings remain in I16
 and I27. Capture 78 was inspected and the release still matched the
 measured executable.
+
+### M39ac2m pre-commit trace, 2026-12-28
+
+- The numeric cache key still includes the ordered variables and
+  emitted instructions. The per-table template or local Prepared
+  owns the bound inputs. Rebinding replaces all of them. Sharing a
+  Code never shares a table or a row number.
+- RowNumber has priority over a same-name column, as in the previous
+  loop. Read rownum only if positive. Missing columns, short input,
+  wide integers, NULL and text return to the typed executable. Numeric
+  conversion and non-finite result checks are unchanged.
+- run_bound truncates the per-site frame to the prepared extent. The
+  prefix length comes from the compiled variable count. Both the bound
+  and one-shot iterators cover the entire prefix or return early. No
+  constant is overwritten. No raw pointer outlives the Arc or call.
+- The new test walks missing and valid schemas with the same cache
+  entry, separate unbound and shared calls, unavailable and changing
+  row numbers and values that require the typed ABI.

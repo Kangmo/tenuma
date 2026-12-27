@@ -1651,3 +1651,35 @@ Use C first_line as the comparison. Verify adjacency on the current rows. Never 
 - M40 EXISTS / GAP. I27 recurred with the last B/4 case at 38.62
   requests/s. Capture publication timings on a slow run. Physical
   multi-node placement and host-loss resilience remain open.
+
+### M39ac2m — resolve numeric inputs once, 2026-12-28
+
+The C reference indexes cells by position. Numeric SQL keeps the compiled
+variable names even after schema binding. Count name classifications
+during actual prepared execution and separate rejected, numeric, text
+and mixed projection costs. Keep preparation outside the timer and
+verify byte-identical output in each case.
+
+- COMPOSITION / HAVE. RowCtx::slot, the numeric emitter, typed exit,
+  per-worker template cache and argument frame already exist.
+- COMPOSITION / HAVE. Bind row numbers distinctly from absent columns.
+  Preserve dynamic row numbers, local unbound evaluation, binding by
+  schema, missing values, narrow and wide numeric conversion and the
+  typed path. A cached native program must never retain table slots.
+- COMPOSITION / HAVE. Compare reordered full scans and two frozen
+  prepared traces to 2bb9a40, prior controls and optimized Clang.
+  Verify allocation, client and failure checks before shipping.
+
+#### Gap Registry after M39ac2m
+
+- COMPOSITION / HAVE. Counted zero name checks and 13,360/13,372 bound
+  reads inside the two prepared traces. All 243 tests in both profiles,
+  reordered release, Clang, clients, cold recovery and reset gates passed.
+- M39ac2n COMPOSITION / GAP. I16 varies between the standard driver
+  and the projection matrix even under all relative executable orders.
+  Vary prior statement order inside the same executable. Check numeric
+  input, conversion and mixed text output before extending the fast path.
+- M40 EXISTS / GAP. No fsync trace yet reproduced the B slowdown.
+  Use in-process stage timing on the independent durable workload.
+  Keep all publication barriers and transactional visibility unchanged.
+  Physical dual-node placement and host-loss resilience remain open.

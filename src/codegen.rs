@@ -297,13 +297,47 @@ pub fn eval_jit(expr: &Expr, row: &RowCtx) -> Option<Value> {
     Prepared::new(expr)?.run(row)
 }
 
+// The schema belongs to a binding, not the global machine-code cache.
+// Resolve the kind once, but read the current position on every row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NumericInput {
+    Column(usize),
+    RowNumber,
+    Missing,
+}
+
+impl NumericInput {
+    fn bind(name: &str, schema: &RowCtx) -> Self {
+        if name.eq_ignore_ascii_case("ROWNUM") {
+            Self::RowNumber
+        } else {
+            schema.slot(name).map_or(Self::Missing, Self::Column)
+        }
+    }
+
+    #[inline]
+    fn read(self, row: &RowCtx) -> Option<f64> {
+        let value = match self {
+            Self::Column(slot) => row.vals.get(slot)?,
+            Self::RowNumber => return (row.rownum > 0).then_some(row.rownum as f64),
+            Self::Missing => return None,
+        };
+        match value {
+            Value::Int(n) if !value.is_wide_integer() => Some(*n as f64),
+            Value::Float(f) => Some(*f),
+            Value::Bool(b) => Some(u8::from(*b) as f64),
+            _ => None,
+        }
+    }
+}
+
 /// Native expression with reusable per-scan scratch space. The entry point
 /// and variable order come from the same compiled cache record.
 pub(crate) struct Prepared {
     compiled: Arc<Code>,
     result_type: NumType,
     frame: Vec<f64>,
-    slots: Vec<Option<usize>>,
+    slots: Vec<NumericInput>,
 }
 
 impl Prepared {
@@ -314,7 +348,9 @@ impl Prepared {
     }
 
     pub(crate) fn bind(&mut self, row: &RowCtx) {
-        self.slots = self.compiled.variables.iter().map(|name| row.slot(name)).collect();
+        self.slots = self.compiled.variables.iter()
+            .map(|name| NumericInput::bind(name, row))
+            .collect();
     }
 
     pub(crate) fn frame_len(&self) -> usize {
@@ -354,25 +390,21 @@ impl Prepared {
     fn evaluate(
         compiled: &Code,
         result_type: NumType,
-        slots: &[Option<usize>],
+        slots: &[NumericInput],
         frame: &mut [f64],
         row: &RowCtx,
     ) -> Option<Value> {
-        for (i, name) in compiled.variables.iter().enumerate() {
-            if name.eq_ignore_ascii_case("ROWNUM") {
-                if row.rownum <= 0 { return None; }
-                frame[i] = row.rownum as f64;
-                continue;
+        // One-shot eval_jit has no schema binding. Resolve those inputs
+        // lazily without allocating a slot array for a single evaluation.
+        let variables = &mut frame[..compiled.variables.len()];
+        if slots.len() == variables.len() {
+            for (dest, input) in variables.iter_mut().zip(slots) {
+                *dest = input.read(row)?;
             }
-            let slot = slots.get(i).copied().unwrap_or_else(|| row.slot(name))?;
-            let value = row.vals.get(slot)?;
-            if value.is_wide_integer() { return None; }
-            frame[i] = match value {
-                Value::Int(n) => *n as f64,
-                Value::Float(f) => *f,
-                Value::Bool(b) => if *b { 1.0 } else { 0.0 },
-                _ => return None,
-            };
+        } else {
+            for (dest, name) in variables.iter_mut().zip(&compiled.variables) {
+                *dest = NumericInput::bind(name, row).read(row)?;
+            }
         }
         // SAFETY: this cache contains only NumericFn code. The Arc owns the
         // mapping through the call, and the entire input frame is populated.
@@ -398,6 +430,48 @@ impl Prepared {
 #[cfg(test)]
 mod cache_tests {
     use super::*;
+
+    #[test]
+    fn numeric_binding_distinguishes_row_numbers_from_missing_names() {
+        let expression = Expr::Bin {
+            op: "+".into(),
+            left: Box::new(Expr::Col("rOwNuM".into())),
+            right: Box::new(Expr::Col("QTY".into())),
+        };
+        let mut site = Prepared::new(&expression).unwrap();
+        let mut missing = RowCtx::new(&[], &[], &[]);
+        missing.rownum = 4;
+        site.bind(&missing);
+        assert!(site.run(&missing).is_none());
+        assert_ne!(site.slots[0], site.slots[1], "ROWNUM still requires its name");
+
+        let cols = [crate::sql::ast::Column {
+            name: "qty".into(),
+            ..Default::default()
+        }];
+        let cells = [Value::Int(7)];
+        let mut row = RowCtx::new(&cols, &cells, &[]);
+        let mut unbound = Prepared::new(&expression).unwrap();
+        assert!(Arc::ptr_eq(&site.compiled, &unbound.compiled));
+        site.bind(&row);
+        let mut frame = vec![0.0; site.frame_len()];
+        assert!(site.run_bound(&row, &mut frame).is_none());
+        for number in [1, 4, 9] {
+            row.rownum = number;
+            let expected = (number + 7) as f64;
+            for result in [
+                site.run(&row),
+                site.run_bound(&row, &mut frame),
+                unbound.run(&row),
+            ] {
+                assert!(matches!(result, Some(Value::Float(v)) if v == expected));
+            }
+        }
+        for value in [Value::Null, Value::Text("7".into()), Value::Int(1 << 53)] {
+            let row = RowCtx { vals: std::slice::from_ref(&value), ..row };
+            assert!(site.run_bound(&row, &mut frame).is_none());
+        }
+    }
 
     #[test]
     fn different_literal_bindings_share_a_kernel_and_keep_private_values() {
