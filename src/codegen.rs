@@ -10,8 +10,8 @@
 // other non-finite results are detected by the caller and re-evaluated by the
 // interpreter, which applies Oracle's NULL-propagation rules.
 
-use std::collections::HashMap;
-use std::sync::Mutex;
+use crate::jit_cache::{Cache, Code};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::sql::ast::{Expr, Value};
 use crate::sql::RowCtx;
@@ -265,52 +265,18 @@ impl Emitter {
     }
 }
 
-struct Compiled {
-    func: NumericFn,
-    vars: Vec<String>,
-}
+static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Cache::shared);
 
-static CACHE: Mutex<Option<HashMap<String, Compiled>>> = Mutex::new(None);
-
-fn compile(expr: &Expr) -> Option<Compiled> {
-    let mut vars = Vec::new();
-    collect_vars(expr, &mut vars);
-    let mut emitter = Emitter { bytes: Vec::new(), depth: 0 };
-    emitter.emit_expr(expr, &vars);
-    emitter.emit(0xC3); // ret
-    let bytes = emitter.bytes;
-    // mmap RW, copy, then flip to RX. The mapping is intentionally leaked:
-    // compiled code lives for the process lifetime.
-    unsafe {
-        let page = 4096usize;
-        let size = ((bytes.len() + page - 1) / page) * page;
-        let ptr = libc::mmap(
-            std::ptr::null_mut(), size,
-            libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0,
-        );
-        if ptr == libc::MAP_FAILED { return None; }
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
-        if libc::mprotect(ptr, size, libc::PROT_READ | libc::PROT_EXEC) != 0 { return None; }
-        Some(Compiled { func: std::mem::transmute(ptr), vars })
-    }
-}
-
-fn lookup_compiled(expr: &Expr) -> Option<Compiled> {
-    let key = format!("{:?}", expr);
-    let mut cache = CACHE.lock().ok()?;
-    if let Some(compiled) = cache.as_ref().and_then(|c| c.get(&key)) {
-        return Some(Compiled { func: compiled.func, vars: compiled.vars.clone() });
-    }
-    let compiled = compile(expr)?;
-    if let Some(map) = cache.as_mut() {
-        map.insert(key, Compiled { func: compiled.func, vars: compiled.vars.clone() });
-    } else {
-        let mut map = HashMap::new();
-        map.insert(key, Compiled { func: compiled.func, vars: compiled.vars.clone() });
-        *cache = Some(map);
-    }
-    Some(compiled)
+fn lookup_compiled(expr: &Expr) -> Option<Arc<Code>> {
+    let key = format!("{expr:?}");
+    CACHE.lock().ok()?.get_or_compile(key, || {
+        let mut vars = Vec::new();
+        collect_vars(expr, &mut vars);
+        let mut emitter = Emitter { bytes: Vec::new(), depth: 0 };
+        emitter.emit_expr(expr, &vars);
+        emitter.emit(0xC3); // ret
+        (emitter.bytes, vars)
+    })
 }
 
 /// Try to evaluate a numeric/boolean expression with generated machine code.
@@ -324,7 +290,7 @@ pub fn eval_jit(expr: &Expr, row: &RowCtx) -> Option<Value> {
 /// Native expression with reusable per-scan scratch space. The entry point
 /// and variable order come from the same compiled cache record.
 pub(crate) struct Prepared {
-    compiled: Compiled,
+    compiled: Arc<Code>,
     result_type: NumType,
     frame: Vec<f64>,
 }
@@ -333,7 +299,7 @@ impl Prepared {
     pub(crate) fn new(expr: &Expr) -> Option<Self> {
         let result_type = codegen_type(expr)?;
         let compiled = lookup_compiled(expr)?;
-        let frame = Vec::with_capacity(compiled.vars.len());
+        let frame = Vec::with_capacity(compiled.variables.len());
         Some(Self { compiled, result_type, frame })
     }
 
@@ -341,7 +307,7 @@ impl Prepared {
         let compiled = &self.compiled;
         let frame = &mut self.frame;
         frame.clear();
-        for name in &compiled.vars {
+        for name in &compiled.variables {
             let value = if name.eq_ignore_ascii_case("ROWNUM") {
                 if row.rownum > 0 { Some(Value::Int(row.rownum)) } else { None }
             } else {
@@ -354,7 +320,12 @@ impl Prepared {
                 _ => return None,
             });
         }
-        let result = unsafe { (compiled.func)(frame.as_ptr()) };
+        // SAFETY: this cache contains only NumericFn code. The Arc owns the
+        // mapping through the call, and the entire input frame is populated.
+        let result = unsafe {
+            let func: NumericFn = std::mem::transmute(compiled.entry());
+            func(frame.as_ptr())
+        };
         if !result.is_finite() { return None; }
         Some(match self.result_type {
             NumType::Bool => Value::Bool(result != 0.0),
@@ -368,5 +339,24 @@ impl Prepared {
             NumType::Float => Value::Float(result),
         })
     }
+}
 
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    #[test]
+    fn prepared_expression_survives_cache_eviction() {
+        let expr = Expr::Lit(Value::Int(123));
+        let mut prepared = Prepared::new(&expr).unwrap();
+        let key = format!("{expr:?}");
+        let held = Arc::downgrade(&prepared.compiled);
+        // Publish more than one cache budget through the actual emitter.
+        for n in 0..=2048 {
+            let _ = Prepared::new(&Expr::Lit(Value::Int(n + 10_000))).unwrap();
+        }
+        assert!(matches!(prepared.run(&RowCtx::new(&[], &[], &[])), Some(Value::Int(123))));
+        drop(prepared);
+        assert!(held.upgrade().is_none(), "evicted code still retained for {key}");
+    }
 }

@@ -706,3 +706,9 @@ Reindexed src and checked callers select_rows, exec_delete_using and exec_update
 
 ## M25b pre-commit
 Checked exec_stmt callers, PL/SQL substitution and select_rows → execute_ops. Only a standalone ungrouped COUNT(*) without HAVING or DISTINCT is reduced directly. Filtered rows keep pre-filter indices. Group buckets store vector positions so hashing cannot reorder groups. Revalidated prepared frame clearing after interpreter fallback and the variable count before native calls. Read all validation callers. Existing row iterators see earlier staged candidates and stale row references end before publication. The SQL JIT still retains one executable mapping per predicate variant. Reproduction and fix plan in M26.
+
+## M25b post-commit 5949d6c
+The graph confirmed six validation callers plus Prepared::new → lookup_compiled → compile. Rechecked shared row staging, deletes, group and count pipeline guards. No new buffer or statement consistency defect reproduced. Confirmed pre-existing executable memory retention in both code generators, with separate 4,096-statement SQL and PL/SQL regressions. M26 addresses both.
+
+## M26 pre-commit
+Traced SQL Prepared::new and PL/SQL try_execute_compiled through their independent LazyLock caches to Code::publish. Checked nonempty code, checked rounding to the OS page size, copy length and RW-to-RX transition. Failed mprotect drops the mapping. Entry points stay paired with their generator-specific ABI and are only called while an Arc and full frame remain alive. FIFO removal reduces cached mapping bytes. Active or oversized mappings can live outside this bound until the call ends. The two real-process tests measure anonymous executable mappings independently. The eviction test also executes a retained compiled expression and checks release of its final owner.

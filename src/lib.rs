@@ -10,3 +10,4 @@ pub mod plsql_mir;
 pub mod plsql_codegen;
 pub mod native;
 pub mod numa;
+mod jit_cache;

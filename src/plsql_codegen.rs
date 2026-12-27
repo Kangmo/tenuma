@@ -15,10 +15,10 @@
 // registers rbx, r12 and r13, so libm calls from generated code cannot
 // clobber them. Operands use the same push/pop stack discipline as
 // `codegen.rs`. Compiled blocks are cached by block Debug key and the
-// mappings live for the process lifetime, as in `codegen.rs`.
+// active call holds the mapping through cache eviction.
 
-use std::collections::HashMap;
-use std::sync::Mutex;
+use crate::jit_cache::{Cache, Code};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::plsql_mir::{lower, MirInstr, MirProgram};
 use crate::sql::ast::Expr;
@@ -458,64 +458,13 @@ fn emit_program(program: &MirProgram) -> Vec<u8> {
     emitter.bytes
 }
 
-struct CompiledBlock {
-    func: BlockFn,
-    variables: Vec<String>,
-}
+static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Cache::shared);
 
-static CACHE: Mutex<Option<HashMap<String, CompiledBlock>>> = Mutex::new(None);
-
-fn compile(program: &MirProgram) -> Option<CompiledBlock> {
-    let bytes = emit_program(program);
-    unsafe {
-        let page = 4096usize;
-        let size = ((bytes.len() + page - 1) / page) * page;
-        let ptr = libc::mmap(
-            std::ptr::null_mut(),
-            size,
-            libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
-            -1,
-            0,
-        );
-        if ptr == libc::MAP_FAILED {
-            return None;
-        }
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
-        if libc::mprotect(ptr, size, libc::PROT_READ | libc::PROT_EXEC) != 0 {
-            return None;
-        }
-        Some(CompiledBlock {
-            func: std::mem::transmute(ptr),
-            variables: program.variables.clone(),
-        })
-    }
-}
-
-fn lookup_compiled(block: &PlBlock, program: &MirProgram) -> Option<CompiledBlock> {
-    let key = format!("{:?}", block);
-    let mut cache = CACHE.lock().ok()?;
-    if let Some(compiled) = cache.as_ref().and_then(|c| c.get(&key)) {
-        return Some(CompiledBlock {
-            func: compiled.func,
-            variables: compiled.variables.clone(),
-        });
-    }
-    let compiled = compile(program)?;
-    if let Some(map) = cache.as_mut() {
-        map.insert(key, CompiledBlock {
-            func: compiled.func,
-            variables: compiled.variables.clone(),
-        });
-    } else {
-        let mut map = HashMap::new();
-        map.insert(key, CompiledBlock {
-            func: compiled.func,
-            variables: compiled.variables.clone(),
-        });
-        *cache = Some(map);
-    }
-    Some(compiled)
+fn lookup_compiled(block: &PlBlock, program: &MirProgram) -> Option<Arc<Code>> {
+    let key = format!("{block:?}");
+    CACHE.lock().ok()?.get_or_compile(key, || {
+        (emit_program(program), program.variables.clone())
+    })
 }
 
 /// Try to run a PL/SQL block as generated machine code. Returns `None`
@@ -531,7 +480,12 @@ pub fn try_execute_compiled(block: &PlBlock) -> Option<String> {
         output: &mut output as *mut Vec<String>,
         iteration_counter: 0,
     };
-    let status = unsafe { (compiled.func)(frame.as_mut_ptr(), put_line_callback, &mut context as *mut BlockContext) };
+    // SAFETY: this cache holds only BlockFn code. Its Arc, the variable
+    // frame and the callback context all live until the generated call returns.
+    let status = unsafe {
+        let func: BlockFn = std::mem::transmute(compiled.entry());
+        func(frame.as_mut_ptr(), put_line_callback, &mut context)
+    };
     if status != 0 {
         return None;
     }

@@ -98,3 +98,64 @@ fn linux_kernel_reports_explicit_policy() {
         );
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn distinct_predicates_do_not_leak_executable_pages() {
+    check_jit_growth(|n| format!("UPDATE t SET id=1 WHERE id={n}"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn distinct_blocks_do_not_leak_executable_pages() {
+    check_jit_growth(|n| format!("BEGIN DBMS_OUTPUT.PUT_LINE({n}); END;"));
+}
+
+#[cfg(target_os = "linux")]
+fn check_jit_growth(sql: impl Fn(usize) -> String) {
+    use std::io::{BufRead, BufReader};
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oracle"))
+        .args(["--sql", "--numa", "off"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut statement = |sql: &str| {
+        writeln!(child.stdin.as_mut().unwrap(), "{sql}").unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        assert!(!line.is_empty() && !line.contains("ORA-"), "{line}");
+    };
+    let executable_bytes = || {
+        std::fs::read_to_string(format!("/proc/{pid}/maps"))
+            .unwrap()
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split_whitespace();
+                let (start, end) = fields.next()?.split_once('-')?;
+                if fields.next()? != "r-xp" || fields.count() != 3 {
+                    return None;
+                }
+                Some(
+                    usize::from_str_radix(end, 16).unwrap()
+                        - usize::from_str_radix(start, 16).unwrap(),
+                )
+            })
+            .sum::<usize>()
+    };
+    statement("CREATE TABLE t (id NUMBER)");
+    statement("INSERT INTO t VALUES (1)");
+    let before = executable_bytes();
+    for n in 1..=4096 {
+        statement(&sql(n));
+    }
+    let after = executable_bytes();
+    assert!(child.wait().unwrap().success());
+    assert!(
+        after <= before + 4 * 1024 * 1024,
+        "retained {} executable bytes",
+        after - before
+    );
+}

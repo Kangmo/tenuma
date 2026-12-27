@@ -254,3 +254,6 @@ interaction the client expects. Live `oracle -srvr` capture is a dead end
 - Every buffer address changed after one sparse UPDATE → the executor cloned the target and replacement rows → stage only changed rows and validate against the staged view → check unaffected storage identity and late uniqueness failures.
 - Batch loads copied the entire table for each candidate → validation requested a materialized slice → pass a cloneable borrowed iterator over committed and staged rows, then move new rows into the table → preserve statement atomicity without data copies.
 - Simple predicates looked up generated code and allocated scratch space for every row → reuse Prepared with a cleared numeric frame and a lowered interpreter fallback per scan → exercise numeric, NULL and text in the same operator.
+
+## 2026-12-27 M26
+- One private executable page per distinct predicate or block, including unused old statements → both generators intentionally leaked mappings and kept permanent string-keyed entries → consolidate allocation in jit_cache.rs, evict FIFO by mapping size, hold each running entry with Arc → check anonymous executable bytes as well as SQL results and test calls after eviction.

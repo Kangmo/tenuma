@@ -131,4 +131,11 @@ Gate each milestone on isolated bounded tests, interactive CLI and post-commit c
 
 | Milestone | Component | Supply | Design and gate |
 |---|---|---|---|
-| M26 | EXISTS | GAP | Bound SQL JIT executable memory. Keep mappings alive while prepared scans hold a reference, release them on eviction. Check distinct-predicate growth in /proc, eviction during active evaluation, release tests and both benchmarks. |
+| M26 | EXISTS | HAVE | Bound SQL JIT executable memory. Keep mappings alive while prepared scans hold a reference, release them on eviction. Check distinct-predicate growth in /proc, eviction during active evaluation, release tests and both benchmarks. |
+
+M26 refinement: the identical lifetime defect reproduced independently for PL/SQL. Consolidate both mmap paths in one shared cache implementation with separate SQL and PL/SQL instances to preserve the two calling conventions. Use FIFO eviction at 4 MiB of cached executable pages per instance (1,024 ordinary 4 KiB mappings), temporary ownership for oversized entries, and Arc handles for running code. Verify both workloads.
+
+### M27 — Docker verification
+| Milestone | Component | Supply | Design and gate |
+|---|---|---|---|
+| M27 | COMPOSITION | GAP | One Docker container per distinct allowed node with local CPUs and exactly one allowed memory node. Verify actual masks, live SQL, private page placement, disjoint stores and invalid node rejection. Test physical node 0 and two virtual nodes. No host configuration change. |

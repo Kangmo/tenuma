@@ -107,3 +107,4 @@ reverse engineer it; build an Oracle DBMS server binary from scratch in Rust.
 - Apply NUMA placement before loading data. Respect allowed CPUs and memory nodes, work on single-node systems, expose actual policy and failures, and exercise the same path in both benchmarks.
 - Optimize the observed write, scan and equality join costs and compare the same deterministic workloads before and after. Do not assume network interoperability or multi-user isolation.
 - Keep the SQL expression code cache bounded during repeated statements with changing literals. Retain compiled execution and interpreter fallback.
+- Owner requires Docker verification with exactly one NUMA memory node per container.
