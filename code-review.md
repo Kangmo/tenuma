@@ -9,3 +9,4 @@
 - e37a137 M28 reviewed after commit. Traced locking, session isolation, publication and recovery. Details in oracle-rust-review.md.
 - M29 Docker HA probe reviewed. Verified the release executable, target IDs, real kill status, generation barrier, transaction output, rejoin and cold restart on two separate guest nodes.
 - M30 resident execution reviewed before commit. Allocation failures, references, version checks, expression fallback, join semantics and HA isolation are documented in oracle-rust-review.md and history-oracle-rust.md.
+- 383fc65 M30 reviewed after commit. Verified the operator graph and direct SQL, PL/SQL and HA call paths. All 87 release checks and both Docker environments passed.

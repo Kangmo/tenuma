@@ -3,11 +3,22 @@
 Author: Larry Kim
 
 - Storage: volatile in-memory database.
-- Engine commit: `e37a137`
-- Generation time: 0.021 s
-- Load time: 0.076 s
+- Engine commit: `383fc65` (the measured working tree committed after verification)
+- Generation time: 0.017 s
+- Load time: 0.069 s
 - Scale: 1 warehouse, 10 districts, 300 customers per district, 1000 items, 200 orders per district, 5 order lines per order.
 - Method: single-threaded sequential execution; each transaction timed with `std::time::Instant`. Mix: 200 NewOrder, 100 each of Payment, OrderStatus, Delivery and StockLevel.
+
+## Paired release comparison
+
+The detailed report below uses run 2, which had the median overall result for the redesigned executor. Both release binaries used identical inputs and one thread pinned to CPU 2 on node 0. Five pairs alternated the starting binary. The metric is mixed transactions per second. These adapted workloads measure volatile SQL execution and exclude HA commit costs.
+
+| Executor | Run 1 | Run 2 | Run 3 | Run 4 | Run 5 | Median |
+|---|---:|---:|---:|---:|---:|---:|
+| Previous (`e37a137`) | 786.43 | 795.80 | 762.31 | 782.22 | 705.54 | 782.22 |
+| Resident redesign (`383fc65`) | 7639.64 | 7386.00 | 7515.20 | 7379.65 | 6940.87 | 7386.00 |
+
+All nine final table bodies matched byte for byte in the separate correctness run.
 
 ## Dataset sizes (verified with COUNT(*))
 
@@ -27,13 +38,13 @@ Author: Larry Kim
 
 | Transaction | Attempts | Successes | Median latency (ms) | Mean latency (ms) | Min (ms) | Max (ms) | Throughput (txn/s) | Successful throughput (txn/s) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| NewOrder | 200 | 200 | 1.366 | 1.386 | 1.258 | 2.168 | 721.74 | 721.74 |
-| Payment | 100 | 100 | 0.468 | 0.503 | 0.448 | 0.924 | 1989.19 | 1989.19 |
-| OrderStatus | 100 | 100 | 2.297 | 1.733 | 0.707 | 5.000 | 576.92 | 576.92 |
-| Delivery | 100 | 100 | 3.591 | 3.754 | 3.035 | 6.165 | 266.35 | 266.35 |
-| StockLevel | 100 | 100 | 0.119 | 0.133 | 0.114 | 0.352 | 7530.84 | 7530.84 |
+| NewOrder | 200 | 200 | 0.247 | 0.247 | 0.148 | 0.679 | 4047.99 | 4047.99 |
+| Payment | 100 | 100 | 0.083 | 0.087 | 0.068 | 0.375 | 11483.94 | 11483.94 |
+| OrderStatus | 100 | 100 | 0.091 | 0.090 | 0.044 | 0.750 | 11088.26 | 11088.26 |
+| Delivery | 100 | 100 | 0.083 | 0.084 | 0.057 | 0.259 | 11837.36 | 11837.36 |
+| StockLevel | 100 | 100 | 0.049 | 0.057 | 0.046 | 0.209 | 17688.61 | 17688.61 |
 
-Overall: 600/600 succeeded in 0.889 s — 674.58 txn/s attempted, 674.58 txn/s successful.
+Overall: 600/600 succeeded in 0.081 s — 7386.00 txn/s attempted, 7386.00 txn/s successful.
 
 ## Transaction definitions
 

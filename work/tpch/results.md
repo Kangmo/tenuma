@@ -3,11 +3,22 @@
 Author: Larry Kim
 
 - Storage: volatile in-memory database.
-- Engine commit: `e37a137`
-- Generation time: 0.047 s
-- Load time: 0.163 s
+- Engine commit: `383fc65` (the measured working tree committed after verification)
+- Generation time: 0.045 s
+- Load time: 0.152 s
 - Scale: deterministic SplitMix64 seed; modest teaching-clone scale.
 - Method: one warm-up pass, then 3 timed runs per query (`std::time::Instant`).
+
+## Paired release comparison
+
+The detailed report below uses run 3, which had the median overall result for the redesigned executor. Both release binaries used identical inputs and one thread pinned to CPU 2 on node 0. Five pairs alternated the starting binary. The metric is sum of the five query medians in ms. These adapted workloads measure volatile SQL execution and exclude HA commit costs.
+
+| Executor | Run 1 | Run 2 | Run 3 | Run 4 | Run 5 | Median |
+|---|---:|---:|---:|---:|---:|---:|
+| Previous (`e37a137`) | 133.047 | 133.122 | 134.212 | 137.762 | 132.550 | 133.122 |
+| Resident redesign (`383fc65`) | 8.621 | 8.035 | 8.049 | 8.211 | 7.878 | 8.049 |
+
+All five complete query results matched byte for byte in the separate correctness run.
 
 ## Dataset sizes (verified with COUNT(*))
 
@@ -26,13 +37,13 @@ Author: Larry Kim
 
 | Query | Description | Median (ms) | Mean (ms) | Min (ms) | Max (ms) | Runs (ms) | Status |
 | --- | --- | ---: | ---: | ---: | ---: | --- | --- |
-| Q1 | Pricing summary | 41.964 | 43.062 | 41.502 | 45.720 | [41.501816, 41.96394, 45.720262] | ok |
-| Q5 | Local supplier volumes | 56.246 | 56.233 | 56.007 | 56.447 | [56.006768, 56.245996, 56.446588999999996] | ok |
-| Q6 | Revenue | 6.655 | 6.662 | 6.611 | 6.719 | [6.718541, 6.6113409999999995, 6.654857] | ok |
-| Q12 | Shipping modes | 9.350 | 9.339 | 9.297 | 9.371 | [9.296777, 9.350152000000001, 9.371333] | ok |
-| Q22 | Volumes by region (phone country code) | 32.709 | 33.165 | 32.182 | 34.603 | [32.182053, 32.708985000000006, 34.603493] | ok |
+| Q1 | Pricing summary | 2.641 | 2.624 | 2.497 | 2.733 | [2.640872, 2.497458, 2.7326680000000003] | ok |
+| Q5 | Local supplier volumes | 2.782 | 2.811 | 2.736 | 2.915 | [2.915327, 2.7823420000000003, 2.736285] | ok |
+| Q6 | Revenue | 0.354 | 0.391 | 0.331 | 0.487 | [0.48736999999999997, 0.353925, 0.331422] | ok |
+| Q12 | Shipping modes | 0.983 | 1.058 | 0.929 | 1.261 | [1.2610679999999999, 0.982526, 0.929164] | ok |
+| Q22 | Volumes by region (phone country code) | 1.289 | 1.302 | 1.273 | 1.345 | [1.345299, 1.2891510000000002, 1.2725989999999998] | ok |
 
-Total (sum of medians): 146.924 ms
+Total (sum of medians): 8.049 ms
 
 ## Sample first line per query
 
