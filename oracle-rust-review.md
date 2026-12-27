@@ -2475,3 +2475,18 @@ would need to reset all fixture globals between executions.
   table version. Scoped workers release their group before switching
   tables. A missed build returns to an existing native path without
   exposing another group's data.
+
+### M39ac2w — 55973cf post-commit
+
+Checked 44 graph roots and verified capture 91. The graph flattens
+the two inline test modules and treats some generic method names
+as unrelated edges. Traced the handwritten bytes, matches! macro,
+integer accessor, slot lookup, scan fallback, late build failure,
+journal detach and group cleanup directly. The SysV call pins both
+the live projection allocation and static RX site. Empty slices
+return before pointer use. The two clamps precede all generated
+loads, and neither the optional SSE2 path nor scalar path can read
+the wrong projection on a miss. The shared integral proof leaves
+the original mixed and hashed key rules intact. No new correctness
+defect found. The isolated ORDERS and HISTORY timings remain open
+under I37 and I36.
