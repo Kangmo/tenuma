@@ -18,6 +18,7 @@ struct Frame<'a, 's> {
     row: &'a RowCtx<'a, 'a>,
     group: Option<&'a [Vec<Value>]>,
     active: Option<&'a [Expr]>,
+    inputs: &'a [Value],
     stack: &'a mut Vec<Value>,
     pending: Option<PlException>,
 }
@@ -119,6 +120,7 @@ impl Program {
             row: &RowCtx::new(&[], &[], &[]),
             group: None,
             active: None,
+            inputs: &[],
             stack: &mut Vec::new(),
             pending: None,
         });
@@ -135,7 +137,19 @@ impl Program {
         group: Option<&[Vec<Value>]>,
         active: Option<&[Expr]>,
     ) -> Value {
+        self.with_inputs(row, stack, group, active, &[])
+    }
+
+    pub(crate) fn with_inputs(
+        &self,
+        row: &RowCtx,
+        stack: &mut Vec<Value>,
+        group: Option<&[Vec<Value>]>,
+        active: Option<&[Expr]>,
+        inputs: &[Value],
+    ) -> Value {
         let result = self.execute(&mut Frame {
+            inputs,
             pl: None,
             row,
             group,
@@ -145,6 +159,9 @@ impl Program {
         });
         if *TRACE_SQL {
             eprintln!("sql-native: expression bytes={}", self.0.byte_count);
+            if !inputs.is_empty() {
+                eprintln!("sql-native: inputs={}", inputs.len());
+            }
         }
         result.expect("native SQL expression failed")
     }
@@ -152,34 +169,31 @@ impl Program {
 
 // Unbound code refers to names and receives the current row at invocation.
 // Keep cache borrows out of compilation and execution, which can recurse.
-use std::cell::RefCell;
 use std::sync::Arc;
+use std::sync::Mutex;
 #[derive(Default)]
 struct Cache {
     map: HashMap<Vec<u8>, Arc<Program>>,
     bytes: usize,
 }
-thread_local! {
-    static CACHE: RefCell<Cache> = RefCell::new(Cache::default());
-}
+static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);
 impl Program {
     pub(crate) fn cached(expr: &Expr) -> Arc<Self> {
-        const BUDGET: usize = 4 * 1024 * 1024;
+        use crate::jit_cache::CACHE_BYTES;
         let key = bincode::serialize(expr).expect("scalar serialization");
-        if let Some(code) = CACHE.with(|c| c.borrow().map.get(&key).cloned()) {
+        if let Some(code) = CACHE.lock().unwrap().map.get(&key).cloned() {
             return code;
         }
         let code = Arc::new(Self::compile(expr).expect("SQL JIT publication failed"));
         let size = code.size().saturating_add(key.len());
-        if size <= BUDGET {
-            CACHE.with(|c| {
-                let mut cache = c.borrow_mut();
-                if cache.bytes > BUDGET - size {
-                    *cache = Cache::default();
-                }
+        if size <= CACHE_BYTES {
+            let mut cache = CACHE.lock().unwrap();
+            if cache.bytes > CACHE_BYTES - size {
+                *cache = Cache::default();
+            }
+            if cache.map.insert(key, code.clone()).is_none() {
                 cache.bytes += size;
-                cache.map.insert(key, code.clone());
-            });
+            }
         }
         code
     }

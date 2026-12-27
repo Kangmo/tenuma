@@ -1,4 +1,4 @@
-# PL/SQL gaps (M12)
+# PL/SQL coverage through M34
 
 Implemented in M12: anonymous blocks, typed declarations
 (`:=`, `DEFAULT`, `CONSTANT`, `NOT NULL` accepted), assignment,
@@ -11,21 +11,16 @@ basic cursors (`OPEN`/`FETCH`/`CLOSE`, `%ISOPEN`/`%FOUND`/`%NOTFOUND`/
 `TOO_MANY_ROWS`, `ZERO_DIVIDE`, `OTHERS`), `RETURN`, nested blocks
 with shadowing, and `SQL%ROWCOUNT`/`SQL%FOUND` after DML.
 
-Compiled (M15): numeric-only anonymous blocks (NUMBER variables,
-assignment, IF/ELSIF/ELSE, LOOP/WHILE/FOR incl. REVERSE, EXIT
-[WHEN], NULL, DBMS_OUTPUT.PUT_LINE) run as generated x86-64 via
-`plsql_mir` + `plsql_codegen`; everything else falls back to the
-interpreter. Compiled blocks still diverge from the interpreter in
-two cosmetic ways: integral FLOAT values print without decimals
-(`55` rather than `55.000000000000000`), and boolean-typed
-assignments/PUT_LINE arguments are never compiled (they fall back).
-
-Interpreter-only (compiled path rejects, interpreter still works):
+The numeric JIT uses unboxed arithmetic. The general native JIT covers
+text, boolean and nullable expressions, conditional control flow, nested
+scopes, SQL, cursors, exceptions and routines. Both target x86-64. A
+runtime error returns a status or transfers to an exception handler.
+The numeric path can print an integral floating-point value without
+fractional digits. The HA snapshots include stored routine definitions.
 
 Deferred:
 
-- Packages, package-level state, overloaded routines, and schema-level
-  (persistent) routine storage; routines are session-scoped only.
+- Packages, package-level state and overloaded routines.
 - `%TYPE` / `%ROWTYPE`, records, collections, `TYPE ... TABLE`,
   `VARRAY`, and record assignment.
 - Parameterized cursors, `FOR ... IN` cursor loops, `BULK COLLECT`,

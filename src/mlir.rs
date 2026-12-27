@@ -8,19 +8,20 @@
 // M10 additions: join-kind-aware base rows (INNER/LEFT/RIGHT/FULL/CROSS with
 // NULL-extension), GROUP BY / HAVING as a GroupBy op (aggregates folded per
 // group via sql::eval_group_expr), DISTINCT, multi-key ORDER BY resolved
-// against output columns (name or 1-based position), and recursive compound
+// against output columns (name or 1-based position), and compiled compound
 // queries (UNION / INTERSECT / MINUS / EXCEPT, with ALL multiset semantics).
 
 pub mod expr;
 mod join;
 mod resident;
 mod filter;
+mod compound;
 
 use crate::sql as sqlmod;
 use crate::sql::ast::{Column, ColTy, Expr, JoinSpec, Statement, Table, TableConstraints, Value};
 use crate::store::Store;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum OpKind { Scan, Filter, Project, GroupBy, Distinct, Sort, Limit, Fetch, Seed, Const }
 
 #[derive(Debug, Clone)]
@@ -57,203 +58,8 @@ fn counts_all_rows(op: &Op) -> bool {
             if sqlmod::is_count_star(name, args))
 }
 
-pub fn execute_ops(store: &mut Store, ops: &mut Vec<Op>) -> RunResult {
-    let mut current: Vec<Vec<Value>> = Vec::new();
-    let mut col_defs: Vec<Column> = Vec::new();
-    let mut tables: Vec<String> = Vec::new();
-    /// ROWNUM per current row (scan position, 1-based, before WHERE).
-    let mut rownums: Vec<i64> = Vec::new();
-    let mut pipeline = ops.drain(..).peekable();
-    while let Some(op) = pipeline.next() {
-        match op.kind {
-            OpKind::Seed => {
-                current = op.rows;
-                col_defs = op.col_defs;
-                tables = op.tables;
-                rownums = (1..=current.len() as i64).collect();
-            }
-            OpKind::Scan => {
-                if !op.rows.is_empty() {
-                    // Base rows precomputed by build_base (scan + joins).
-                    current = op.rows;
-                    col_defs = op.col_defs;
-                    tables = op.tables;
-                } else if op.table.eq_ignore_ascii_case("DUAL") {
-                    current = vec![vec![Value::Text("X".into())]];
-                    col_defs = vec![Column { name: "DUMMY".into(), ty: ColTy::Text, len: 1, ..Default::default() }];
-                    tables = vec!["DUAL".into()];
-                } else {
-                    let filter = pipeline.next_if(|op| op.kind == OpKind::Filter);
-                    let condition = filter.as_ref().and_then(|f| f.condition.as_ref());
-                    let hits = store.candidates(&op.table, condition);
-                    if let Some(table) = store.db.table(&op.table) {
-                        col_defs = table.cols.clone();
-                        tables = vec![op.table; table.cols.len()];
-                        let consumed;
-                        (current, rownums, consumed) = resident::scan(
-                            table, &tables, hits.as_deref(), condition, pipeline.peek(),
-                        );
-                        if consumed { pipeline.next(); }
-                        continue;
-                    }
-                    current.clear();
-                }
-                rownums = (1..=current.len() as i64).collect();
-            }
-            OpKind::Const => {
-                if let Some(e) = op.exprs.first() {
-                    let ctx = sqlmod::RowCtx::new(&[], &[], &[]);
-                    let v = sqlmod::eval(e, &ctx);
-                    current = vec![vec![Value::Text(op.table.clone()), v]];
-                }
-            }
-            OpKind::Filter => {
-                let mut kept = Vec::new();
-                let mut kept_rownums = Vec::new();
-                let mut predicate = op.condition.as_ref().map(sqlmod::PreparedExpr::new);
-                for (idx, r) in current.into_iter().enumerate() {
-                    let mut ctx = sqlmod::RowCtx::new(&col_defs, &r, &tables);
-                    ctx.rownum = idx as i64 + 1;
-                    if predicate.as_mut().is_none_or(|p| p.matches(&ctx)) {
-                        kept.push(r);
-                        kept_rownums.push(idx as i64 + 1);
-                    }
-                }
-                current = kept;
-                rownums = kept_rownums;
-            }
-            OpKind::Project => {
-                current = current.iter().enumerate().map(|(idx, r)| {
-                    let mut ctx = sqlmod::RowCtx::new(&col_defs, r, &tables);
-                    ctx.rownum = rownums.get(idx).copied().unwrap_or(idx as i64 + 1);
-                    op.exprs.iter().map(|e| sqlmod::eval(e, &ctx)).collect()
-                }).collect();
-            }
-            OpKind::GroupBy => {
-                if let Some(mut groups) = resident::Groups::prepare(&op) {
-                    for row in &current {
-                        groups.push(&sqlmod::RowCtx::new(&col_defs, row, &tables));
-                    }
-                    current = groups.finish(&sqlmod::RowCtx::new(&col_defs, &[], &tables));
-                    col_defs.clear();
-                    tables.clear();
-                    continue;
-                }
-                if !op.group_sets.is_empty() {
-                    // One pass per grouping set; columns outside the active
-                    // set evaluate to NULL and GROUPING() reports 1 for them.
-                    let mut out = Vec::new();
-                    for active_set in &op.group_sets {
-                        let mut groups: Vec<Vec<Vec<Value>>> = Vec::new();
-                        let mut seen_keys: Vec<Vec<Value>> = Vec::new();
-                        for r in &current {
-                            let key: Vec<Value> = active_set.iter()
-                                .map(|k| sqlmod::eval(k, &sqlmod::RowCtx::new(&col_defs, r, &tables)))
-                                .collect();
-                            match seen_keys.iter().position(|gk| gk.len() == key.len() && gk.iter().zip(key.iter()).all(|(a, b)| a.to_text() == b.to_text())) {
-                                Some(pi) => groups[pi].push(r.clone()),
-                                None => { seen_keys.push(key); groups.push(vec![r.clone()]); }
-                            }
-                        }
-                        if active_set.is_empty() && groups.is_empty() { groups.push(Vec::new()); }
-                        for grows in &groups {
-                            if let Some(h) = &op.condition {
-                                if !sqlmod::truthy_group_expr_masked(h, grows, &col_defs, &tables, active_set) { continue; }
-                            }
-                            out.push(op.exprs.iter()
-                                .map(|e| sqlmod::eval_group_expr_masked(e, grows, &col_defs, &tables, active_set))
-                                .collect());
-                        }
-                    }
-                    current = out;
-                    col_defs = vec![];
-                    tables = vec![];
-                    continue;
-                }
-                // Hash group positions, not output order. Keep the original
-                // text-based equivalence and move the rows into their groups.
-                let mut groups: Vec<Vec<Vec<Value>>> = Vec::new();
-                if op.group_keys.is_empty() {
-                    // A bare aggregate always has one group, even on no input.
-                    groups.push(current);
-                } else {
-                    let mut positions = std::collections::HashMap::new();
-                    for row in current {
-                        let ctx = sqlmod::RowCtx::new(&col_defs, &row, &tables);
-                        let key: Vec<_> = op.group_keys.iter()
-                            .map(|k| sqlmod::eval(k, &ctx).to_text()).collect();
-                        let index = *positions.entry(key).or_insert_with(|| {
-                            groups.push(Vec::new());
-                            groups.len() - 1
-                        });
-                        groups[index].push(row);
-                    }
-                }
-                let mut out = Vec::new();
-                for grows in &groups {
-                    if let Some(h) = &op.condition {
-                        if !sqlmod::truthy_group_expr(h, grows, &col_defs, &tables) { continue; }
-                    }
-                    out.push(op.exprs.iter()
-                        .map(|e| sqlmod::eval_group_expr(e, grows, &col_defs, &tables))
-                        .collect());
-                }
-                current = out;
-                col_defs = vec![];
-                tables = vec![];
-            }
-            OpKind::Distinct => {
-                let mut seen = std::collections::HashSet::new();
-                current.retain(|r| seen.insert(sqlmod::row_key(r)));
-            }
-            OpKind::Sort => {
-                current.sort_by(|a, b| {
-                    for (idx, asc, nulls_first) in &op.order {
-                        let av = a.get(*idx).cloned().unwrap_or(Value::Null);
-                        let bv = b.get(*idx).cloned().unwrap_or(Value::Null);
-                        if av.is_null() || bv.is_null() {
-                            if av.is_null() && bv.is_null() { continue; }
-                            // NULL placement is independent of ASC/DESC.
-                            return if av.is_null() { if *nulls_first { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater } }
-                                   else if *nulls_first { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less };
-                        }
-                        let o = sqlmod::cmp_val(&av, &bv);
-                        let o = if *asc { o } else { o.reverse() };
-                        if o != std::cmp::Ordering::Equal { return o; }
-                    }
-                    std::cmp::Ordering::Equal
-                });
-            }
-            OpKind::Limit => {
-                if let Some(Expr::Lit(Value::Int(n))) = op.exprs.first() {
-                    if *n >= 0 { current.truncate(*n as usize); }
-                }
-            }
-            OpKind::Fetch => {
-                if let Some((limit, offset, with_ties)) = op.fetch {
-                    if offset > 0 { let skip = offset as usize; current.drain(..skip.min(current.len())); }
-                    let limit = if op.fetch_percent && limit >= 0 {
-                        ((limit as f64 * current.len() as f64) / 100.0).round() as i64
-                    } else { limit };
-                    if limit >= 0 {
-                        if with_ties && !op.order.is_empty() && current.len() > limit as usize {
-                            let cutoff = current[limit as usize - 1].clone();
-                            let mut keep = limit as usize;
-                            while keep < current.len()
-                                && op.order.iter().all(|(idx, _, _)| sqlmod::cmp_val(&current[keep][*idx], &cutoff[*idx]) == std::cmp::Ordering::Equal) {
-                                keep += 1;
-                            }
-                            current.truncate(keep);
-                        } else {
-                            current.truncate(limit as usize);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    RunResult { rows: current }
-}
+mod pipeline;
+pub use pipeline::execute_ops;
 
 /// Resolve a join key column against the combined column defs, preferring the
 /// named owning table when the reference was qualified.
@@ -339,6 +145,7 @@ fn build_projected_base(
         let index = probe.and_then(|pair| join::Index::build(&rows, &rt.rows, pair));
         let mut next: Vec<Vec<Value>> = Vec::new();
         let mut right_used = vec![false; rt.rows.len()];
+        let mut predicate=spec.on_expr.as_ref().map(sqlmod::PreparedExpr::new);
         for lrow in &rows {
             let mut matched = false;
             let visit = |ri: usize| {
@@ -350,9 +157,9 @@ fn build_projected_base(
                 let mut row = Vec::with_capacity(lrow.len() + kept.len());
                 row.extend_from_slice(lrow);
                 row.extend(kept.iter().map(|&i| rrow.get(i).cloned().unwrap_or(Value::Null)));
-                if let Some(on) = &spec.on_expr {
+                if let Some(on) = &mut predicate {
                     let ctx = sqlmod::RowCtx::new(&combined_defs, &row, &combined_tabs);
-                    if !sqlmod::truthy_expr(on, &ctx) { return; }
+                    if !on.matches(&ctx) { return; }
                 }
                 next.push(row);
                 matched = true;
@@ -546,10 +353,14 @@ fn eval_window(win: &Expr, rows: &[Vec<Value>], col_defs: &[Column], tabs: &[Str
         _ => return vec![Value::Null; rows.len()],
     };
     // Partition row indices by the PARTITION BY key values.
+    let mut partition: Vec<_> = partition_by.iter().map(sqlmod::PreparedExpr::new).collect();
+    let mut order: Vec<_> = order_by.iter().map(|(e,_)| sqlmod::PreparedExpr::new(e)).collect();
+    let mut sort_keys: Vec<Vec<Value>> = Vec::with_capacity(rows.len());
     let mut partitions: Vec<(Vec<Value>, Vec<usize>)> = Vec::new();
     for (i, r) in rows.iter().enumerate() {
-        let key: Vec<Value> = partition_by.iter()
-            .map(|k| sqlmod::eval(k, &sqlmod::RowCtx::new(col_defs, r, tabs))).collect();
+        let ctx=sqlmod::RowCtx::new(col_defs,r,tabs);
+        let key:Vec<_>=partition.iter_mut().map(|e|e.evaluate(&ctx)).collect();
+        sort_keys.push(order.iter_mut().map(|e|e.evaluate(&ctx)).collect());
         match partitions.iter_mut().find(|(k, _)| k.iter().zip(key.iter()).all(|(a, b)| a.to_text() == b.to_text())) {
             Some((_, idxs)) => idxs.push(i),
             None => partitions.push((key, vec![i])),
@@ -560,18 +371,13 @@ fn eval_window(win: &Expr, rows: &[Vec<Value>], col_defs: &[Column], tabs: &[Str
         // Sort partition rows by the ORDER BY keys (stable).
         let mut sorted = idxs.clone();
         sorted.sort_by(|&a, &b| {
-            for (key_expr, asc) in order_by {
-                let av = sqlmod::eval(key_expr, &sqlmod::RowCtx::new(col_defs, &rows[a], tabs));
-                let bv = sqlmod::eval(key_expr, &sqlmod::RowCtx::new(col_defs, &rows[b], tabs));
-                let o = sqlmod::cmp_val(&av, &bv);
+            for (slot, (_, asc)) in order_by.iter().enumerate() {
+                let o = sqlmod::cmp_val(&sort_keys[a][slot], &sort_keys[b][slot]);
                 let o = if *asc { o } else { o.reverse() };
                 if o != std::cmp::Ordering::Equal { return o; }
             }
             std::cmp::Ordering::Equal
         });
-        let key_of = |i: usize| -> Vec<Value> {
-            order_by.iter().map(|(k, _)| sqlmod::eval(k, &sqlmod::RowCtx::new(col_defs, &rows[i], tabs))).collect()
-        };
         match func.as_str() {
             "ROW_NUMBER" => {
                 for (pos, &i) in sorted.iter().enumerate() { out[i] = Value::Int(pos as i64 + 1); }
@@ -580,7 +386,7 @@ fn eval_window(win: &Expr, rows: &[Vec<Value>], col_defs: &[Column], tabs: &[Str
                 let mut rank = 0i64;
                 let mut prev: Option<Vec<Value>> = None;
                 for (pos, &i) in sorted.iter().enumerate() {
-                    let k = key_of(i);
+                    let k = sort_keys[i].clone();
                     if prev.as_ref().map(|p| p.iter().zip(k.iter()).all(|(a, b)| a.to_text() == b.to_text())).unwrap_or(false) {
                         // same key as previous row: RANK keeps the earlier rank
                         out[i] = out[sorted[pos - 1]].clone();
@@ -602,107 +408,8 @@ fn eval_window(win: &Expr, rows: &[Vec<Value>], col_defs: &[Column], tabs: &[Str
     out
 }
 
-/// Compute every distinct window expression in `proj` over `rows`,
-/// keyed by its Debug representation.
-fn compute_window_values(proj: &[Expr], rows: &[Vec<Value>], col_defs: &[Column], tabs: &[String])
-    -> std::collections::HashMap<String, Vec<Value>> {
-    let mut values = std::collections::HashMap::new();
-    fn collect_windows(e: &Expr, found: &mut Vec<Expr>) {
-        if matches!(e, Expr::Window { .. }) { found.push(e.clone()); return; }
-        match e {
-            Expr::Bin { left, right, .. } => { collect_windows(left, found); collect_windows(right, found); }
-            Expr::Un { inner, .. } => collect_windows(inner, found),
-            Expr::Call { args, .. } => { for a in args { collect_windows(a, found); } }
-            Expr::Case { base, whens, else_ } => {
-                if let Some(b) = base { collect_windows(b, found); }
-                for (w, r) in whens { collect_windows(w, found); collect_windows(r, found); }
-                if let Some(e) = else_ { collect_windows(e, found); }
-            }
-            Expr::Cast { expr, .. } => collect_windows(expr, found),
-            Expr::In { expr, list, .. } => { collect_windows(expr, found); for a in list { collect_windows(a, found); } }
-            Expr::Like { expr, pattern, escape, .. } => { collect_windows(expr, found); collect_windows(pattern, found); if let Some(e) = escape { collect_windows(e, found); } }
-            Expr::Between { expr, lo, hi, .. } => { collect_windows(expr, found); collect_windows(lo, found); collect_windows(hi, found); }
-            Expr::IsNull { expr, .. } => collect_windows(expr, found),
-            _ => {}
-        }
-    };
-    let mut found = Vec::new();
-    for e in proj { collect_windows(e, &mut found); }
-    for w in found {
-        values.entry(format!("{:?}", w)).or_insert_with(|| eval_window(&w, rows, col_defs, tabs));
-    }
-    values
-}
-
-/// Replace every Window node in `expr` with the precomputed value for row `idx`.
-fn substitute_windows(expr: &Expr, idx: usize, values: &std::collections::HashMap<String, Vec<Value>>) -> Expr {
-    if matches!(expr, Expr::Window { .. }) {
-        return values.get(&format!("{:?}", expr)).and_then(|v| v.get(idx).cloned()).map(Expr::Lit).unwrap_or(Expr::Lit(Value::Null));
-    }
-    match expr {
-        Expr::Bin { op, left, right } => Expr::Bin { op: op.clone(), left: Box::new(substitute_windows(left, idx, values)), right: Box::new(substitute_windows(right, idx, values)) },
-        Expr::Un { op, inner } => Expr::Un { op: op.clone(), inner: Box::new(substitute_windows(inner, idx, values)) },
-        Expr::Call { name, args, distinct } => Expr::Call { name: name.clone(), args: args.iter().map(|a| substitute_windows(a, idx, values)).collect(), distinct: *distinct },
-        Expr::Case { base, whens, else_ } => Expr::Case {
-            base: base.as_ref().map(|b| Box::new(substitute_windows(b, idx, values))),
-            whens: whens.iter().map(|(w, r)| (substitute_windows(w, idx, values), substitute_windows(r, idx, values))).collect(),
-            else_: else_.as_ref().map(|e| Box::new(substitute_windows(e, idx, values))),
-        },
-        Expr::Cast { expr, ty } => Expr::Cast { expr: Box::new(substitute_windows(expr, idx, values)), ty: ty.clone() },
-        Expr::In { expr, list, negated } => Expr::In { expr: Box::new(substitute_windows(expr, idx, values)), list: list.iter().map(|a| substitute_windows(a, idx, values)).collect(), negated: *negated },
-        Expr::Like { expr, pattern, escape, negated } => Expr::Like {
-            expr: Box::new(substitute_windows(expr, idx, values)),
-            pattern: Box::new(substitute_windows(pattern, idx, values)),
-            escape: escape.as_ref().map(|e| Box::new(substitute_windows(e, idx, values))),
-            negated: *negated,
-        },
-        Expr::Between { expr, lo, hi, negated } => Expr::Between {
-            expr: Box::new(substitute_windows(expr, idx, values)),
-            lo: Box::new(substitute_windows(lo, idx, values)),
-            hi: Box::new(substitute_windows(hi, idx, values)),
-            negated: *negated,
-        },
-        Expr::IsNull { expr, negated } => Expr::IsNull { expr: Box::new(substitute_windows(expr, idx, values)), negated: *negated },
-        other => other.clone(),
-    }
-}
-
-
-/// Depth-first hierarchical traversal: roots satisfy `start`, children
-/// satisfy `cond` with PRIOR evaluated against the parent row. Returns
-/// (row, root row, LEVEL) triples. Without START WITH every row is a root.
-fn hierarchical_rows(rows: &[Vec<Value>], col_defs: &[Column], tabs: &[String], cond: &Expr, start: Option<&Expr>, nocycle: bool) -> Vec<(Vec<Value>, Vec<Value>, i64)> {
-    let mut out: Vec<(Vec<Value>, Vec<Value>, i64)> = Vec::new();
-    fn visit(rows: &[Vec<Value>], col_defs: &[Column], tabs: &[String], cond: &Expr, nocycle: bool,
-             parent_idx: usize, parent_row: &Vec<Value>, root_row: &Vec<Value>, level: i64,
-             path: &mut Vec<usize>, out: &mut Vec<(Vec<Value>, Vec<Value>, i64)>) {
-        let _ = parent_idx;
-        let parent_ctx = sqlmod::RowCtx::new(col_defs, parent_row, tabs);
-        for (child_idx, child_row) in rows.iter().enumerate() {
-            if nocycle && path.contains(&child_idx) { continue; }
-            let child_ctx = sqlmod::RowCtx::new(col_defs, child_row, tabs);
-            let resolved = sqlmod::resolve_prior(cond, &parent_ctx);
-            if sqlmod::truthy_expr(&resolved, &child_ctx) {
-                out.push((child_row.clone(), root_row.to_vec(), level));
-                path.push(child_idx);
-                visit(rows, col_defs, tabs, cond, nocycle, child_idx, child_row, root_row, level + 1, path, out);
-                path.pop();
-            }
-        }
-    }
-    for (idx, row) in rows.iter().enumerate() {
-        let is_root = match start {
-            Some(start_expr) => sqlmod::truthy_expr(start_expr, &sqlmod::RowCtx::new(col_defs, row, tabs)),
-            None => true,
-        };
-        if is_root {
-            out.push((row.clone(), row.clone(), 1));
-            let mut path = vec![idx];
-            visit(rows, col_defs, tabs, cond, nocycle, idx, row, row, 2, &mut path, &mut out);
-        }
-    }
-    out
-}
+mod analytic;
+use analytic::{hierarchical_rows,window_projection};
 
 /// Rewrite `CONNECT_BY_ROOT(col)` calls in a projection expression into
 /// references to the synthetic `__ROOT_<col>` columns appended during
@@ -879,7 +586,7 @@ pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, 
                 if let Some(cond) = connect_by {
                     let cond = resolve_subqueries(cond, store)?;
                     let start = match connect_start { Some(s_) => Some(resolve_subqueries(s_, store)?), None => None };
-                    let traversed = hierarchical_rows(&rows, &col_defs, &tabs, &cond, start.as_ref(), *connect_nocycle);
+                    let traversed = hierarchical_rows(&rows, &col_defs, &tabs, &cond, start.as_ref(), *connect_nocycle)?;
                     let mut root_cols: Vec<String> = Vec::new();
                     for e in &proj_raw { collect_root_cols(e, &mut root_cols); }
                     let mut augmented: Vec<Vec<Value>> = Vec::with_capacity(traversed.len());
@@ -932,16 +639,7 @@ pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, 
                         pre.push(f);
                     }
                     let filtered = execute_ops(store, &mut pre).rows;
-                    let window_values = compute_window_values(&proj, &filtered, &col_defs, &tabs);
-                    let mut projected = Vec::with_capacity(filtered.len());
-                    for (idx, r) in filtered.iter().enumerate() {
-                        let mut ctx = sqlmod::RowCtx::new(&col_defs, r, &tabs);
-                        ctx.rownum = idx as i64 + 1;
-                        projected.push(proj.iter().map(|e| {
-                            let e = substitute_windows(e, idx, &window_values);
-                            sqlmod::eval(&e, &ctx)
-                        }).collect());
-                    }
+                    let projected = window_projection(&proj, &filtered, &col_defs, &tabs);
                     let mut post = Vec::new();
                     let mut seed = new_op(OpKind::Seed);
                     seed.rows = projected;
@@ -1027,14 +725,7 @@ pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, 
             }
             result
         }
-        Statement::Compound { op, all, left, right, order, limit } => {
-            let (lc, lr) = select_rows(store, left)?;
-            let (rc, rr) = select_rows(store, right)?;
-            if lc.len() != rc.len() { return Err("ORA-01789: Query has wrong number of result columns".to_string()); }
-            let mut rows = sqlmod::combine_sets(op, *all, lr, rr);
-            sqlmod::sort_and_limit_rows(&lc, &mut rows, order, *limit);
-            Ok((lc, rows))
-        }
+        Statement::Compound { .. } => compound::execute(store,stmt),
         Statement::Error(msg) => Err(msg.clone()),
         _ => Err("ORA-00900: invalid SQL statement".to_string()),
     }

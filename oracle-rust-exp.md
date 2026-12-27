@@ -286,3 +286,8 @@ The same-DDL SQLite rate was lower, but the local engine builds automatic lookup
 ## M33
 - A shared counter and an implicit fallthrough to the wrong basic block broke nested FOR. Native status handling exposed both. Emit explicit edges and one resettable counter per loop. Restore shadowed cursor bindings on all block exits. See plsql-exp.md.
 - Rebuilding Expr literals for every builtin would keep a dependency on the old evaluation API. Pass the computed slice straight into scalar_builtin. Keep sequence names as metadata.
+
+## M34
+- Both 4096-statement retention tests found one page over budget. Each new statement site owns a page in addition to the numeric cache. Budget for all owners, release cache locks before calls and keep the existing process-level regression bound.
+- The first ordered FETCH WITH TIES at limit zero panicked on subtraction. Skip cutoff access when the result is empty. The original CLI fixture now returns zero rows.
+- Rewriting a window or PRIOR syntax node for each candidate forces repeated lowering. Bind the projection or condition once and provide values in typed slots. Include the parent path when checking for cycles.

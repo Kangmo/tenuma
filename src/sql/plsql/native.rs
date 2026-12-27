@@ -93,7 +93,7 @@ impl Program {
 
 // Unlike a numeric mapping, this cache entry must keep its typed operands
 // alive too. Bound the serialized keys and RX mappings together.
-const CACHE_BYTES: usize = 4 * 1024 * 1024;
+use crate::jit_cache::CACHE_BYTES;
 #[derive(Default)]
 struct ProgramCache {
     entries: HashMap<Arc<[u8]>, Arc<Program>>,

@@ -13,6 +13,29 @@ SQL
 
 Each line is a complete statement. EOF closes the session. **The default database is volatile.** Restarting loses all changes, including committed rows. Use `-d work/dbms-data` to reopen the previous default directory or `-d DIR` for another persistent database. SQL still autocommits each DML statement. SAVEPOINT and ROLLBACK TO use typed snapshots. Explicit COMMIT or ROLLBACK clears savepoints. The TNS listener remains the default without `--sql`. It answers CONNECT only. SQL*Plus interoperability remains open.
 
+## Native execution
+
+The execution target is Linux x86-64 with executable anonymous mappings enabled.
+The parser, optimizer and binder inspect syntax before execution. The JIT publishes
+read-only executable code after emission. Numeric kernels use unboxed x86-64
+instructions. General scalar code, procedural branches, statement entry points,
+relational pipelines, set operations and mutation loops use generated calls into
+typed Rust runtime operations. The runtime provides storage, joins, aggregates,
+sorting, builtins, cursor state, transaction control and recovery. Simple catalog
+commands use one generated call per command family. A JIT failure cannot switch
+to an interpreter or replay a partially executed block.
+
+To inspect generated-code returns, enable tracing when starting a new process.
+
+```sh
+ORACLE_SQL_TRACE=1 ORACLE_PLSQL_TRACE=1 ./target/release/oracle --sql --memory < tests/fixtures/native-expr.sql
+ORACLE_SQL_TRACE=1 ./target/release/oracle --sql --memory < tests/fixtures/mutations.sql
+```
+
+Trace lines go to stderr after native calls return. Leave tracing off for timings.
+See [throughput and benchmark conditions](oracle-rust-benchmarks.md) and
+[PL/SQL coverage](oracle-rust-plsql-gaps.md).
+
 ## Durable transactions and automatic failover
 
 Use a private directory on a persistent Linux filesystem shared by both members of the same host. Each member keeps its own resident database. Start member 0, wait for its primary message, then start member 1 in a second terminal. Choose CPUs and memory nodes available on your machine. In Docker, bind the same directory into both containers and use the one-node cpusets shown below with automatic placement.

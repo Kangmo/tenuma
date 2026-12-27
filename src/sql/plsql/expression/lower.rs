@@ -35,6 +35,7 @@ impl Compiler {
         match ir.instrs[index].clone() {
             Instr::Const(v) => self.value(move |_| Ok(v.clone())),
             Instr::Col(name) => self.value(move |f| Ok(f.column(&name))),
+            Instr::Input(i) => self.value(move |f| Ok(f.inputs[i].clone())),
             Instr::Slot(i) => {
                 self.value(move |f| Ok(f.row.vals.get(i).cloned().unwrap_or(Value::Null)))
             }

@@ -3,6 +3,8 @@ pub mod lexer;
 pub mod parser;
 pub mod plsql;
 pub(crate) mod reduce;
+pub(crate) mod native;
+mod mutation;
 
 // sql/mod.rs — SQL execution over the from-scratch store.
 //
@@ -882,7 +884,20 @@ impl PreparedExpr {
         }
     }
 
+    /// Resolve window and PRIOR operands once while binding the operator.
+    pub(crate) fn inputs(&mut self, mut bind:impl FnMut(&Expr)->Option<usize>) {
+        for instruction in &mut self.ir.instrs {
+            if let mlir::expr::Instr::Opaque(e)=instruction {
+                if let Some(index)=bind(e){*instruction=mlir::expr::Instr::Input(index);}
+            }
+        }
+    }
+
     pub(crate) fn evaluate(&mut self, row: &RowCtx) -> Value {
+        self.with_inputs(row,&[])
+    }
+
+    pub(crate) fn with_inputs(&mut self, row: &RowCtx, inputs:&[Value]) -> Value {
         if !self.bound {
             if let Some(native) = &mut self.native { native.bind(row); }
             self.ir.bind(row);
@@ -893,35 +908,11 @@ impl PreparedExpr {
         }
         let code=self.typed.get_or_insert_with(|| TypedCode::from_ir(&self.ir)
             .expect("SQL JIT publication failed"));
-        code.sql(row,&mut self.scratch,None,None)
+        code.with_inputs(row,&mut self.scratch,None,None,inputs)
     }
 
     pub(crate) fn matches(&mut self, row: &RowCtx) -> bool {
         truthy(self.evaluate(row))
-    }
-}
-
-/// Substitute `PRIOR expr` subexpressions with the parent row's values
-/// (as literals), so the CONNECT BY condition can be evaluated against a
-/// child row. Only used by hierarchical traversal.
-pub fn resolve_prior(expr: &Expr, parent: &RowCtx) -> Expr {
-    match expr {
-        Expr::Prior(inner) => Expr::Lit(eval(inner, parent)),
-        Expr::Bin { op, left, right } => Expr::Bin { op: op.clone(), left: Box::new(resolve_prior(left, parent)), right: Box::new(resolve_prior(right, parent)) },
-        Expr::Un { op, inner } => Expr::Un { op: op.clone(), inner: Box::new(resolve_prior(inner, parent)) },
-        Expr::Call { name, args, distinct } => Expr::Call { name: name.clone(), args: args.iter().map(|a| resolve_prior(a, parent)).collect(), distinct: *distinct },
-        Expr::In { expr, list, negated } => Expr::In { expr: Box::new(resolve_prior(expr, parent)), list: list.iter().map(|a| resolve_prior(a, parent)).collect(), negated: *negated },
-        Expr::Like { expr, pattern, escape, negated } => Expr::Like { expr: Box::new(resolve_prior(expr, parent)), pattern: Box::new(resolve_prior(pattern, parent)), escape: escape.as_ref().map(|e| Box::new(resolve_prior(e, parent))), negated: *negated },
-        Expr::Between { expr, lo, hi, negated } => Expr::Between { expr: Box::new(resolve_prior(expr, parent)), lo: Box::new(resolve_prior(lo, parent)), hi: Box::new(resolve_prior(hi, parent)), negated: *negated },
-        Expr::IsNull { expr, negated } => Expr::IsNull { expr: Box::new(resolve_prior(expr, parent)), negated: *negated },
-        Expr::DistinctFrom { left, right, negated } => Expr::DistinctFrom { left: Box::new(resolve_prior(left, parent)), right: Box::new(resolve_prior(right, parent)), negated: *negated },
-        Expr::Case { base, whens, else_ } => Expr::Case {
-            base: base.as_ref().map(|b| Box::new(resolve_prior(b, parent))),
-            whens: whens.iter().map(|(w, r)| (resolve_prior(w, parent), resolve_prior(r, parent))).collect(),
-            else_: else_.as_ref().map(|e| Box::new(resolve_prior(e, parent))),
-        },
-        Expr::Cast { expr, ty } => Expr::Cast { expr: Box::new(resolve_prior(expr, parent)), ty: ty.clone() },
-        other => other.clone(),
     }
 }
 
@@ -1272,14 +1263,7 @@ fn insert_values<'a>(
         Some(t) => t,
         None => return Err(format!("ORA-00942: table or view does not exist ({})", table)),
     };
-    let context = RowCtx::new(&target.cols, &[], &[]);
-    let mut new_rows = Vec::with_capacity(rows.len());
-    for row_exprs in rows {
-        let full = build_insert_row(target, cols, row_exprs, &context);
-        let existing = target.rows.iter().chain(&new_rows);
-        validate_candidate(store, target, &full, existing, None)?;
-        new_rows.push(full);
-    }
+    let new_rows = mutation::insert(store,target,cols,rows)?;
     let start = target.rows.len();
     store.append_rows(table, new_rows);
     store.finish_statement().map_err(storage_error)?;
@@ -1437,15 +1421,15 @@ fn storage_error(error: std::io::Error) -> String {
 }
 
 pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
-    match stmt {
-        Statement::CreateDatabase(name) => { store.db.tables.retain(|t| t.name != *name); if let Err(e) = store.finish_statement() { return storage_error(e); } "Database created".to_string() }
-        Statement::DropDatabase(name) => { store.db.tables.retain(|t| t.name != *name); if let Err(e) = store.finish_statement() { return storage_error(e); } "Database dropped".to_string() }
+    native::statements! {stmt,store,
+        Statement::CreateDatabase(name) => { store.db.tables.retain(|t| t.name != *name); if let Err(e) = store.finish_statement() { return storage_error(e); } "Database created".to_string() },
+        Statement::DropDatabase(name) => { store.db.tables.retain(|t| t.name != *name); if let Err(e) = store.finish_statement() { return storage_error(e); } "Database dropped".to_string() },
         Statement::CreateTable(name, cols, constraints) => {
             if store.db.table(name).is_some() { return format!("ORA-00955: name is already used by an existing table ({})", name); }
             store.db.add_table(Table { name: name.clone(), cols: cols.clone(), rows: Vec::new(), constraints: constraints.clone() });
             if let Err(e) = store.finish_statement() { return storage_error(e); }
             format!("Table {} created", name)
-        }
+        },
         Statement::DropTable(name, if_exists) => {
             let t = store.db.table(name).map(|t| (t.name.clone(), t.rows.len()));
             match t {
@@ -1453,13 +1437,13 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
                 None if *if_exists => "Table dropped".to_string(),
                 None => "ORA-00942: table or view does not exist".to_string(),
             }
-        }
+        },
         Statement::Truncate(name) => {
             if store.db.table(name).is_none() { return format!("ORA-00942: table or view does not exist ({})", name); }
             if let Some(tb) = store.db.table_mut(name) { tb.rows.clear(); }
             if let Err(e) = store.finish_statement() { return storage_error(e); }
             "Table truncated".to_string()
-        }
+        },
         Statement::CreateTableAs(name, query) => {
             if store.db.table(name).is_some() { return format!("ORA-00955: name is already used by an existing table ({})", name); }
             let (query_cols, query_rows) = match crate::mlir::select_rows(store, query) {
@@ -1478,23 +1462,23 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
             store.db.add_table(Table { name: name.clone(), cols, rows: query_rows, ..Default::default() });
             if let Err(e) = store.finish_statement() { return storage_error(e); }
             format!("Table {} created", name)
-        }
+        },
         Statement::CreateView(name, query) => {
             if store.db.table(name).is_some() { return format!("ORA-00955: name is already used by an existing table ({})", name); }
             store.db.views.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
             store.db.views.push((name.clone(), (**query).clone()));
             format!("View {} created", name)
-        }
+        },
         Statement::DropView(name) => {
             let before = store.db.views.len();
             store.db.views.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
             if store.db.views.len() < before { "View dropped".to_string() } else { "ORA-04043: object does not exist".to_string() }
-        }
-        Statement::Savepoint(name) => { store.savepoint(name); format!("Savepoint {} created", name) }
+        },
+        Statement::Savepoint(name) => { store.savepoint(name); format!("Savepoint {} created", name) },
         Statement::RollbackTo(name) => {
             if store.rollback_to_savepoint(name) { format!("Rolled back to savepoint {}", name) }
             else { format!("ORA-01086: savepoint {} does not exist", name) }
-        }
+        },
         Statement::DropColumn(table, colname) => {
             let mut found = false;
             if let Some(tb) = store.db.table_mut(table) {
@@ -1506,7 +1490,7 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
             }
             if let Err(e) = store.finish_statement() { return storage_error(e); }
             if found { "Column dropped".to_string() } else { format!("ORA-00904: invalid identifier: {}", colname) }
-        }
+        },
         Statement::ModifyColumn(table, colname, ty) => {
             let mut found = false;
             if let Some(tb) = store.db.table_mut(table) {
@@ -1517,12 +1501,12 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
             }
             if let Err(e) = store.finish_statement() { return storage_error(e); }
             if found { "Column modified".to_string() } else { format!("ORA-00904: invalid identifier: {}", colname) }
-        }
+        },
         Statement::CreateIndex { name, table, cols, unique } => {
             if store.db.table(table).is_none() { return format!("ORA-00942: table or view does not exist ({})", table); }
             format!("Index {} created on {} ({})", name, table, cols.join(", "))
                 + if *unique { " UNIQUE" } else { "" }
-        }
+        },
         Statement::AddColumn(name, cname, ty) => {
             if let Some(t) = store.db.table_mut(name) {
                 t.cols.push(Column { name: cname.clone(), ty: ty.clone(), len: 0, ..Default::default() });
@@ -1530,7 +1514,7 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
             }
             if let Err(e) = store.finish_statement() { return storage_error(e); }
             "Column added".to_string()
-        }
+        },
         Statement::Insert(table, cols, rows) => match insert_values(store, table, cols, rows) {
             Ok(inserted) => format!("{} row{} inserted", inserted.len(), if inserted.len() == 1 { "" } else { "s" }),
             Err(message) => message,
@@ -1547,29 +1531,29 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
             let mut out = format!("{} row{} inserted", inserted.len(), if inserted.len() == 1 { "" } else { "s" });
             if !lines.is_empty() { out.push('\n'); out.push_str(&lines.join("\n")); }
             out
-        }
+        },
         Statement::NoOp(message) => message.clone(),
         Statement::CreateSynonym(name, target) => {
             if store.db.table(target).is_none() { return format!("ORA-00942: table or view does not exist ({})", target); }
             store.db.synonyms.retain(|(alias, _)| !alias.eq_ignore_ascii_case(name));
             store.db.synonyms.push((name.clone(), target.clone()));
             format!("Synonym {} created", name)
-        }
+        },
         Statement::DropSynonym(name) => {
             let before = store.db.synonyms.len();
             store.db.synonyms.retain(|(alias, _)| !alias.eq_ignore_ascii_case(name));
             if store.db.synonyms.len() < before { "Synonym dropped".to_string() } else { "ORA-01927: synonym does not exist".to_string() }
-        }
+        },
         Statement::CreateType(name, kind) => {
             store.db.types.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
             store.db.types.push((name.clone(), kind.clone()));
             format!("Type {} created", name)
-        }
+        },
         Statement::DropType(name) => {
             let before = store.db.types.len();
             store.db.types.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
             if store.db.types.len() < before { "Type dropped".to_string() } else { "ORA-04043: object does not exist".to_string() }
-        }
+        },
         Statement::RenameTable(old_name, new_name) => {
             let mut found = false;
             if let Some(table) = store.db.table_mut(old_name) {
@@ -1578,7 +1562,7 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
             }
             if let Err(e) = store.finish_statement() { return storage_error(e); }
             if found { format!("Table {} renamed to {}", old_name, new_name) } else { format!("ORA-00942: table or view does not exist ({})", old_name) }
-        }
+        },
         Statement::RenameColumn(table_name, old_name, new_name) => {
             let mut found = false;
             if let Some(table) = store.db.table_mut(table_name) {
@@ -1589,11 +1573,11 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
             }
             if let Err(e) = store.finish_statement() { return storage_error(e); }
             if found { format!("Column {} renamed to {}", old_name, new_name) } else { format!("ORA-00904: invalid identifier: {}", old_name) }
-        }
+        },
         Statement::CreateSequence(name, start, increment) => {
             SEQUENCES.with(|seqs| { seqs.borrow_mut().insert(name.to_uppercase(), (*start, None, *increment)); });
             "Sequence created".to_string()
-        }
+        },
         Statement::Values(row_exprs) => {
             let empty_tables: Vec<String> = Vec::new();
             let mut rows: Vec<Vec<Value>> = Vec::new();
@@ -1603,65 +1587,16 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
             let width = rows.first().map(|r| r.len()).unwrap_or(0);
             let cols: Vec<String> = (1..=width).map(|i| format!("COLUMN{}", i)).collect();
             mlir::format_result(&cols, &rows)
-        }
+        },
         Statement::InsertSelect(table, cols, query) => exec_insert_select(table, cols, query, store),
         Statement::InsertMulti { first, branches, query } => exec_insert_multi(*first, branches, query, store),
         Statement::UpdateFrom { table, assigns, from_tables, joins, cond } => exec_update_from(table, assigns, from_tables, joins, cond, store),
         Statement::DeleteUsing { table, from_tables, joins, cond } => exec_delete_using(table, from_tables, joins, cond, store),
         Statement::Merge { .. } => exec_merge(stmt, store),
         Statement::Select { .. } => mlir::execute_select(store, stmt),
-        Statement::Compound { op, all, left, right, order, limit } => {
-            let (lc, lr) = match mlir::select_rows(store, left) { Ok(x) => x, Err(e) => return e };
-            let (rc, rr) = match mlir::select_rows(store, right) { Ok(x) => x, Err(e) => return e };
-            if lc.len() != rc.len() { return "ORA-01789: Query has wrong number of result columns".to_string(); }
-            let mut rows = combine_sets(op, *all, lr, rr);
-            sort_and_limit_rows(&lc, &mut rows, order, *limit);
-            mlir::format_result(&lc, &rows)
-        }
-        Statement::Update(table, assigns, cond) => {
-            let hits = store.candidates(table, cond.as_ref());
-            let target = match store.db.table(table) { Some(t) => t, None => return format!("ORA-00942: table or view does not exist ({})", table) };
-            let mut predicate = cond.as_ref().map(PreparedExpr::new);
-            let mut changes = std::collections::HashMap::new();
-            for index in crate::store::positions(target.rows.len(), hits.as_deref()) {
-                let row = &target.rows[index];
-                let context = RowCtx::new(&target.cols, row, &[]);
-                if predicate.as_mut().is_some_and(|p| !p.matches(&context)) { continue; }
-                let mut candidate = row.clone();
-                for (name, expr) in assigns {
-                    if let Some(column) = col_index(target, name) {
-                        candidate[column] = eval(expr, &context);
-                    }
-                }
-                // Validate against previously staged replacements. A failed
-                // CHECK/UNIQUE/FK must not publish any part of this statement.
-                let visible = target.rows.iter().enumerate()
-                    .map(|(i, old)| changes.get(&i).unwrap_or(old));
-                if let Err(e) = validate_candidate(store, target, &candidate, visible, Some(index)) {
-                    return e;
-                }
-                changes.insert(index, candidate);
-            }
-            let n = changes.len();
-            if n != 0 {
-                store.replace_rows(table, changes);
-            }
-            if let Err(e) = store.finish_statement() { return storage_error(e); }
-            format!("{} row{} updated", n, if n == 1 { "" } else { "s" })
-        }
-        Statement::Delete(table, cond) => {
-            let mut n = 0;
-            if let Some(tb) = store.db.table_mut(table) {
-                let mut predicate = cond.as_ref().map(PreparedExpr::new);
-                let before = tb.rows.len();
-                tb.rows.retain(|r| predicate.as_mut().is_some_and(|p| {
-                    !p.matches(&RowCtx::new(&tb.cols, r, &[]))
-                }));
-                n = before - tb.rows.len();
-            }
-            if let Err(e) = store.finish_statement() { return storage_error(e); }
-            format!("{} row{} deleted", n, if n == 1 { "" } else { "s" })
-        }
+        Statement::Compound { .. } => mlir::execute_select(store, stmt),
+        Statement::Update(table, assigns, cond) => mutation::update(store,table,assigns,cond.as_ref()),
+        Statement::Delete(table, cond) => mutation::delete(store,table,cond.as_ref()),
         Statement::Commit => store.commit().map(|_| "Commit".to_string()).unwrap_or_else(storage_error),
         Statement::Rollback => store.rollback().map(|_| "Rollback".to_string()).unwrap_or_else(storage_error),
         Statement::Describe(name) => match store.db.table(name) {
@@ -1671,7 +1606,7 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
                 out
             }
             None => "ORA-00942: table or view does not exist".to_string(),
-        }
+        },
         Statement::Show(kind, _name) => match kind.as_deref() {
             Some("TABLES") => {
                 let mut names: Vec<String> = store.db.tables.iter().map(|t| t.name.clone()).collect();
@@ -1679,7 +1614,7 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
                 if names.is_empty() { "no tables".to_string() } else { format!("TABLES: {}", names.join(", ")) }
             }
             _ => "ok".to_string(),
-        }
+        },
         Statement::Error(msg) => msg.clone(),
         Statement::Empty => "Empty".to_string(),
         Statement::PlBlock(block) => crate::sql::plsql::execute_pl_block(block, store),
@@ -1688,14 +1623,14 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
             store.db.routines.push((**routine).clone());
             crate::sql::plsql::register_routine_name(&routine.name);
             if routine.is_function { "Function created".to_string() } else { "Procedure created".to_string() }
-        }
+        },
         Statement::CallRoutine { name, args } => crate::sql::plsql::execute_call(name, args, store),
         Statement::DropRoutine(name) => {
             let before = store.db.routines.len();
             store.db.routines.retain(|r| !r.name.eq_ignore_ascii_case(name));
             if store.db.routines.len() < before { "Routine dropped".to_string() }
             else { "ORA-04043: object does not exist".to_string() }
-        }
+        },
     }
 }
 #[cfg(test)]
@@ -2346,7 +2281,7 @@ mod tests {
         let out = run_sql_with("SELECT sal * 2 + 1 FROM emp WHERE id = 2", &mut st);
         assert!(out.contains("401"), "JIT with column: {}", out);
         // Float division goes through the JIT; integer division stays with
-        // the interpreter (integer semantics).
+        // the typed JIT (integer semantics).
         let out = run_sql_with("SELECT 7.0 / 2 FROM emp WHERE id = 1", &mut st);
         assert!(out.contains("3.5"), "JIT float division: {}", out);
         let out = run_sql_with("SELECT 7 / 2 FROM emp WHERE id = 1", &mut st);
@@ -2357,12 +2292,12 @@ mod tests {
         // Math functions via libm calls from generated code.
         let out = run_sql_with("SELECT SQRT(16), POWER(2, 10), FLOOR(3.7) FROM emp WHERE id = 1", &mut st);
         assert!(out.contains("4") && out.contains("1024") && out.contains("3"), "JIT math: {}", out);
-        // Division by zero falls back to the interpreter (NULL).
+        // The typed JIT returns NULL for SQL division by zero.
         let out = run_sql_with("SELECT 1.0 / 0 FROM emp WHERE id = 1", &mut st);
-        assert!(out.contains("NULL"), "div by zero fallback: {}", out);
-        // Strings still work through the interpreter path.
+        assert!(out.contains("NULL"), "div by zero native: {}", out);
+        // Strings use the typed ABI.
         let out = run_sql_with("SELECT UPPER(name) FROM emp WHERE id = 1", &mut st);
-        assert!(out.contains("ALICE"), "string fallback: {}", out);
+        assert!(out.contains("ALICE"), "string native: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -2415,18 +2350,17 @@ mod tests {
     }
 
     #[test]
-    fn m15_mixed_block_falls_back() {
+    fn m15_mixed_block_native() {
         let root = "work/test-m15-mixed";
         let _ = std::fs::remove_dir_all(root);
         let mut st = store_at(root);
         seed_emp(&mut st);
-        // Numeric loop plus SELECT INTO: not compilable, so the whole
-        // block runs through the interpreter and still works.
+        // General native blocks can mix numeric loops and SELECT INTO.
         let out = run_sql_with("DECLARE v_sal NUMBER; v_total NUMBER := 0; v_i NUMBER := 1; BEGIN WHILE v_i <= 3 LOOP v_total := v_total + v_i; v_i := v_i + 1; END LOOP; SELECT sal INTO v_sal FROM emp WHERE id = 2; DBMS_OUTPUT.PUT_LINE(v_total + v_sal); END;", &mut st);
         assert!(out.starts_with("206"), "mixed numeric loop + SELECT INTO: {}", out);
-        // Non-numeric declarations stay on the interpreter too.
+        // Text declarations use the same ABI.
         let out = run_sql_with("DECLARE v_label VARCHAR2(20) := 'compiled?'; BEGIN DBMS_OUTPUT.PUT_LINE(v_label); END;", &mut st);
-        assert!(out.contains("compiled?"), "VARCHAR2 block fallback: {}", out);
+        assert!(out.contains("compiled?"), "VARCHAR2 block native: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -2489,15 +2423,14 @@ mod tests {
     }
 
     #[test]
-    fn m16_case_with_varchar2_falls_back_to_interpreter() {
+    fn m16_case_with_varchar2_native() {
         let root = "work/test-m16-case-varchar2";
         let _ = std::fs::remove_dir_all(root);
         let mut st = store_at(root);
         seed_emp(&mut st);
-        // VARCHAR2 declarations are outside the numeric compiled
-        // subset, so the whole block runs through the interpreter.
+        // The typed JIT handles text CASE selectors.
         let out = run_sql_with("DECLARE v_label VARCHAR2(20) := 'x'; v_pick VARCHAR2(20); BEGIN CASE v_label WHEN 'x' THEN v_pick := 'picked-x'; ELSE v_pick := 'other'; END CASE; DBMS_OUTPUT.PUT_LINE(v_pick); END;", &mut st);
-        assert!(out.contains("picked-x"), "VARCHAR2 CASE fallback: {}", out);
+        assert!(out.contains("picked-x"), "VARCHAR2 CASE native: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
 

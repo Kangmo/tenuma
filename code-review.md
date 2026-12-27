@@ -12,3 +12,5 @@
 - 383fc65 M30 reviewed after commit. Verified the operator graph and direct SQL, PL/SQL and HA call paths. All 87 release checks and both Docker environments passed.
 - M31 single-node crash probe reviewed. Checked process ownership, live transaction before SIGKILL, both exit codes, exact contents on both cold starts, and cleanup.
 - M33 reviewed before commit. Native branches, mapping lifetime, nested loops, rethrows and cursor scope are covered in oracle-rust-review.md and plsql-review.md. Post-commit trace pending.
+- ab674a3 reviewed after commit. Indexed src and traced execute_pl_block and invoke_routine. Native entries hold mapping lifetimes through calls. Traces and joint tests in work/resident/vendor.
+- M34 reviewed before commit. Native SQL family entry, relational call chain, iteration guards, slot binding, statement staging and mixed blocks. Resolved the zero-limit underflow and retained page regression. Trace and timings in work/resident/vendor and work/resident/vendor-new.

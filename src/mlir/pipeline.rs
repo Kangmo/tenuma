@@ -1,0 +1,378 @@
+//! The operator sequence is a native call chain. A fused scan can consume
+//! its following filter and projection or group. The corresponding generated
+//! sites then skip over those already-consumed inputs.
+use super::*;
+use crate::jit_emitter::{operations, Context, Emitter, MachineCode};
+use crate::sql::plsql::PlException;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
+
+struct Pipeline;
+struct Batch<'a, 'b> {
+    store: &'a mut Store,
+    pipeline: std::iter::Peekable<std::vec::IntoIter<Op>>,
+    current: Vec<Vec<Value>>,
+    col_defs: Vec<Column>,
+    tables: Vec<String>,
+    rownums: Vec<i64>,
+    error: &'b mut Option<PlException>,
+}
+impl Context for Pipeline {
+    type Frame<'a, 'b: 'a> = Batch<'a, 'b>;
+    fn fail<'a, 'b: 'a>(frame: &mut Batch<'a, 'b>, error: PlException) {
+        *frame.error = Some(error);
+    }
+}
+operations!(Pipeline, Batch);
+
+type Code = Arc<MachineCode<Pipeline>>;
+type Cache = HashMap<Vec<OpKind>, Code>;
+static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);
+
+fn compile(shape: &[OpKind]) -> Result<Code, PlException> {
+    if let Some(code) = CACHE.lock().unwrap().get(shape).cloned() {
+        return Ok(code);
+    }
+    let mut emitter = Emitter::<Pipeline>::new();
+    let done = emitter.label();
+    for (index, kind) in shape.iter().enumerate() {
+        let remaining = shape.len() - index;
+        // Instantiate a different typed call site for each physical operator.
+        macro_rules! stage {
+            ($method:ident) => {
+                emitter.call(done, move |batch: &mut Batch| {
+                    if batch.pipeline.len() == remaining {
+                        let op = batch.pipeline.next().expect("missing stage");
+                        batch.$method(op);
+                    }
+                    Ok(true)
+                })
+            };
+        }
+        match kind {
+            OpKind::Seed => stage!(seed),
+            OpKind::Scan => stage!(scan),
+            OpKind::Const => stage!(constant),
+            OpKind::Filter => stage!(filter),
+            OpKind::Project => stage!(project),
+            OpKind::GroupBy => stage!(group_by),
+            OpKind::Distinct => stage!(distinct),
+            OpKind::Sort => stage!(sort),
+            OpKind::Limit => stage!(limit),
+            OpKind::Fetch => stage!(fetch),
+        }
+    }
+    emitter.bind(done);
+    let code = Arc::new(emitter.finish()?);
+    const MAX_SHAPES: usize = 128;
+    const MAX_STAGES: usize = 64;
+    if shape.len() <= MAX_STAGES {
+        let mut cache = CACHE.lock().unwrap();
+        if cache.len() == MAX_SHAPES {
+            cache.clear();
+        }
+        cache.insert(shape.to_vec(), code.clone());
+    }
+    Ok(code)
+}
+
+pub fn execute_ops(store: &mut Store, ops: &mut Vec<Op>) -> RunResult {
+    let shape: Vec<_> = ops.iter().map(|op| op.kind.clone()).collect();
+    let code = compile(&shape).expect("native pipeline publication failed");
+    let mut error = None;
+    let mut batch = Batch {
+        store,
+        pipeline: std::mem::take(ops).into_iter().peekable(),
+        current: vec![],
+        col_defs: vec![],
+        tables: vec![],
+        rownums: vec![],
+        error: &mut error,
+    };
+    code.run(&mut batch);
+    if let Some(e) = batch.error.take() {
+        panic!("{}", e.to_ora_string());
+    }
+    debug_assert_eq!(batch.pipeline.len(), 0);
+    if crate::sql::native::tracing() {
+        eprintln!(
+            "sql-native: pipeline bytes={} stages={shape:?}",
+            code.byte_count
+        );
+    }
+    RunResult {
+        rows: batch.current,
+    }
+}
+impl Batch<'_, '_> {
+    fn seed(&mut self, op: Op) {
+        self.current = op.rows;
+        self.col_defs = op.col_defs;
+        self.tables = op.tables;
+        self.rownums = (1..=self.current.len() as i64).collect();
+    }
+    fn scan(&mut self, op: Op) {
+        if !op.rows.is_empty() {
+            // Base rows precomputed by build_base (scan + joins).
+            self.current = op.rows;
+            self.col_defs = op.col_defs;
+            self.tables = op.tables;
+        } else if op.table.eq_ignore_ascii_case("DUAL") {
+            self.current = vec![vec![Value::Text("X".into())]];
+            self.col_defs = vec![Column {
+                name: "DUMMY".into(),
+                ty: ColTy::Text,
+                len: 1,
+                ..Default::default()
+            }];
+            self.tables = vec!["DUAL".into()];
+        } else {
+            let filter = self.pipeline.next_if(|op| op.kind == OpKind::Filter);
+            let condition = filter.as_ref().and_then(|f| f.condition.as_ref());
+            let hits = self.store.candidates(&op.table, condition);
+            if let Some(table) = self.store.db.table(&op.table) {
+                self.col_defs = table.cols.clone();
+                self.tables = vec![op.table; table.cols.len()];
+                let consumed;
+                (self.current, self.rownums, consumed) = resident::scan(
+                    table,
+                    &self.tables,
+                    hits.as_deref(),
+                    condition,
+                    self.pipeline.peek(),
+                );
+                if consumed {
+                    self.pipeline.next();
+                }
+                return;
+            }
+            self.current.clear();
+        }
+        self.rownums = (1..=self.current.len() as i64).collect();
+    }
+    fn constant(&mut self, op: Op) {
+        if let Some(e) = op.exprs.first() {
+            let ctx = sqlmod::RowCtx::new(&[], &[], &[]);
+            let v = sqlmod::eval(e, &ctx);
+            self.current = vec![vec![Value::Text(op.table.clone()), v]];
+        }
+    }
+    fn filter(&mut self, op: Op) {
+        let mut kept = Vec::new();
+        let mut kept_rownums = Vec::new();
+        let mut predicate = op.condition.as_ref().map(sqlmod::PreparedExpr::new);
+        for (idx, r) in std::mem::take(&mut self.current).into_iter().enumerate() {
+            let mut ctx = sqlmod::RowCtx::new(&self.col_defs, &r, &self.tables);
+            ctx.rownum = idx as i64 + 1;
+            if predicate.as_mut().is_none_or(|p| p.matches(&ctx)) {
+                kept.push(r);
+                kept_rownums.push(idx as i64 + 1);
+            }
+        }
+        self.current = kept;
+        self.rownums = kept_rownums;
+    }
+    fn project(&mut self, op: Op) {
+        let mut project: Vec<_> = op.exprs.iter().map(sqlmod::PreparedExpr::new).collect();
+        self.current = self
+            .current
+            .iter()
+            .enumerate()
+            .map(|(idx, r)| {
+                let mut ctx = sqlmod::RowCtx::new(&self.col_defs, r, &self.tables);
+                ctx.rownum = self.rownums.get(idx).copied().unwrap_or(idx as i64 + 1);
+                project.iter_mut().map(|e| e.evaluate(&ctx)).collect()
+            })
+            .collect();
+    }
+    fn group_by(&mut self, op: Op) {
+        if let Some(mut groups) = resident::Groups::prepare(&op) {
+            for row in &self.current {
+                groups.push(&sqlmod::RowCtx::new(&self.col_defs, row, &self.tables));
+            }
+            self.current = groups.finish(&sqlmod::RowCtx::new(&self.col_defs, &[], &self.tables));
+            self.col_defs.clear();
+            self.tables.clear();
+            return;
+        }
+        if !op.group_sets.is_empty() {
+            // One pass per grouping set; columns outside the active
+            // set evaluate to NULL and GROUPING() reports 1 for them.
+            let mut out = Vec::new();
+            for active_set in &op.group_sets {
+                let mut groups: Vec<Vec<Vec<Value>>> = Vec::new();
+                let mut seen_keys: Vec<Vec<Value>> = Vec::new();
+                for r in &self.current {
+                    let key: Vec<Value> = active_set
+                        .iter()
+                        .map(|k| {
+                            sqlmod::eval(k, &sqlmod::RowCtx::new(&self.col_defs, r, &self.tables))
+                        })
+                        .collect();
+                    match seen_keys.iter().position(|gk| {
+                        gk.len() == key.len()
+                            && gk
+                                .iter()
+                                .zip(key.iter())
+                                .all(|(a, b)| a.to_text() == b.to_text())
+                    }) {
+                        Some(pi) => groups[pi].push(r.clone()),
+                        None => {
+                            seen_keys.push(key);
+                            groups.push(vec![r.clone()]);
+                        }
+                    }
+                }
+                if active_set.is_empty() && groups.is_empty() {
+                    groups.push(Vec::new());
+                }
+                for grows in &groups {
+                    if let Some(h) = &op.condition {
+                        if !sqlmod::truthy_group_expr_masked(
+                            h,
+                            grows,
+                            &self.col_defs,
+                            &self.tables,
+                            active_set,
+                        ) {
+                            continue;
+                        }
+                    }
+                    out.push(
+                        op.exprs
+                            .iter()
+                            .map(|e| {
+                                sqlmod::eval_group_expr_masked(
+                                    e,
+                                    grows,
+                                    &self.col_defs,
+                                    &self.tables,
+                                    active_set,
+                                )
+                            })
+                            .collect(),
+                    );
+                }
+            }
+            self.current = out;
+            self.col_defs = vec![];
+            self.tables = vec![];
+            return;
+        }
+        // Hash group positions, not output order. Keep the original
+        // text-based equivalence and move the rows into their groups.
+        let mut groups: Vec<Vec<Vec<Value>>> = Vec::new();
+        if op.group_keys.is_empty() {
+            // A bare aggregate always has one group, even on no input.
+            groups.push(std::mem::take(&mut self.current));
+        } else {
+            let mut positions = std::collections::HashMap::new();
+            for row in std::mem::take(&mut self.current) {
+                let ctx = sqlmod::RowCtx::new(&self.col_defs, &row, &self.tables);
+                let key: Vec<_> = op
+                    .group_keys
+                    .iter()
+                    .map(|k| sqlmod::eval(k, &ctx).to_text())
+                    .collect();
+                let index = *positions.entry(key).or_insert_with(|| {
+                    groups.push(Vec::new());
+                    groups.len() - 1
+                });
+                groups[index].push(row);
+            }
+        }
+        let mut out = Vec::new();
+        for grows in &groups {
+            if let Some(h) = &op.condition {
+                if !sqlmod::truthy_group_expr(h, grows, &self.col_defs, &self.tables) {
+                    continue;
+                }
+            }
+            out.push(
+                op.exprs
+                    .iter()
+                    .map(|e| sqlmod::eval_group_expr(e, grows, &self.col_defs, &self.tables))
+                    .collect(),
+            );
+        }
+        self.current = out;
+        self.col_defs = vec![];
+        self.tables = vec![];
+    }
+    fn distinct(&mut self, _: Op) {
+        let mut seen = std::collections::HashSet::new();
+        self.current.retain(|r| seen.insert(sqlmod::row_key(r)));
+    }
+    fn sort(&mut self, op: Op) {
+        self.current.sort_by(|a, b| {
+            for (idx, asc, nulls_first) in &op.order {
+                let av = a.get(*idx).cloned().unwrap_or(Value::Null);
+                let bv = b.get(*idx).cloned().unwrap_or(Value::Null);
+                if av.is_null() || bv.is_null() {
+                    if av.is_null() && bv.is_null() {
+                        continue;
+                    }
+                    // NULL placement is independent of ASC/DESC.
+                    return if av.is_null() {
+                        if *nulls_first {
+                            std::cmp::Ordering::Less
+                        } else {
+                            std::cmp::Ordering::Greater
+                        }
+                    } else if *nulls_first {
+                        std::cmp::Ordering::Greater
+                    } else {
+                        std::cmp::Ordering::Less
+                    };
+                }
+                let o = sqlmod::cmp_val(&av, &bv);
+                let o = if *asc { o } else { o.reverse() };
+                if o != std::cmp::Ordering::Equal {
+                    return o;
+                }
+            }
+            std::cmp::Ordering::Equal
+        });
+    }
+    fn limit(&mut self, op: Op) {
+        if let Some(Expr::Lit(Value::Int(n))) = op.exprs.first() {
+            if *n >= 0 {
+                self.current.truncate(*n as usize);
+            }
+        }
+    }
+    fn fetch(&mut self, op: Op) {
+        if let Some((limit, offset, with_ties)) = op.fetch {
+            if offset > 0 {
+                let skip = offset as usize;
+                self.current.drain(..skip.min(self.current.len()));
+            }
+            let limit = if op.fetch_percent && limit >= 0 {
+                ((limit as f64 * self.current.len() as f64) / 100.0).round() as i64
+            } else {
+                limit
+            };
+            if limit >= 0 {
+                if limit > 0
+                    && with_ties
+                    && !op.order.is_empty()
+                    && self.current.len() > limit as usize
+                {
+                    let cutoff = self.current[limit as usize - 1].clone();
+                    let mut keep = limit as usize;
+                    while keep < self.current.len()
+                        && op.order.iter().all(|(idx, _, _)| {
+                            sqlmod::cmp_val(&self.current[keep][*idx], &cutoff[*idx])
+                                == std::cmp::Ordering::Equal
+                        })
+                    {
+                        keep += 1;
+                    }
+                    self.current.truncate(keep);
+                } else {
+                    self.current.truncate(limit as usize);
+                }
+            }
+        }
+    }
+}

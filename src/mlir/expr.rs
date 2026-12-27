@@ -14,6 +14,7 @@ pub enum Instr {
     Const(Value),
     Col(String),
     Slot(usize),
+    Input(usize),
     NumericIn { expr: usize, set: Box<NumericSet>, negated: bool },
     Bin { op: String, left: usize, right: usize },
     Un { op: String, inner: usize },
@@ -27,9 +28,7 @@ pub enum Instr {
     Cast { expr: usize, ty: String },
     Bind(String),
     QuantifiedValues { op: String, left: usize, values: Vec<Value>, all: bool },
-    /// Subqueries, EXISTS, quantified (unresolved) and window functions are
-    /// resolved by the executor before row evaluation; if one reaches here it
-    /// evaluates to NULL, matching the previous tree-walking behaviour.
+    /// Resolved by the query planner or procedural compiler.
     Opaque(Expr),
     GroupCall { name: String, args: Vec<Expr>, distinct: bool },
 }

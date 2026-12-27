@@ -4,7 +4,9 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex};
 
-const CACHE_BYTES: usize = 4 * 1024 * 1024;
+// Four scalar/block ABIs share 3 MiB. Reserve the remaining MiB of
+// retained code for statement sites, operator pipelines and row drivers.
+pub(crate) const CACHE_BYTES: usize = 3 * 1024 * 1024 / 4;
 static PAGE_SIZE: LazyLock<usize> = LazyLock::new(|| {
     // SAFETY: sysconf reads a process-independent system parameter.
     usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or_default()
