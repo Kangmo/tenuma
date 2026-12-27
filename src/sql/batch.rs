@@ -1,7 +1,7 @@
 //! Atomic native batches for independent single-table statements.
 //! The exclusive borrow spans binding and publication. Each worker gets
 //! disjoint tables from the same version. Rollback uses a scoped undo log.
-use super::mutation::{Insert, Kind, Update};
+use super::mutation::{Assignment, Insert, Kind, Update};
 use super::{ast::Expr, exec_stmt, plsql::PlException, Statement, Store};
 use super::{prepared::Templates, RowCtx, WriteRules};
 use crate::capacity::Capacity;
@@ -147,6 +147,7 @@ struct Bindings<'a> {
     rules: VecDeque<Option<WriteRules>>,
     reads: VecDeque<Plan<'a>>,
     writes: VecDeque<Update>,
+    assignments: Vec<Assignment>,
     inserts: VecDeque<Insert<'a>>,
 }
 
@@ -172,7 +173,20 @@ impl<'a> Worker<'a> {
     ) -> Result<Self, String> {
         let mut emitter = Emitter::<Program>::new();
         let done = emitter.label();
-        let mut bindings = Bindings::default();
+        // All SET lists share one allocation in the order the native
+        // worker consumes them. Keep the storage private to this worker.
+        let assignment_count = groups
+            .iter()
+            .flat_map(|(_, indices)| indices)
+            .map(|&index| match &sql[index] {
+                Statement::Update(_, set, _) => set.len(),
+                _ => 0,
+            })
+            .sum();
+        let mut bindings = Bindings {
+            assignments: Vec::with_capacity(assignment_count),
+            ..Bindings::default()
+        };
         let mut count = 0;
         let mut reused = 0;
         let mut tables = Vec::new();
@@ -194,7 +208,7 @@ impl<'a> Worker<'a> {
             // Partition::take preserves this worker's group order, which
             // may differ from both the catalog and input statement order.
             let local_slot = tables.len();
-            let mut point_cells = 0usize;
+            let first_assignment = bindings.assignments.len();
             count += indices.len();
             for index in indices {
                 let stmt = &sql[index];
@@ -215,16 +229,16 @@ impl<'a> Worker<'a> {
                         frame.reply(output)
                     });
                 } else if let Statement::Update(_, set, condition) = stmt {
-                    point_cells = point_cells.saturating_add(set.len());
                     let mut update = Update::bind(
                         &store.db.tables[table],
                         local_slot,
                         set,
                         condition.as_ref(),
+                        &mut bindings.assignments,
                         &mut prepare,
                     )?;
                     if strict {
-                        update.prepare(&schema)?;
+                        update.prepare(&schema, &mut bindings.assignments)?;
                     }
                     rules.get_or_insert_with(|| WriteRules::bind(&store.db.tables[table]));
                     bindings.writes.push_back(update);
@@ -234,7 +248,12 @@ impl<'a> Worker<'a> {
                             .as_ref()
                             .expect("bound update rules");
                         let undo = &mut frame.undo[update.slot];
-                        let output = update.execute(frame.store, undo, rules);
+                        let output = update.execute(
+                            frame.store,
+                            undo,
+                            rules,
+                            &mut frame.bindings.assignments,
+                        );
                         frame.affected(Kind::Update, output)
                     });
                 } else if let Some(insert) = Insert::bind(&store.db.tables[table], stmt)? {
@@ -275,7 +294,7 @@ impl<'a> Worker<'a> {
             }
             tables.push(Destination {
                 catalog_slot: table,
-                point_cells,
+                point_cells: bindings.assignments.len() - first_assignment,
             });
             bindings.rules.push_back(rules);
             reused += templates.reused + filters.reused;

@@ -6,6 +6,8 @@ use crate::store::{Replacement, Undo};
 use plsql::PlException;
 use std::{collections::HashMap, sync::OnceLock};
 
+pub(super) type Assignment = (usize, PreparedExpr);
+
 struct Mutation;
 struct Frame<'a, 'b> {
     db: &'a crate::store::Db,
@@ -15,7 +17,7 @@ struct Frame<'a, 'b> {
     index: usize,
     columns: &'b [usize],
     rows: Option<&'b [Vec<Expr>]>,
-    assignments: Vec<(usize, PreparedExpr)>,
+    assignments: &'a mut [Assignment],
     rules: &'a WriteRules,
     pending_keys: Vec<&'a [usize]>,
     inserted: Vec<Vec<Value>>,
@@ -117,7 +119,8 @@ fn compile(kind: Kind) -> Result<MachineCode<Mutation>, PlException> {
             if let Some(rows) = f.rows {
                 let row = RowCtx::new(&f.table.cols, &[], &[]);
                 let values = rows[f.index].iter().map(|expr| eval(expr, &row));
-                f.inserted.push(build_insert_row(f.table, f.columns, values));
+                f.inserted
+                    .push(build_insert_row(f.table, f.columns, values));
             }
             // Prepared literal rows are already in their final layout.
             // Only the validated prefix is visible to the next candidate.
@@ -158,7 +161,7 @@ impl Frame<'_, '_> {
         let row = RowCtx::new(&self.table.cols, old, &[]);
         if let Some(cells) = self.cells.as_deref_mut() {
             let start = cells.len();
-            for (column, expr) in &mut self.assignments {
+            for (column, expr) in self.assignments.iter_mut() {
                 cells.push(Replacement::Cell {
                     row: self.index,
                     column: *column,
@@ -180,7 +183,7 @@ impl Frame<'_, '_> {
             });
         }
         let mut candidate = old.clone();
-        for (column, expr) in &mut self.assignments {
+        for (column, expr) in self.assignments.iter_mut() {
             candidate[*column] = expr.evaluate(&row);
         }
         let visible = self
@@ -217,7 +220,7 @@ impl<'a, 'b: 'a> Frame<'a, 'b> {
             predicate: None,
             columns: &[],
             rows: None,
-            assignments: Vec::new(),
+            assignments: &mut [],
             rules,
             pending_keys: Vec::new(),
             inserted: Vec::new(),
@@ -306,16 +309,25 @@ pub(super) fn update(
     };
     let target = &store.db.tables[slot];
     let rules = WriteRules::bind(target);
-    Update::bind(target, slot, assignments, condition, PreparedExpr::new)
-        .and_then(|update| update.execute(store, &mut Undo::default(), &rules))
-        .map_or_else(|error| error, |count| Kind::Update.reply(count))
+    let mut bound = Vec::with_capacity(assignments.len());
+    Update::bind(
+        target,
+        slot,
+        assignments,
+        condition,
+        &mut bound,
+        PreparedExpr::new,
+    )
+    .and_then(|update| update.execute(store, &mut Undo::default(), &rules, &mut bound))
+    .map_or_else(|error| error, |count| Kind::Update.reply(count))
 }
 
 pub(super) struct Update {
     pub(super) slot: usize,
     probe: Option<crate::store::Probe>,
     predicate: Option<PreparedExpr>,
-    assignments: Vec<(usize, PreparedExpr)>,
+    // A range stays valid as later statements extend the worker's buffer.
+    assignment_range: std::ops::Range<usize>,
 }
 
 impl Update {
@@ -324,9 +336,10 @@ impl Update {
         slot: usize,
         assignments: &'a [(String, Expr)],
         condition: Option<&'a Expr>,
+        bound: &mut Vec<Assignment>,
         mut prepare: impl FnMut(&'a Expr) -> PreparedExpr,
     ) -> Result<Self, String> {
-        let mut bound = Vec::with_capacity(assignments.len());
+        let first = bound.len();
         for (name, expr) in assignments {
             bound.push((write_slot(target, name)?, prepare(expr)));
         }
@@ -334,15 +347,20 @@ impl Update {
             slot,
             probe: condition.and_then(|expr| crate::store::Probe::bind(target, expr)),
             predicate: condition.map(prepare),
-            assignments: bound,
+            assignment_range: first..bound.len(),
         })
     }
-    pub(super) fn prepare(&mut self, schema: &RowCtx) -> Result<(), String> {
+
+    pub(super) fn prepare(
+        &mut self,
+        schema: &RowCtx,
+        bound: &mut [Assignment],
+    ) -> Result<(), String> {
         kernel(Kind::Update)?;
         if let Some(predicate) = &mut self.predicate {
             predicate.prepare(schema)?;
         }
-        for (_, assignment) in &mut self.assignments {
+        for (_, assignment) in &mut bound[self.assignment_range.clone()] {
             assignment.prepare(schema)?;
         }
         Ok(())
@@ -353,6 +371,7 @@ impl Update {
         store: &mut Store,
         undo: &mut Undo,
         rules: &WriteRules,
+        bound: &mut [Assignment],
     ) -> Result<usize, String> {
         let replacements = &mut undo.changes;
         let start = replacements.len();
@@ -360,8 +379,9 @@ impl Update {
             slot,
             probe,
             predicate,
-            assignments,
+            assignment_range,
         } = self;
+        let assignments = &mut bound[assignment_range];
         let target = &store.db.tables[slot];
         let mut pending_keys = Vec::new();
         // The current version remains exclusively borrowed until publication.

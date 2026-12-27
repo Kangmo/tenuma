@@ -742,3 +742,50 @@ fn unknown_destination_stops_batch_binding_before_execution() {
         assert_eq!(result.trim(), "1 rows selected.\nV\n20.000000000000000");
     }
 }
+
+#[test]
+fn prepared_set_ranges_follow_each_workers_table_order() {
+    let setup = || {
+        let mut store = Store::memory();
+        for table in ["a", "b", "c"] {
+            for sql in [
+                format!("create table {table}(id int primary key, qty int not null, prev int, label varchar2(80))"),
+                format!("insert into {table} values(1,5,null,'old'),(2,9,0,'next')"),
+            ] {
+                assert!(!run_sql_with(&sql, &mut store).contains("ORA-"));
+            }
+        }
+        store
+    };
+    let requests = [
+        "update c set qty=qty+1,prev=qty,label='new' where id=1",
+        "update a set qty=qty+3 where id=2",
+        "update c set qty=qty+prev,prev=qty where id=1",
+        "update b set label='held',qty=qty+1+2+3+4+5 where id=1",
+        "update a set qty=qty+99,prev=qty where id=8",
+        "update c set label='done' where id=1",
+        "update b set prev=qty where id=2",
+    ];
+    let statements = requests.map(parse);
+    let mut control = setup();
+    let expected = requests.map(|sql| run_sql_with(sql, &mut control));
+    assert_eq!(expected[4], "0 rows updated");
+    for workers in [1, 2, 3] {
+        for strict in [true, false] {
+            let mut store = setup();
+            let plan = if strict {
+                Batch::prepare_executable(&mut store, &statements, workers)
+            } else {
+                Batch::prepare(&mut store, &statements, workers)
+            };
+            assert_eq!(plan.unwrap().execute().unwrap(), expected);
+            for table in ["a", "b", "c"] {
+                let read = format!("select * from {table} order by id");
+                assert_eq!(
+                    run_sql_with(&read, &mut store),
+                    run_sql_with(&read, &mut control)
+                );
+            }
+        }
+    }
+}

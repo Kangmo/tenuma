@@ -3748,3 +3748,154 @@ isolate the cause of the variation. See I27.
 The separate stock analytical harness completed Q1, Q5, Q6, Q12 and
 Q22 without engine errors. It used its own text execution path and
 was excluded from the prepared SQL and C comparison.
+
+## Worker storage for prepared UPDATE, 2026-12-27
+
+The hand-written C loop advances through contiguous order inputs.
+SQL now stores the bound SET expressions together per worker and
+selects a range for each UPDATE. This removes one small allocation
+and release per statement, apart from the worker's own vector.
+All operands still belong to their original statements. No table
+storage is exposed to a client.
+
+### Prepared execution and optimized C
+
+Both frozen workloads contain 600 mixed requests, expanded to 4,851
+or 4,852 statements. Each case used 15 paired repetitions, rotating
+the previous SQL release (84f44f4), this release, and both paths of
+the optimized Clang C control on identical inputs. The CPU column
+gives the first CPU of a consecutive set of the indicated width.
+The controls use profile feedback, native tuning, -O3 and full LTO.
+Every run checked reads and final state. Rates count requests per
+second for resident execution of one batch, excluding preparation.
+These are workload experiments, outside the audited TPC-C protocol.
+
+The SQL timer covers execution of a previously compiled, single-use
+plan through worker cleanup. Preparation includes parsing, binding
+and native compilation. Paired changes use the median of individual
+ratios, so they can differ in sign from a ratio of medians.
+
+| Seed | Workers | CPU | Prior SQL | SQL | Paired change | Wins | Prepare ms | Execute ms | Scan C | Indexed C | Indexed / SQL |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 259,125 | 256,827 | -0.99% | 3/15 | 23.009 | 2.336 | 224,190 | 1,169,529 | 4.55× |
+| A | 1 | 44 | 261,017 | 258,297 | -0.75% | 3/15 | 22.686 | 2.323 | 222,452 | 1,182,133 | 4.58× |
+| A | 2 | 2 | 337,440 | 338,524 | +1.11% | 10/15 | 16.727 | 1.772 | 296,637 | 1,031,726 | 3.05× |
+| A | 2 | 44 | 337,467 | 338,905 | +0.78% | 10/15 | 16.437 | 1.770 | 290,560 | 1,039,878 | 3.07× |
+| A | 4 | 2 | 521,988 | 535,505 | +5.45% | 11/15 | 12.722 | 1.120 | 239,414 | 714,357 | 1.33× |
+| A | 4 | 44 | 618,086 | 628,735 | +3.22% | 8/15 | 11.687 | 0.954 | 320,276 | 946,042 | 1.50× |
+| B | 1 | 2 | 197,219 | 191,954 | -4.27% | 6/15 | 29.449 | 3.126 | 185,089 | 874,942 | 4.56× |
+| B | 1 | 44 | 236,034 | 244,674 | +0.35% | 10/15 | 23.801 | 2.452 | 218,111 | 1,132,054 | 4.63× |
+| B | 2 | 2 | 288,863 | 278,658 | -0.73% | 7/15 | 18.741 | 2.153 | 288,138 | 899,545 | 3.23× |
+| B | 2 | 44 | 329,777 | 333,682 | +1.63% | 13/15 | 16.733 | 1.798 | 299,775 | 1,033,081 | 3.10× |
+| B | 4 | 2 | 322,904 | 328,194 | +3.19% | 8/15 | 18.783 | 1.828 | 197,799 | 667,133 | 2.03× |
+| B | 4 | 44 | 622,138 | 599,529 | +0.90% | 9/15 | 11.776 | 1.001 | 318,641 | 901,170 | 1.50× |
+
+The median paired change was +0.33% with 98 wins in 180 pairs.
+With one, two and four workers the changes were −0.67%, +1.11%
+and +1.57% respectively. The allocation improvement is consistent.
+A throughput improvement across all configurations is unproven.
+Indexed C retained a 1.50× advantage on CPUs 44–47 on both seeds.
+
+### Bound storage and release counts
+
+The allocator meter includes destruction inside execution.
+Each 64, 256 and 1,024 point UPDATE case now reports 12 allocations,
+zero growth and 41 frees. Previous free counts were 104, 296 and
+1,064. The four-worker mixed batch has three workers with UPDATE
+assignments. Its execution allocation count stayed at 1,774 and
+the one-worker count stayed at 1,745. This change targets preparation
+allocations and execution frees. It does not remove expression work.
+
+| Seed | Workers | Prior bind allocations | Bind allocations | Prior execute frees | Execute frees |
+|---|---:|---:|---:|---:|---:|
+| A | 1 | 9,386 | 7,587 | 5,963 | 4,164 |
+| A | 4 | 9,423 | 7,626 | 6,001 | 4,204 |
+| B | 1 | 9,390 | 7,591 | 5,967 | 4,168 |
+| B | 4 | 9,427 | 7,630 | 6,005 | 4,208 |
+
+A follow-up used 40 balanced one-worker pairs for each seed and
+placement. The SQL binaries alternated order and checked every
+result. Grouped assignments won only 27 of 160 pairs, with a −1.48%
+median change. A changed by −0.79% and −0.45% on CPUs 2 and 44.
+B changed by −2.21% and −2.56%. This confirms a one-worker penalty
+in this run. See I28.
+
+### Timing the last owner of the assignments
+
+Separate diagnostic builds replayed each seed on both CPU sets
+11 times for group timings and another 11 for operation counters.
+The STOCK group used to drop 1,000 vectors containing 624,000 bytes
+of SET storage. The worker now holds 3,000 slots in a single vector
+of capacity 3,000. STOCK still published 1,000 changesets with 3,000
+cell swaps, no copied undo payload and no undo growth. The following
+medians are in microseconds on CPUs 44–47.
+
+| Seed | Version | STOCK group | Per-statement drops summed | Worker cleanup | Whole worker with cleanup |
+|---|---|---:|---:|---:|---:|
+| A | Prior | 690.8 | 125.1 | 0.6 | 1,071.1 |
+| A | Grouped | 634.6 | 43.9 | 45.2 | 1,115.3 |
+| B | Prior | 685.0 | 126.4 | 0.6 | 1,070.4 |
+| B | Grouped | 621.9 | 44.5 | 44.8 | 1,109.4 |
+
+Per-statement drops include predicates and previously also included
+the assignment vectors. Grouping moves expression destruction to
+worker exit. The last column includes other work on the same worker
+and diagnostic logging. It increased on this placement despite
+the lower STOCK time. On CPUs 2–5 it fell from 1,235.5 to 1,193.4 µs
+on A and from 1,432.4 to 1,121.4 µs on B. These diagnostic samples
+were taken in separate blocks and carry instrumentation overhead.
+Use the interleaved release runs above to judge throughput.
+
+### Shared reply slot and client copies
+
+The local reader consumed all bytes by CRC32 and checked warmup
+contents against the expected UTF-8 result. The socket baseline
+already reuses its receive buffer. The negotiated reader takes a
+view of a read-only 2 MiB mapping and acknowledges it after use.
+Each size has 96 paired samples across two CPU placements and both
+run orders. Whole-request times include SQL, transfer, checking
+and the mapped acknowledgement. Access time measures obtaining
+a view after reading the header and excludes CRC32.
+
+| Bytes | Socket µs | Negotiated µs | Paired change | Wins | Socket access µs | Negotiated access µs |
+|---:|---:|---:|---:|---:|---:|---:|
+| 6,020 | 34.15 | 34.67 | +0.79% | 41/96 | 5.29 | 5.47 |
+| 96,036 | 75.56 | 66.60 | −12.01% | 90/96 | 21.75 | 0.34 |
+| 384,084 | 233.31 | 192.53 | −18.52% | 87/96 | 72.41 | 0.31 |
+| 1,536,277 | 816.69 | 661.96 | −21.32% | 93/96 | 302.59 | 0.35 |
+
+The 6,020-byte case uses the socket in both modes. Eligible replies
+won 270 of 288 comparisons. Only the header travels over the socket
+after setup for each mapped reply. The client avoids a receive
+buffer copy. The server still copies finalized output to the shared
+slot. A client can inspect that memory before the header arrives,
+so writing a speculative result directly into it could expose a
+failed statement. CLI output to a pipe or file has separate costs.
+
+The post-crash CLI checks used 8 MiB slots and compared every output
+byte. The 4,047,926 and 4,048,076 byte recovery queries used eight
+socket bytes each after setup. Ordinary clients read the payload plus
+eight bytes. The CLI output files and all nine recovered tables matched.
+
+### Independent commits after grouping UPDATE assignments
+
+One run per seed and client count, each starting from a fresh service
+with a standby. All six runs completed 400 independent write commits
+and 200 reads with zero serialization conflicts. Each recovered
+generation 402 after a kill and matched all nine final tables.
+
+| Seed | Clients | Mixed requests/s | p50 ms | p95 ms | p99 ms |
+|---|---:|---:|---:|---:|---:|
+| A | 1 | 46.26 | 29.59 | 37.71 | 42.31 |
+| A | 2 | 46.80 | 58.87 | 73.67 | 81.99 |
+| A | 4 | 45.55 | 71.93 | 149.22 | 161.22 |
+| B | 1 | 46.38 | 30.01 | 37.35 | 43.25 |
+| B | 2 | 45.69 | 60.51 | 74.41 | 79.77 |
+| B | 4 | 45.89 | 92.80 | 145.11 | 156.13 |
+
+The latest six runs span 45.55 to 46.80 requests/s. Earlier runs
+varied more widely. I27 remains open. The host container ran on
+physical node 0. Two containers on separate virtual NUMA nodes
+passed promotion, rejoin and failback. Dedicated guest reset tests
+covered open, staged and acknowledged writes. The host lacks a second
+physical NUMA node for a hardware locality comparison.

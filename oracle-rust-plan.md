@@ -1545,3 +1545,36 @@ I23 review and remaining gaps
 - M39ab5 EXISTS / PARTIAL. A trusted client reads the slot in place.
   The server copy and accounting for mappings retained after client
   disconnect remain open. Preserve publication isolation.
+
+#### M39ac2h — Group prepared UPDATE assignments by worker
+
+- EXISTS / HAVE. Each worker exclusively owns its Bindings, grouped
+  tables and emitted code. The old binder creates a vector for each
+  SET list. Observed 1,000 releases of three-column lists in STOCK,
+  624,000 bytes of capacity. The C worker consumes a contiguous array.
+- COMPOSITION / HAVE. Reserve the total number of assignment slots in
+  one worker-owned vector. Bind the original expressions and retain
+  an index range per update. Lend only that range to the statement
+  for preparation and native execution. Reuse the same binder for
+  standalone UPDATE with its own local buffer. Derive each group's
+  undo estimate from its bound slots. Keep literal storage, typed
+  exits, publication, invalidation and undo semantics unchanged.
+- Require bounded execution frees at all point sizes. Test changing
+  widths, reordered groups, text, spilled arguments, misses, failure
+  and rollback. Count worker destruction inside the measured interval.
+  Compare freshly prepared releases against both optimized C paths,
+  include both seeds and placements, and recheck durability and clients.
+- HAVE. Both traces, both binding modes, 1–3 worker semantic checks,
+  1/2/4 worker performance comparisons, clean and failed publication,
+  container loss and guest reset passed. No change to mapped slot
+  ownership. Release counts and request timings are recorded in
+  [the benchmark](oracle-rust-benchmarks.md#worker-storage-for-prepared-update-2026-12-27).
+- M39ac2i EXISTS / GAP. Indexed C still leads by 1.50× on CPUs
+  44–47. Separate worker cleanup, per-row native evaluation and
+  dispatch from table lookup and publication. Recheck the one-worker
+  results before assuming the vector change benefits every placement.
+  Keep I27 and real multi-socket measurements open.
+- M39ac2i follow-up. The 160-pair repeat reproduced a −1.48% median
+  regression (I28). Test release at last use within the worker buffer
+  and compare to both controls on the same frozen traces. Require
+  the result, rollback, memory and recovery gates before adoption.

@@ -120,3 +120,5 @@ The CLI has usage and startup, a local SQL session (line input, results/errors, 
 - [x] I25. Reject a bad destination at both batch preparation APIs. Check peer rows and unchanged generation after autocommit, failed COMMIT, ROLLBACK, SIGKILL and restart.
 - [x] M39ab5c. Trace the mapped warehouse write reply, kill the primary, and compare nine recovered tables over ordinary and mapped connections on both seeds.
 - [x] M39ab5c. Check ordinary mode and reject misspelled flags, forced socket fallback, missing descriptor, mapping or header and a truncated result.
+- [x] M39ac2h. Change SET list widths across interleaved tables, misses, spilled constants, typed text and NULLs. Compare ordinary and strict batch results and verify late failures.
+- [x] M39ac2h. Count point-update frees including worker cleanup, check 64/256/1,024 steps, both traces, publication and cold recovery.

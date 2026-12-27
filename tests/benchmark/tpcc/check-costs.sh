@@ -215,6 +215,12 @@ awk '
         split($i, field, "=")
         values[field[1]] = field[2]
     }
+    # The fixed schemas and expression shapes must not free one SET
+    # buffer per statement. Count destruction inside execute_into.
+    if (values["free"] >= values["reps"]) {
+        print "per-statement frees in prepared point updates", $0
+        failed = 1
+    }
     if (values["realloc"] != 0) {
         print "prepared point buffers grew during execution", $0
         failed = 1

@@ -447,3 +447,16 @@ strings and use the current unmetered cost runner for borrowed output.
   45.47 and 41.66. The slowdown did not stay with four clients or
   with the last run. Root cause remains open. The recovery assertions
   passed throughout.
+
+### I28, observed in M39ac2h — Single-worker release cost
+
+- Reproduce by alternating the two prepared batch-1 binaries over
+  both frozen traces, pinned separately to CPUs 2 and 44. Forty
+  pairs per case yielded 27 wins of 160 and a median −1.48%.
+- The allocation savings are verified. Grouping defers expression
+  destruction to worker exit, with a measured 45 µs cleanup on the
+  four-worker STOCK lane. Its contribution to the one-worker change
+  has yet to be isolated.
+- Test consuming each range in native execution order and dropping
+  it before the next update while keeping the same backing allocation.
+- Resolved no. Both versions pass read, final state and recovery checks.

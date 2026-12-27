@@ -1920,3 +1920,36 @@ one-byte handshake separately and the eight-byte header once even
 if split. Capture 74 shows the final process checks on both seeds.
 No new protocol defect found. The test requires Linux strace with
 descriptor decoding and a regular file for client output.
+
+### M39ac2h — Lifetime of bound assignments
+
+- Batch::compile enumerates each original index once, builds table
+  groups and assigns each whole group to one worker. Worker::compile
+  sums the lengths of the disjoint owned SET lists for capacity.
+  Each source item occupies nonzero memory. The number of items
+  already stored in those separate vectors fits in usize. The sum
+  is a reservation, never an unchecked access or an emitted address.
+  No assignment pointer survives a push. The group delta supplies
+  the partition's single-hit undo hint, which can grow for scans.
+- Update::bind resolves destinations with write_slot. If any bind or
+  strict prepare fails, the caller discards the entire unpublished
+  buffer. Both binding modes and standalone SQL use the same range
+  builder. Neither callers nor generated code can select another
+  worker's range. Frame::new also serves INSERT with an empty slice.
+- Worker::run moves its bindings once. Each UPDATE consumes its
+  original predicate and borrows only its own checked slice. Row
+  evaluation still sees the old row for every right-hand side.
+  Native stage_update uses the last repeated destination for required
+  checks. Zero-width updates cannot enter the cell-count division.
+  Constraint and uniqueness paths retain full candidates when needed.
+- Store::replace_rows applies checked changes only after staging.
+  A later worker, output budget or DML failure leaves publish false.
+  Partition drop reverses the applied prefix. Reply lanes own their
+  storage independently. On success the assignment storage outlives
+  the last expression evaluation and is destroyed before execute_into
+  returns. It retains expression state longer than individual UPDATEs
+  did. The fixture and meter include this cost.
+- The new regression compares strict and ordinary preparations to
+  sequential SQL and checks misses and all three final tables. The
+  allocator check sees the complete single-hit execution interval.
+  No new unsafe operations, descriptor handling or synchronization.

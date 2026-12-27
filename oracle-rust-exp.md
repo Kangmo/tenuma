@@ -932,3 +932,18 @@ bytes. With strace -s 0 the descriptor array was abbreviated and
 the first counter mistook the setup byte for payload. Identify the
 SCM_RIGHTS exchange and the named mmap separately. Keep trace strings
 suppressed and prove rejection with an actual 64 KiB slot.
+
+### M39ac2h — Count both sides of a prepared operation
+
+- Symptom. The single-hit UPDATE fixture reported 12 allocations and
+  no buffer growth, yet released 104, 296 and 1,064 allocations at
+  increasing sizes.
+- Cause. The binder allocated a separate SET list per statement.
+  The native execution frame destroyed it later. Looking only at
+  allocations while executing missed every one of those releases.
+- Resolution. Store all assignments for a worker in one vector, give
+  each UPDATE a checked range and keep worker cleanup in the timing.
+  All three sizes now free 41 allocations.
+- Lesson. Compare allocation, growth and free counts across phase
+  boundaries. Measure full execution separately from instrumented
+  table timings when object lifetimes change.
