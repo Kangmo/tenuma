@@ -276,3 +276,6 @@ interaction the client expects. Live `oracle -srvr` capture is a dead end
 - Q22 requested 90 MB despite a small customer table. Every input row rebuilt a frame containing the full subquery result. Hash constant numeric lists once, check exact matches inside a bucket and preserve UNKNOWN when NULL is present.
 - The 512-row payload regression still requested 4209260 bytes for a text range after scan fusion. The interpreter cloned the text value on load and on comparison. Bind simple comparisons to borrowed operands and avoid propagating them through sampling, outer joins or expressions using scan positions.
 - A cache attached only to a fresh Store disappears at each HA autocommit. Pass the client's weak lookup state to its next transaction, and check Arc identity before every probe so a different writer's changes cannot be hidden.
+
+## 2026-12-27 M31
+- Interactive terminal echoed SQL without replies. The read-only observer saw generation 1 and ps showed both timeout and its SQL client stopped in a different terminal process group. Use timeout --foreground for a TTY. The automated check uses a FIFO and waits for the writer's exact private results before sending SIGKILL.

@@ -89,6 +89,16 @@ IMAGE=busybox:local sh tests/docker-numa.sh 0:1,65
 
 Substitute your existing local image and canonical CPU lists from sysfs. Each argument is `node:cpu-list`. The test uses `--cpuset-mems` and `--cpuset-cpus` with `--numa auto` and checks kernel masks, a 1 MiB SQL value, local heap pages and rejection of other nodes. It holds sessions open until all containers are ready. Each database is private to its process. Docker's default seccomp can block explicit memory policies, so a single-node cgroup needs no extra capability. Test logs are under `work/resident/docker-numa.*`.
 
+### Single-node Docker crash recovery
+
+Run one durable member without a standby on a single NUMA node. Use an existing local image and CPUs local to that node.
+
+```sh
+IMAGE=busybox:local sh tests/docker-ha.sh 0:1,65
+```
+
+The test confirms that the writer sees an uncommitted update, delete and insert while a second session sees the committed balances. It sends SIGKILL to the sole database process, requires exit 137 and restarts the same container from the host directory. It checks the exact committed rows, commits another insert and repeats the crash and cold restart. The volatile `--memory` mode cannot recover after a process exit.
+
 ### Docker failover test
 
 Run on a Linux Docker host with two distinct memory nodes. Substitute two valid node and CPU pairs. The test creates a fresh cluster under `work/resident` and starts exactly two disposable containers with one local node each.

@@ -115,3 +115,6 @@ reverse engineer it; build an Oracle DBMS server binary from scratch in Rust.
 
 ## 2026-12-27 owner priority — redesign resident SQL
 - Design execution around resident data and remeasure both existing workloads without changing their SQL or generated inputs. Preserve results, snapshot isolation, rollback and HA recovery.
+
+## 2026-12-27 owner priority — single-node crash recovery
+- Kill the only database process with committed and unfinished work. Verify a cold restart preserves the committed state and rolls back unfinished changes with no standby.

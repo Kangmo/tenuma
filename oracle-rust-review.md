@@ -736,3 +736,6 @@ Traced the shared setup from both scripts. Each argument must name a distinct sy
 
 ## M30 post-commit 383fc65
 Reindexed Rust sources and traced Store::candidates and replace_rows, execute_ops, resident::scan and build_projected_base. Rechecked SELECT, standalone and PL/SQL DML, cursor and SELECT INTO callers. Confirmed the full predicate runs on indexed candidates and the join extraction excludes unresolved or opaque operations. Rechecked sequence calls, frame reuse, empty groups, result ordering, committed version changes and scheduler-independent allocation tests. No new defect found on these paths. Large concurrent sessions can use additional index memory as documented in README.md.
+
+## M31 single-member recovery
+Traced single-argument selection through docker-setup.sh, launch, primary, verify_masks and kill_member. The server is PID 1 with its own ext4-backed host directory. Only the captured ID is killed, restarted and removed. The writer FIFO stays open through the crash. The client's private rows and a second session's committed rows are compared before SIGKILL. On recovery both exact rows and the generation must match. A second cycle checks a write committed after recovery. The single-member branch exits before launching a standby. The existing two-member path is unchanged when given two arguments.

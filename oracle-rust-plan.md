@@ -155,3 +155,8 @@ M26 refinement: the identical lifetime defect reproduced independently for PL/SQ
 | EXISTS | HAVE | Compare frozen and rebuilt binaries on the same CPU in alternating order. Check every TPC-H result and every final TPC-C table, the release suite, Linux policy, Docker isolation and kill recovery. |
 
 M30 refinement from profile and code review. A text BETWEEN scan requested 4209260 bytes for 512 rows after the first pass. Borrow literal and row operands for simple non-native WHERE conjunctions. Only push filters through inner USING chains where sampling and row positions are irrelevant, and keep the full residual. The HA service creates a Store per transaction. Carry weak versioned lookup state between transactions of one client to avoid rebuilding the same access path on every autocommit.
+
+### M31 — single-member recovery
+| Component | Supply | Design and gate |
+|---|---|---|
+| COMPOSITION | HAVE | Exercise member 0 alone with the existing one-node Docker CPU and memory controls, local disk mount, SQL socket and SIGKILL. Verify committed state, private insert/update/delete and rollback, process death, exact recovery and continued writes after cold startup. Keep the two-node test. |

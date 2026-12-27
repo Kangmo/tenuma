@@ -1,7 +1,10 @@
 #!/bin/sh
 # Start only disposable members in an isolated, new directory.
 set -eu
-test "$#" -eq 2 || { echo "Expected two distinct NODE:CPULIST arguments" >&2; exit 2; }
+case "$#" in
+    1|2) ;;
+    *) echo "Expected one or two distinct NODE:CPULIST arguments" >&2; exit 2;;
+esac
 . tests/docker-setup.sh
 # Use only container IDs created by this invocation.
 mkdir -m 700 "$dir/cluster"
@@ -70,6 +73,82 @@ kill_member() {
 first=$(launch 0 "$1")
 primary 0
 verify_masks "$first" "$1"
+# A single member must recover using only its local disk, with no standby.
+if test "$#" -eq 1; then
+    query='select * from accounts order by id'
+    committed='2 rows selected.
+ID | BALANCE
+1.000000000000000 | 75.000000000000000
+2.000000000000000 | 225.000000000000000'
+    pending='2 rows selected.
+ID | BALANCE
+1.000000000000000 | 0.000000000000000
+99.000000000000000 | 300.000000000000000'
+    recovered='3 rows selected.
+ID | BALANCE
+1.000000000000000 | 75.000000000000000
+2.000000000000000 | 225.000000000000000
+3.000000000000000 | 50.000000000000000'
+
+    sql >"$dir/commits.log" <<'SQL'
+create table accounts(id int primary key, balance int)
+begin
+insert into accounts values(1,100),(2,200)
+commit
+begin
+update accounts set balance=75 where id=1
+update accounts set balance=225 where id=2
+commit
+SQL
+    cat "$dir/commits.log"
+    test "$(grep -xc 'Commit' "$dir/commits.log")" = 2
+    head_before=$(echo STATUS | sql)
+    # Keep stdin open until the server dies. Closing earlier would test
+    # normal disconnect rollback instead of process crash recovery.
+    mkfifo "$dir/input"
+    timeout 90 target/release/oracle --connect "$cluster" <"$dir/input" >"$dir/replies" &
+    client=$!
+    exec 3>"$dir/input"
+    printf '%s\n' 'begin' 'update accounts set balance=0 where id=1' \
+        'delete from accounts where id=2' 'insert into accounts values(99,300)' \
+        "$query" STATUS >&3
+    timeout 15 sh -c 'until grep -q "^PRIMARY " "$1"; do sleep 0.1; done' sh "$dir/replies"
+    cat "$dir/replies"
+    test "$(cat "$dir/replies")" = "Begin
+1 row updated
+1 row deleted
+1 row inserted
+$pending
+
+$head_before"
+    test "$(echo "$query" | sql)" = "$committed"
+    kill_member "$first"
+    exec 3>&-
+    wait "$client"
+    client=''
+    timeout 30 docker start "$first" >/dev/null
+    primary 0
+    verify_masks "$first" "$1"
+    test "$(echo STATUS | sql)" = "$head_before"
+    echo "$query" | sql >"$dir/restart.log"
+    cat "$dir/restart.log"
+    test "$(cat "$dir/restart.log")" = "$committed"
+
+    # Kill again as soon as the next explicit commit returns.
+    reply=$(printf '%s\n' 'begin' 'insert into accounts values(3,50)' 'commit' | sql)
+    test "$reply" = 'Begin
+1 row inserted
+Commit'
+    kill_member "$first"
+    timeout 30 docker start "$first" >/dev/null
+    primary 0
+    verify_masks "$first" "$1"
+    echo "$query" | sql >"$dir/second-restart.log"
+    cat "$dir/second-restart.log"
+    test "$(cat "$dir/second-restart.log")" = "$recovered"
+    echo 'PASS single-node recovery, open transaction discarded and acknowledged commits retained'
+    exit 0
+fi
 second=$(launch 1 "$2")
 verify_masks "$second" "$2"
 sql <<'SQL'
