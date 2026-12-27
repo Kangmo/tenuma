@@ -1,7 +1,7 @@
 //! Atomic native batches for independent single-table statements.
 //! The exclusive borrow spans binding and publication. Each worker gets
 //! disjoint tables from the same version. Rollback uses a scoped undo log.
-use super::mutation::{Insert, Update};
+use super::mutation::{Insert, Kind, Update};
 use super::{ast::Expr, exec_stmt, plsql::PlException, Statement, Store};
 use super::{prepared::Templates, RowCtx};
 use crate::capacity::Capacity;
@@ -9,8 +9,12 @@ use crate::jit_emitter::{operations, Context, Emitter, MachineCode};
 use crate::mlir::direct::{FilterTemplates, Plan};
 use crate::store::Partition;
 use std::collections::VecDeque;
+use std::fmt::Write;
 mod parallel;
+mod replies;
 pub(crate) use parallel::check_limits;
+use replies::Lane;
+pub use replies::ReplyBuffers;
 
 const MAX_WORKERS: usize = 64;
 const NOT_LOCAL: &str = "ORA-02070: batch requires independent resident table operations";
@@ -107,7 +111,7 @@ struct Frame<'a, 'b> {
     bindings: Bindings<'b>,
     selected: Vec<usize>,
     replacements: Vec<crate::store::Replacement>,
-    replies: Vec<(usize, String)>,
+    replies: &'a mut Lane,
     budget: Option<&'a Capacity>,
     error: Option<String>,
 }
@@ -120,20 +124,20 @@ impl Context for Program {
 operations!(Program, Frame);
 
 impl Frame<'_, '_> {
-    fn reply(&mut self, index: usize, output: String) -> crate::jit_emitter::Eval {
-        if output.starts_with("ORA-") {
-            self.error = Some(output);
+    fn reply(&mut self, output: Result<(), String>) -> crate::jit_emitter::Eval {
+        if let Err(error) = output.and_then(|_| self.replies.record(self.budget)) {
+            self.error = Some(error);
             return Ok(false);
         }
-        if self
-            .budget
-            .is_some_and(|bytes| !bytes.consume(output.len()))
-        {
-            self.error = Some(crate::mlir::REPLY_TOO_LARGE.into());
-            return Ok(false);
-        }
-        self.replies.push((index, output));
         Ok(true)
+    }
+
+    fn affected(&mut self, kind: Kind, result: Result<usize, String>) -> crate::jit_emitter::Eval {
+        let output = result.and_then(|count| {
+            kind.write_reply(count, &mut self.replies.text)
+                .map_err(|_| crate::mlir::REPLY_TOO_LARGE.to_owned())
+        });
+        self.reply(output)
     }
 }
 
@@ -183,8 +187,12 @@ impl<'a> Worker<'a> {
                     bindings.reads.push_back(plan);
                     emitter.call(done, move |frame: &mut Frame| {
                         let plan = frame.bindings.reads.pop_front().unwrap();
-                        let output = plan.reply(frame.store, &mut frame.selected);
-                        frame.reply(index, output)
+                        let output = plan.reply_into(
+                            frame.store,
+                            &mut frame.selected,
+                            &mut frame.replies.text,
+                        );
+                        frame.reply(output)
                     });
                 } else if let Statement::Update(name, set, condition) = stmt {
                     let mut update = Update::bind(
@@ -201,7 +209,7 @@ impl<'a> Worker<'a> {
                     emitter.call(done, move |frame: &mut Frame| {
                         let update = frame.bindings.writes.pop_front().unwrap();
                         let output = update.execute(frame.store, &mut frame.replacements);
-                        frame.reply(index, output)
+                        frame.affected(Kind::Update, output)
                     });
                 } else if let Some(insert) = Insert::bind(&store.db.tables[table], stmt) {
                     if strict {
@@ -211,7 +219,7 @@ impl<'a> Worker<'a> {
                     emitter.call(done, move |frame: &mut Frame| {
                         let insert = frame.bindings.inserts.pop_front().unwrap();
                         let output = insert.execute(frame.store);
-                        frame.reply(index, output)
+                        frame.affected(Kind::Insert, output)
                     });
                 } else if strict {
                     return Err(format!(
@@ -221,7 +229,16 @@ impl<'a> Worker<'a> {
                 } else {
                     emitter.call(done, move |frame: &mut Frame| {
                         let output = exec_stmt(&frame.sql[index], frame.store);
-                        frame.reply(index, output)
+                        let result = if output.starts_with("ORA-") {
+                            Err(output)
+                        } else {
+                            frame
+                                .replies
+                                .text
+                                .write_str(&output)
+                                .map_err(|_| crate::mlir::REPLY_TOO_LARGE.to_owned())
+                        };
+                        frame.reply(result)
                     });
                 }
                 emitter.if_false(done);
@@ -253,14 +270,16 @@ impl<'a> Worker<'a> {
         store: &mut Store,
         sql: &'a [Statement],
         budget: Option<&Capacity>,
-    ) -> Result<Vec<(usize, String)>, String> {
+        replies: &mut Lane,
+    ) -> Result<(), String> {
+        replies.reset(self.count, store.reply_limit)?;
         let mut frame = Frame {
             store,
             bindings: std::mem::take(&mut self.bindings),
             sql,
             selected: Vec::new(),
             replacements: Vec::new(),
-            replies: Vec::with_capacity(self.count),
+            replies,
             budget,
             error: None,
         };
@@ -274,7 +293,7 @@ impl<'a> Worker<'a> {
         if let Some(error) = frame.error {
             return Err(error);
         }
-        Ok(frame.replies)
+        Ok(())
     }
 }
 
@@ -282,6 +301,8 @@ pub struct Batch<'a> {
     store: &'a mut Store,
     sql: &'a [Statement],
     workers: Vec<Worker<'a>>,
+    // SQL index -> (worker, local statement ordinal).
+    order: Vec<(usize, usize)>,
 }
 
 impl<'a> Batch<'a> {
@@ -322,6 +343,7 @@ impl<'a> Batch<'a> {
         {
             return Err(NOT_LOCAL.into());
         }
+        let mut order = Vec::with_capacity(sql.len());
         let mut by_table = vec![Vec::new(); tables.len()];
         for (index, statement) in sql.iter().enumerate() {
             let name = source(statement).ok_or(NOT_LOCAL)?;
@@ -339,6 +361,7 @@ impl<'a> Batch<'a> {
             {
                 return Err(NOT_LOCAL.into());
             }
+            order.push((slot, by_table[slot].len()));
             by_table[slot].push(index);
         }
         // Longest queues first. All operations on a table stay in SQL order.
@@ -349,10 +372,21 @@ impl<'a> Batch<'a> {
             .collect();
         queues.sort_by_key(|(_, v)| std::cmp::Reverse(v.len()));
         let mut lanes = vec![(0usize, Vec::new()); workers.min(queues.len())];
+        let mut routes = vec![(0, 0); tables.len()];
         for queue in queues {
-            let (load, groups) = lanes.iter_mut().min_by_key(|lane| lane.0).unwrap();
+            let (worker, (load, groups)) = lanes
+                .iter_mut()
+                .enumerate()
+                .min_by_key(|(_, lane)| lane.0)
+                .unwrap();
+            routes[queue.0] = (worker, *load);
             *load += queue.1.len();
             groups.push(queue);
+        }
+        for (table, ordinal) in &mut order {
+            let (worker, base) = routes[*table];
+            *table = worker;
+            *ordinal += base;
         }
         let workers = parallel::run(lanes, |(_, groups)| {
             Worker::compile(store, sql, groups, strict)
@@ -361,6 +395,7 @@ impl<'a> Batch<'a> {
             store,
             sql,
             workers,
+            order,
         })
     }
 
@@ -381,9 +416,20 @@ impl<'a> Batch<'a> {
             .sum()
     }
 
+    /// Materialize independent strings for callers that need owned results.
+    pub fn execute(self) -> Result<Vec<String>, String> {
+        let mut buffers = ReplyBuffers::default();
+        let results = self.execute_into(&mut buffers)?;
+        Ok(results.into_iter().map(str::to_owned).collect())
+    }
+
+    /// Borrow replies in SQL order until the caller reuses the buffers.
     /// The guards remain on the calling thread, even if a worker fails to
     /// start or unwinds. No table becomes visible until all workers finish.
-    pub fn execute(mut self) -> Result<Vec<String>, String> {
+    pub fn execute_into<'r>(
+        mut self,
+        buffers: &'r mut ReplyBuffers,
+    ) -> Result<Vec<&'r str>, String> {
         // Reserve inter-statement newlines once. Each lane then charges
         // complete replies before pushing them into its private output.
         let limit = self.store.reply_limit;
@@ -408,14 +454,23 @@ impl<'a> Batch<'a> {
             })
             .collect();
         let sql = self.sql;
-        let completed = parallel::run(
-            self.workers.iter_mut().zip(&mut partitions),
-            |(worker, workspace)| worker.run(&mut workspace.store, sql, budget.as_ref()),
-        )?;
-        let mut result = vec![String::new(); sql.len()];
-        for (index, reply) in completed.into_iter().flatten() {
-            result[index] = reply;
+        if buffers.lanes.len() < self.workers.len() {
+            buffers.lanes.resize_with(self.workers.len(), Lane::default);
         }
+        parallel::run(
+            self.workers
+                .iter_mut()
+                .zip(&mut partitions)
+                .zip(&mut buffers.lanes),
+            |((worker, workspace), lane)| {
+                worker.run(&mut workspace.store, sql, budget.as_ref(), lane)
+            },
+        )?;
+        let result = self
+            .order
+            .into_iter()
+            .map(|(worker, ordinal)| buffers.lanes[worker].get(ordinal))
+            .collect();
         for partition in &mut partitions {
             partition.publish = true;
         }

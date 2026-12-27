@@ -690,3 +690,61 @@ M39ab1 EXISTS / HAVE for I14. M39ab2 and M39ab3 remain open in the
 requested order. I15 EXISTS / GAP for the measured ordered first-row
 slowdown. M39ac and M40d2 remain open, as do the language compatibility,
 hardware NUMA and production qualification gaps.
+
+#### M39ab2a — Worker storage and wire replies
+
+First isolate the effect of the reply representation. Precompute the
+worker and local ordinal per SQL statement during binding. Append complete
+UTF-8 fields and typed mutation counts to one String per worker, recording
+only statement end offsets. Borrow the ordered slices from caller-owned
+storage. Keep the owned return API and measure its final copy. Reuse one
+pool per HA connection with a 1 MiB idle retention ceiling. Preserve the
+shared payload budget and commit check, then send bounded vectors of
+slices. Verify short writes, growth, order, failed batches, exact-length
+limits and fresh versus warm allocation counts. M39ab2b will isolate the
+cost of removing the unordered selection pass before M39ab3.
+
+#### M39ab2b — Row layout and scan fusion
+
+- EXISTS / PARTIAL. The general pipeline and the typed result already
+  share Vec<Vec<Value>>. Value carries NULL or the runtime type inline
+  and owns text. RowCtx accepts a slice of Value. Direct batch text
+  instead borrows table cells and writes the final wire representation.
+  Keep direct streaming when no typed intermediate is required.
+- COMPOSITION / GAP. Test a shared schema and typed row view for required
+  materialization. Put validity words first, one bit per column, then
+  fixed slots and offsets into a reusable text arena. A zero validity
+  word means all NULL. Build each word in a register and store once
+  for sequential output. Reset only the header for sparse writes.
+  Distinguish valid empty text from NULL and represent mixed runtime
+  types without lossy conversions. Do not bypass Rust drops for owned
+  strings or expose uninitialized bytes. Preserve the current SQL and
+  HA wire format and any rows still borrowed by consumers.
+- NEW / GAP. Compare actual reset and full execution costs at widths
+  1, 8, 16, 63, 64, 65 and 128 with dense, sparse and all-NULL rows.
+  Verify text growth, short reuse, errors, wide integers, joins,
+  ordering and identical final formatting. A 64-column validity mask
+  takes 8 bytes per row, versus 64 separate byte flags. That is a
+  layout calculation, not a measured saving against Value. Benchmark
+  the existing typed path and the direct text path separately.
+- EXISTS / GAP. Compare unordered scan-to-output code with the selection
+  pass using full scans and index hits. Preserve row-count headers,
+  bounded writes, exact output and ordered FETCH. Recheck I15 separately.
+  Continue to M39ab3 for cache and synchronization.
+- COMPOSITION / PARTIAL. Retain the backing batch while a consumer has
+  a row or column view. Forward row IDs and projection slots for filters,
+  permutations and repeated columns. Use offsets into the owner for
+  text. Materialize computed fields or snapshot-dependent values before
+  their inputs can change. The HA sender already gathers borrowed slices
+  with writev. Extend that path for stable spans rather than flattening
+  an intermediate. Keep owners through all partial writes and release
+  on completion or disconnect. The existing text protocol still requires
+  numeric formatting and delimiters. Measure forced encoding separately
+  from payload copies and do not claim kernel zero-copy from writev.
+
+M39ab2a COMPOSITION / HAVE for caller-owned replies, session retention,
+wire scatter/gather, negative allocation controls and owned-copy costs.
+M39ab2b and M39ab3 remain open. I16 EXISTS / GAP for cold projection
+and isolated UPDATE elapsed time. I15 remains open against 401cbff.
+M39ac, M40d2, the PL/SQL gaps, physical multi-socket validation and
+production qualification remain outside this milestone.

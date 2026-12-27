@@ -1195,3 +1195,25 @@ and results outside that range can still be approximate. No new unsafe
 code or unbounded allocation was introduced. Checked the recovered
 signed payloads and the distinction between session rollback and a
 process killed with an open transaction in the Docker harness.
+
+## M39ab2a — Reusable batch replies
+
+- Traced source validation, per-table ordinals, longest-queue assignment,
+  worker-local append order and reconstruction. Each admitted statement
+  has exactly one table and one completed end offset. A generic ORA error
+  stops the lane. Bound reads and writes report errors explicitly.
+- Checked the UTF-8 writer from reset to header, field, DML count and
+  separator. Length checks precede append. Capacity can exceed a later
+  limit without increasing the allowed payload. Each lane records only
+  completed replies. No code reads uninitialized capacity or exposes
+  unused bytes. The worker budget charges the delta once after writing.
+- Reviewed scoped joins, partition publication, rollback, explicit and
+  implicit transactions, session error state and socket lifetime. The
+  pool has no reference to the database. Commit remains after the final
+  payload check and before transport. A lost connection after commit can
+  still leave the client uncertain of the outcome.
+- The wire loop advances by actual byte count, retries Interrupted and
+  reports WriteZero on a stalled writer. Empty payload slices are skipped.
+  At most 128 nonempty slices reach each call. The session drops oversized
+  idle pools after success or SQL error. Dropping the connection also
+  releases the buffers. The owned API pays for the requested copies.

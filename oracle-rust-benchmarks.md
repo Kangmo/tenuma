@@ -1491,3 +1491,97 @@ The host is shared. This comparison alone cannot isolate cache costs.
 | 2–5 | B | 15.418 | 2.023 | 296,608 | 252,541 | 707,019 | +1.99% |
 | 44–47 | A | 12.542 | 1.755 | 341,838 | 283,604 | 946,487 | -1.18% |
 | 44–47 | B | 12.482 | 1.764 | 340,146 | 324,296 | 954,557 | +0.35% |
+
+## Pooled prepared batch replies, 2026-12-27
+
+M39ab2a compares the previous owned reply path at 728d127 with
+`Batch::execute_into`. Both use the same 600-request resident trace,
+SQL bytes, literal values and frozen Clang C binaries with full LTO,
+native tuning and profile optimization. This is a TPC-C-derived replay,
+not audited tpmC. SQL preparation includes routing each output to its
+worker. The execution timer includes starting the workers, first-use
+allocation, SQL formatting, gathering reply views and joining workers.
+It excludes the subsequent byte comparison. C prepares its application
+indexes first and emits its validation files after timing. It does not
+perform SQL formatting, undo or durable commit. Both implementations
+must reproduce all canonical reads and the final database. SQL also
+matches the old replies byte for byte. No plan or transaction is warmed
+on the timed dataset.
+
+Medians of 15 alternating pairs per configuration, CPUs 2, 2–3 and
+2–5. Paired change uses the median within-pair throughput ratio against
+the previous SQL executable. The new path won 84 of 90 pairs.
+
+| Seed | Workers | SQL prepare ms | SQL execute ms | Prepared SQL ops/s | C scan ops/s | Indexed C ops/s | Paired SQL change |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 24.053 | 3.552 | 168,940 | 239,574 | 1,216,829 | +9.96% |
+| A | 2 | 18.847 | 2.716 | 220,875 | 300,569 | 1,036,961 | +10.11% |
+| A | 4 | 13.666 | 1.502 | 399,377 | 265,771 | 724,816 | +16.78% |
+| B | 1 | 24.105 | 3.641 | 164,788 | 240,749 | 1,194,953 | +10.71% |
+| B | 2 | 18.748 | 2.734 | 219,475 | 281,153 | 1,027,656 | +10.83% |
+| B | 4 | 13.599 | 1.555 | 385,866 | 272,140 | 740,447 | +17.92% |
+
+The second pass interleaved two placements and used 15 pairs per
+configuration again. These are the four-worker results. The first group
+crosses an L3 boundary, the second shares L3. Both are on one physical
+NUMA node. The host denied access to hardware cache counters. Placement
+alone cannot identify the cause of a timing change.
+
+| CPUs | Seed | Prepared SQL ops/s | C scan ops/s | Indexed C ops/s | Paired SQL change |
+|---|---|---:|---:|---:|---:|
+| 2–5 | A | 398,525 | 264,972 | 739,577 | +18.32% |
+| 2–5 | B | 387,526 | 242,391 | 711,663 | +14.44% |
+| 44–47 | A | 412,661 | 309,204 | 948,851 | +19.45% |
+| 44–47 | B | 412,360 | 318,801 | 877,432 | +21.32% |
+
+### Allocation, copying and locks
+
+Run `tests/benchmark/tpcc/costs.sh` with the verified trace directory.
+Allocation counts below include growth calls. Requested bytes sum
+allocation requests including each new capacity, not peak live memory.
+The two mixed rows are seed A with 4,851 statements.
+
+| Execution | Previous calls | Current calls | Previous requested bytes | Current requested bytes |
+|---|---:|---:|---:|---:|
+| Mixed, one worker | 6,754 | 1,903 | 1,589,254 | 1,340,465 |
+| Mixed, four workers | 6,779 | 1,933 | 1,591,650 | 1,490,821 |
+| 16 × 1,024 rows projected, cold | 37 | 26 | 805,169 | 1,542,963 |
+| Same projection, reused storage | — | 18 | — | 17,329 |
+| Copy those replies to owned strings | — | 17 | — | 687,632 |
+
+The separate 1,024-statement write probe fell from 1,038 to 15 fresh
+allocations plus 13 growth calls. The prepared mix no longer allocates
+a String at each direct read or mutation. Stack attribution still shows
+802 allocation or growth calls under mutation code, 800 in scalar
+expressions and 200 in unique-key discovery. A separate five-pair
+`strace -f -k` run on CPUs 2–5 saw median private futex calls fall from
+23 to 6. Stacks led to allocator operations including thread teardown.
+Counts vary with scheduling. The remaining joins and the HA publication
+mutex have different purposes. No generated code was published inside
+the measured execution interval.
+
+A separate linker probe wrapped memcpy, memmove and memset and counted
+Rust zeroed allocations. It excludes inlined stores and internal libc
+copies. Before and after, one worker made 36,616 visible memcpy calls
+for 4,486,219 bytes, 891 memset calls for 4,458 bytes and ten zeroed
+allocations for 209,568 bytes. The 16 large SELECTs used a single
+20-byte memset, even on the old path. Reuse eliminated reply allocation
+without reducing these visible copies. Making the owned strings added
+18 visible memcpy calls for 687,608 bytes. The HA server instead sent
+the header, slices and separators with writev. A live fragmented-read
+test verified three 1,541,375-byte responses with short replies between
+them and observed 16 writev calls across the connection. This avoids
+the joined application buffer. It makes no claim about kernel copies.
+
+### Isolated timing checks
+
+At 1,024 rows, median nanoseconds per statement from 15 alternating
+pairs in the unmetered row runner on CPU 2 were 54,425 for the old
+projection, 55,460 cold, 54,450 reused and another 1,333 for an owned
+copy. The new cold buffer requests more total bytes as it grows. The
+first-row time was 35,063 versus 34,912 ns, which does not resolve I15
+against the earlier integer baseline. The large UPDATE was 55,350
+versus 57,801 ns. Across that run and two reruns on CPUs 2 and 44,
+paired cold projection time increased 1.04–3.46% and UPDATE time
+increased 4.11–4.77%. The 1,024 mixed write probe changed by less than
+0.2% each time. I16 tracks the two repeatable isolated regressions.

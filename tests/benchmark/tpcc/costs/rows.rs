@@ -3,7 +3,7 @@ use oracle_rust::{
     mlir::{format_result, select_rows},
     sql::{
         ast::{Statement, Value},
-        batch::Batch,
+        batch::{Batch, ReplyBuffers},
         exec_stmt,
         lexer::Lexer,
         parser::Parser,
@@ -58,19 +58,30 @@ fn mutations(
 }
 
 // Prepare one worker with repeated sites. Measure only execution, including
-// the worker's initial scratch and every owned SQL reply.
+// all output and scratch. Time reuse and final ownership separately.
 fn prepared_projection(store: &mut Store, size: usize, phase: &str, suffix: &str) {
     const STATEMENTS: usize = 16;
     let query = format!("select id,label from probe where qty>=0{suffix}");
     let statements: Vec<_> = (0..STATEMENTS).map(|_| parse(&query)).collect();
     let expected = exec_stmt(&statements[0], store);
     assert!(expected.contains("fixed width payload"));
+    let mut buffers = ReplyBuffers::default();
     let plan = Batch::prepare_executable(store, &statements, 1).unwrap();
     let sample = Sample::start(phase, size, STATEMENTS);
-    let replies = plan.execute().unwrap();
+    let replies = plan.execute_into(&mut buffers).unwrap();
     sample.finish();
     assert_eq!(replies.len(), STATEMENTS);
-    assert!(replies.iter().all(|reply| reply == &expected));
+    assert!(replies.iter().all(|reply| *reply == expected));
+    if suffix.is_empty() {
+        let plan = Batch::prepare_executable(store, &statements, 1).unwrap();
+        let sample = Sample::start("prepared_reuse", size, STATEMENTS);
+        let replies = plan.execute_into(&mut buffers).unwrap();
+        sample.finish();
+        let sample = Sample::start("materialize", size, STATEMENTS);
+        let owned: Vec<_> = replies.into_iter().map(str::to_owned).collect();
+        sample.finish();
+        assert_eq!(owned, vec![expected; STATEMENTS]);
+    }
 }
 
 // Include the first build against a fresh version. Both shapes have the
@@ -97,9 +108,10 @@ fn prepared_lookups(size: usize, repeats: usize, phase: &str) {
             ))
         })
         .collect();
+    let mut buffers = ReplyBuffers::default();
     let plan = Batch::prepare_executable(&mut store, &statements, 1).unwrap();
     let sample = Sample::start(phase, size, STATEMENTS);
-    let replies = plan.execute().unwrap();
+    let replies = plan.execute_into(&mut buffers).unwrap();
     sample.finish();
     assert_eq!(
         replies,
@@ -128,9 +140,10 @@ fn prepared_replies(size: usize) {
         ]);
     }
     assert_eq!(statements.len(), size);
+    let mut buffers = ReplyBuffers::default();
     let plan = Batch::prepare_executable(&mut store, &statements, 1).unwrap();
     let sample = Sample::start("prepared_replies", size, size);
-    let replies = plan.execute().unwrap();
+    let replies = plan.execute_into(&mut buffers).unwrap();
     sample.finish();
     assert_eq!(replies, expected);
     let rows = &store.db.table("probe").unwrap().rows;
@@ -152,9 +165,10 @@ fn prepared_updates(store: &mut Store, size: usize) {
     let updates: Vec<_> = (0..STATEMENTS)
         .map(|_| parse("update probe set qty=qty+1 where qty>=0"))
         .collect();
+    let mut buffers = ReplyBuffers::default();
     let plan = Batch::prepare_executable(store, &updates, 1).unwrap();
     let sample = Sample::start("prepared_update", size, STATEMENTS);
-    let replies = plan.execute().unwrap();
+    let replies = plan.execute_into(&mut buffers).unwrap();
     sample.finish();
     assert_eq!(replies, vec![format!("{size} rows updated"); STATEMENTS]);
     let rows = &store.db.table("probe").unwrap().rows;

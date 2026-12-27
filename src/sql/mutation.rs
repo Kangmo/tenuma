@@ -38,20 +38,36 @@ pub(super) enum Kind {
 }
 
 impl Kind {
-    pub(super) fn reply(self, count: usize) -> String {
+    fn parts(self, count: usize, buffer: &mut itoa::Buffer) -> (&str, &'static str) {
         let (single, plural) = match self {
             Self::Insert => ("1 row inserted", " rows inserted"),
             Self::Update => ("1 row updated", " rows updated"),
             Self::Delete => ("1 row deleted", " rows deleted"),
         };
         if count == 1 {
-            return single.to_owned();
+            ("", single)
+        } else {
+            (buffer.format(count), plural)
         }
+    }
+
+    pub(super) fn write_reply(
+        self,
+        count: usize,
+        out: &mut impl std::fmt::Write,
+    ) -> std::fmt::Result {
         let mut buffer = itoa::Buffer::new();
-        let digits = buffer.format(count);
-        let mut reply = String::with_capacity(digits.len() + plural.len());
+        let (digits, suffix) = self.parts(count, &mut buffer);
+        out.write_str(digits)?;
+        out.write_str(suffix)
+    }
+
+    pub(super) fn reply(self, count: usize) -> String {
+        let mut buffer = itoa::Buffer::new();
+        let (digits, suffix) = self.parts(count, &mut buffer);
+        let mut reply = String::with_capacity(digits.len() + suffix.len());
         reply.push_str(digits);
-        reply.push_str(plural);
+        reply.push_str(suffix);
         reply
     }
 }
@@ -265,17 +281,14 @@ impl<'a> Insert<'a> {
         kernel(Kind::Insert).map(|_| ())
     }
 
-    pub(super) fn execute(self, store: &mut Store) -> String {
+    pub(super) fn execute(self, store: &mut Store) -> Result<usize, String> {
         let target = store.db.table(self.name).expect("bound batch table");
         let mut indices = 0..self.rows.len();
         let mut frame = Frame::new(&store.db, target, &mut indices);
         frame.keys = self.keys;
         frame.inserted = self.rows;
-        if let Err(error) = frame.execute(Kind::Insert) {
-            return error;
-        }
-        let rows = frame.inserted;
-        insert_reply(publish_inserts(store, self.name, rows))
+        frame.execute(Kind::Insert)?;
+        publish_inserts(store, self.name, frame.inserted).map(|rows| rows.len())
     }
 }
 
@@ -290,6 +303,7 @@ pub(super) fn update(
     };
     Update::bind(target, name, assignments, condition, PreparedExpr::new)
         .execute(store, &mut Vec::new())
+        .map_or_else(|error| error, |count| Kind::Update.reply(count))
 }
 
 pub(super) struct Update<'a> {
@@ -329,7 +343,11 @@ impl<'a> Update<'a> {
         Ok(())
     }
 
-    pub(super) fn execute(self, store: &mut Store, replacements: &mut Vec<Replacement>) -> String {
+    pub(super) fn execute(
+        self,
+        store: &mut Store,
+        replacements: &mut Vec<Replacement>,
+    ) -> Result<usize, String> {
         replacements.clear();
         let Self {
             name,
@@ -338,7 +356,7 @@ impl<'a> Update<'a> {
             assignments,
         } = self;
         let Some(target) = store.db.version(name) else {
-            return format!("ORA-00942: table or view does not exist ({name})");
+            return Err(format!("ORA-00942: table or view does not exist ({name})"));
         };
         let mut keys = unique_keys(target);
         // The current version remains exclusively borrowed until publication.
@@ -377,9 +395,7 @@ impl<'a> Update<'a> {
             if use_cells {
                 frame.cells = Some(replacements);
             }
-            if let Err(e) = frame.execute(Kind::Update) {
-                return e;
-            }
+            frame.execute(Kind::Update)?;
             frame.changed
         };
         let count = if use_cells {
@@ -395,10 +411,8 @@ impl<'a> Update<'a> {
         if count > 0 {
             store.replace_rows(name, replacements);
         }
-        if let Err(e) = store.finish_statement() {
-            return storage_error(e);
-        }
-        Kind::Update.reply(count)
+        store.finish_statement().map_err(storage_error)?;
+        Ok(count)
     }
 }
 

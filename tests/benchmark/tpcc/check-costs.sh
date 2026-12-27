@@ -37,7 +37,7 @@ END {
         require_sample("batch-1",batch[i],"batch")
         require_sample("batch-4",batch[i],"batch")
     }
-    split("count project text format prepared_project prepared_first prepared_update prepared_dense prepared_groups prepared_replies update_none update_all update_one update_key", rows)
+    split("count project text format prepared_project prepared_reuse materialize prepared_first prepared_update prepared_dense prepared_groups prepared_replies update_none update_all update_one update_key", rows)
     for (i in rows)
         for (n=64; n<=1024; n*=4) require_sample("rows",rows[i],n)
 }' "${1:?expected profile log}"
@@ -90,10 +90,10 @@ awk '
 END { if (failed) exit 1 }
 ' "${1:?expected profile log}"
 
-# Each prepared query returns one owned string. Allow the first worker
+# Prepared queries use borrowed slices. Allow the first worker
 # scratch and normal statement bookkeeping, independent of matched rows.
 awk '
-/^COST phase=prepared_(project|first) .*meter=on/ {
+/^COST phase=prepared_(project|reuse|first) .*meter=on/ {
     for (i=2; i<=NF; ++i) {
         split($i, field, "=")
         values[field[1]] = field[2]
@@ -122,7 +122,7 @@ awk '
 END { if (failed) exit 1 }
 ' "${1:?expected profile log}"
 
-# Cold prepared point counts may allocate result strings and bounded
+# Cold prepared point counts may allocate worker storage and bounded
 # index buffers, never one allocation per distinct exact integer key.
 awk '
 /^COST phase=prepared_(dense|groups) .*meter=on/ {
@@ -138,7 +138,7 @@ awk '
 END { if (failed) exit 1 }
 ' "${1:?expected profile log}"
 
-# Prepared write replies need one owned buffer each. The initial worker
+# Prepared write replies share a worker buffer. The initial worker
 # allocations and geometric growth of row and undo buffers are separate.
 awk '
 /^COST phase=prepared_replies .*meter=on/ {
@@ -146,10 +146,33 @@ awk '
         split($i, field, "=")
         values[field[1]] = field[2]
     }
-    if (values["alloc"] > values["reps"] + 32 || values["realloc"] > 32) {
+    if (values["alloc"] > 32 || values["realloc"] > 32) {
         print "per-reply buffer growth", $0
         failed = 1
     }
 }
 END { if (failed) exit 1 }
+' "${1:?expected profile log}"
+
+# Once warmed, the same projection may allocate worker bookkeeping and
+# selection scratch. It must request less than a fresh copy of its output.
+awk '
+/^COST phase=(prepared_reuse|materialize) .*meter=on/ {
+    for (i=2; i<=NF; ++i) {
+        split($i, field, "=")
+        values[field[1]] = field[2]
+    }
+    size = values["size"]
+    if (values["phase"] == "prepared_reuse") warm[size] = values["bytes"]
+    else copied[size] = values["bytes"]
+}
+END {
+    for (size in warm) {
+        if (warm[size] + 0 >= copied[size] + 0) {
+            print "reused projection allocated a full payload", size, warm[size], copied[size]
+            failed = 1
+        }
+    }
+    if (failed) exit 1
+}
 ' "${1:?expected profile log}"

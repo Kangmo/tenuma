@@ -206,3 +206,9 @@ I3 and the reload portion of I5 concern the legacy JSON path. The HA service per
 - Cause under investigation. Wide integer admission adds a test to the numeric frame and projection, including repeated order comparisons. The contribution of each has not been isolated. Do not infer the cause from a timed sample alone.
 - Proposed solution. Count visits, conversions and copies in the buffer and cache rounds. Measure a typed ordering specialization with wide, mixed and NULL controls. Preserve exact integer comparison, ties and the complete output.
 - Resolved no. Track together with M39ab2 and M39ab3.
+
+## I16 — Cold projection and full-table update timing (M39ab2a)
+- Reproduce by alternating 15 unmetered costs.sh rows runs against 728d127 on CPU 2 or 44. At size 1,024 compare prepared_project, prepared_reuse and prepared_update with identical output checks. Three sets showed cold projection 1.04–3.46% slower and full-table update 4.11–4.77% slower.
+- Cause partially identified. The pooled cold projection grows a contiguous allocation and requests 1,542,963 cumulative bytes versus 805,169 previously. Warm execution requests 17,329. The update does not show comparable growth. Isolate the extra projection sample before UPDATE, code layout, row copies and replacement staging before attributing its timing.
+- Proposed solution. Measure fused projection, first-use reservation and warmed selection scratch separately. Compare an isolated update with the same preceding work and inspect the generated mutation calls. Preserve exact values and undo semantics.
+- Resolved no. Track with M39ab2b and M39ab3.

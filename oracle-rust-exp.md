@@ -558,3 +558,23 @@ use the existing SUM conversion to store an exact i64 when possible.
 The same logic covers ABS and integer negation. A zero divisor remains
 NULL in SQL. MIN modulo -1 is well-defined even though its quotient
 does not fit in i64.
+
+## M39ab2a — Borrowing output across a transaction
+
+A closure that captured a mutable pool could not return the SQL slices.
+Rust inferred a reborrow scoped to one FnMut invocation. An explicit
+argument carries the caller's lifetime through completion while the
+transaction remains local. Pass output storage separately from tables
+and the plan so it can survive publication and socket writes.
+
+Two pool tests initially failed at strict binding with ORA-02070.
+The direct projection pattern requires WHERE. Keep unfiltered queries
+in the general API comparison and use a matching predicate to exercise
+the fully prepared projection. Check which path ran before interpreting
+allocation results.
+
+A fixed allocation-count ceiling alone accepted an altered warm sample
+that requested a full payload. Growing one large buffer can copy the
+entire output while adding very few calls. Compare warm requested bytes
+against a separately metered owned copy of exactly the same replies.
+Track that sum separately from live memory and linker-visible copies.

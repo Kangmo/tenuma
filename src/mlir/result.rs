@@ -10,7 +10,46 @@ pub(crate) struct ReplyText {
     limit: usize,
 }
 
+impl Default for ReplyText {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
 impl ReplyText {
+    pub(crate) fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    pub(crate) fn capacity(&self) -> usize {
+        self.text.capacity()
+    }
+
+    pub(crate) fn reset(&mut self, limit: Option<usize>, hint: usize) -> fmt::Result {
+        self.text.clear();
+        self.limit = limit.unwrap_or(usize::MAX);
+        self.reserve(hint.min(self.limit))
+    }
+
+    fn reserve(&mut self, additional: usize) -> fmt::Result {
+        let len = self.text.len();
+        if additional > self.limit - len {
+            return Err(fmt::Error);
+        }
+        if additional > self.text.capacity() - len {
+            let target = self
+                .text
+                .capacity()
+                .saturating_mul(2)
+                .max(len + additional)
+                .min(self.limit);
+            self.text
+                .try_reserve_exact(target - len)
+                .map_err(|_| fmt::Error)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn new(limit: Option<usize>) -> Self {
         Self {
             text: String::new(),
@@ -38,10 +77,8 @@ impl ReplyText {
             .saturating_mul(FIELD_BYTES)
             .saturating_add(header)
             .min(MAX_RESERVE);
-        let initial = ("0 rows selected.\n".len() + reserve).min(self.limit);
-        self.text
-            .try_reserve_exact(initial)
-            .map_err(|_| fmt::Error)?;
+        let initial = "0 rows selected.\n".len() + reserve;
+        self.reserve(initial.min(self.limit - self.text.len()))?;
         if self.limit == usize::MAX {
             write_header(&mut self.text, cols, count)
         } else {
@@ -106,22 +143,7 @@ impl Write for ReplyText {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         #[cfg(test)]
         CHECKED_WRITES.set(CHECKED_WRITES.get() + 1);
-        let len = self.text.len();
-        if s.len() > self.limit - len {
-            return Err(fmt::Error);
-        }
-        if s.len() > self.text.capacity() - len {
-            // A normal String may double past the configured limit.
-            let target = self
-                .text
-                .capacity()
-                .saturating_mul(2)
-                .max(len + s.len())
-                .min(self.limit);
-            self.text
-                .try_reserve_exact(target - len)
-                .map_err(|_| fmt::Error)?;
-        }
+        self.reserve(s.len())?;
         self.text.push_str(s);
         Ok(())
     }

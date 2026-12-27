@@ -2,7 +2,13 @@ mod canonical;
 #[cfg(cost_probe)]
 mod costs;
 use oracle_rust::{
-    sql::{batch::Batch, exec_stmt, lexer::Lexer, parser::Parser, run_sql_with},
+    sql::{
+        batch::{Batch, ReplyBuffers},
+        exec_stmt,
+        lexer::Lexer,
+        parser::Parser,
+        run_sql_with,
+    },
     store::Store,
 };
 use std::{fs, time::Instant};
@@ -47,7 +53,8 @@ fn main() {
         "read count mismatch"
     );
     assert_eq!(sql.len(), WRITES + reads, "statement count mismatch");
-    let mut outputs = Vec::with_capacity(sql.len());
+    let mut buffers = ReplyBuffers::default();
+    let mut owned = Vec::new();
     let prepare_start = Instant::now();
     let workers = mode
         .strip_prefix("batch-")
@@ -82,17 +89,21 @@ fn main() {
     #[cfg(cost_probe)]
     let sample = costs::Sample::start("execute", sql.len(), 1);
     let start = Instant::now();
-    if let Some(plan) = batch {
-        outputs = plan.execute().unwrap();
-    } else if let Some(statements) = parsed.as_ref() {
-        for stmt in statements {
-            outputs.push(exec_stmt(stmt, &mut store));
-        }
+    let outputs = if let Some(plan) = batch {
+        plan.execute_into(&mut buffers).unwrap()
     } else {
-        for statement in &sql {
-            outputs.push(run_sql_with(statement, &mut store));
+        owned.reserve(sql.len());
+        if let Some(statements) = parsed.as_ref() {
+            for stmt in statements {
+                owned.push(exec_stmt(stmt, &mut store));
+            }
+        } else {
+            for statement in &sql {
+                owned.push(run_sql_with(statement, &mut store));
+            }
         }
-    }
+        owned.iter().map(String::as_str).collect()
+    };
     let elapsed = start.elapsed();
     #[cfg(cost_probe)]
     sample.finish();

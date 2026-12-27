@@ -280,13 +280,28 @@ Snapshots still require a private copy of a shared table on its first write.
 For [prepared execution measurements](oracle-rust-benchmarks.md#fully-prepared-execution-2026-12-27),
 use `Batch::prepare_executable(&mut store, &statements, workers)?`. It
 rejects any site requiring generic dispatch and compiles native paths
-before returning. Start the execution clock immediately before calling
-`plan.execute()?`. This single-use plan owns its literal inputs and
+before returning. Create a `sql::batch::ReplyBuffers::default()` once
+per caller. Start the execution clock immediately before calling
+`plan.execute_into(&mut buffers)?`. This single-use plan owns its literal inputs and
 borrows the store exclusively. It does not run a warm-up transaction.
 Row access, index construction, constraints, undo and SQL replies remain
 part of execution. Strict preparation accepts signed numeric literals
 in INSERT VALUES, including decimal exponents. An expression such as
 `-(3+2)` still requires the broader batch entry point used by HA.
+
+`execute_into` returns a vector of borrowed UTF-8 replies in SQL order.
+Each worker appends to a private buffer and records the end of each reply.
+The next call resets the lengths, leaving the allocations available for
+reuse. Finish reading the slices before borrowing the buffers again.
+Drop the pool to release retained capacity. Use `execute()` when the
+replies must outlive the pool. That API copies each reply to an owned
+String. The general batch path can also create temporary strings for
+statements that require runtime binding.
+
+The HA server reuses buffers within each connection, sends the slices
+with vectored writes and releases the pool if it would retain more than
+1 MiB between requests. This idle memory bound is separate from the
+configured payload limit. A new CLI invocation opens a new connection.
 
 Integer keys and projected cells with magnitude at least 2^53 retain
 their signed 64-bit values in the typed native path. These integers

@@ -329,12 +329,13 @@ impl<'a> Plan<'a> {
         Ok(rows)
     }
 
-    pub(crate) fn reply(self, store: &mut Store, selected: &mut Vec<usize>) -> String {
-        let mut text = ReplyText::new(store.reply_limit);
-        match self.run(store, selected, Output::Reply(&mut text)) {
-            Ok(()) => text.finish(),
-            Err(error) => error,
-        }
+    pub(crate) fn reply_into(
+        self,
+        store: &mut Store,
+        selected: &mut Vec<usize>,
+        text: &mut ReplyText,
+    ) -> Result<(), String> {
+        self.run(store, selected, Output::Reply(text))
     }
 
     fn run(

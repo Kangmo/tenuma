@@ -149,19 +149,26 @@ impl Session {
         }
         tx.store.reply_limit = Some(engine.limits.reply_bytes);
         let result = tx.apply(&stmt);
-        self.complete(engine, tx, explicit, result)
+        self.complete(engine, tx, explicit, result, String::len)
+            .unwrap_or_else(|error| error)
     }
 
-    pub fn batch(&mut self, body: &str, workers: usize, engine: &Engine) -> String {
+    pub fn batch<'r>(
+        &mut self,
+        body: &str,
+        workers: usize,
+        engine: &Engine,
+        buffers: &'r mut sql::batch::ReplyBuffers,
+    ) -> Result<Vec<&'r str>, String> {
         if self.aborted {
-            return "ORA-02091: transaction rolled back, issue ROLLBACK".into();
+            return Err("ORA-02091: transaction rolled back, issue ROLLBACK".into());
         }
         let explicit = self.transaction.is_some();
         let mut tx = self
             .transaction
             .take()
             .unwrap_or_else(|| Transaction::new(&engine.snapshot(), &mut self.lookups));
-        let result = (|| {
+        let result = (|buffers: &'r mut sql::batch::ReplyBuffers| {
             // Bound the number of parsed statements as well as the wire bytes.
             const MAX_STATEMENTS: usize = 16_384;
             let lines: Vec<_> = body
@@ -184,26 +191,29 @@ impl Session {
             let parsed = sql::batch::parse_batch(&lines, workers)?;
             tx.store.reply_limit = Some(engine.limits.reply_bytes);
             let plan = sql::batch::Batch::prepare(&mut tx.store, &parsed, workers)?;
-            let replies = plan.execute()?;
+            let replies = plan.execute_into(buffers)?;
             tx.dirty |= parsed
                 .iter()
                 .any(|s| !matches!(s, Statement::Select { .. }));
-            Ok(replies.join("\n"))
-        })();
-        self.complete(engine, tx, explicit, result)
+            Ok(replies)
+        })(buffers);
+        self.complete(engine, tx, explicit, result, |rows| {
+            super::wire::batch_len(rows)
+        })
     }
 
-    fn complete(
+    fn complete<T>(
         &mut self,
         engine: &Engine,
         tx: Transaction,
         explicit: bool,
-        result: Result<String, String>,
-    ) -> String {
+        result: Result<T, String>,
+        length: impl FnOnce(&T) -> usize,
+    ) -> Result<T, String> {
         // Reject before retaining the private transaction or publishing
         // an autocommit, even for operations with custom reply formats.
         let result = result.and_then(|reply| {
-            if reply.len() > engine.limits.reply_bytes {
+            if length(&reply) > engine.limits.reply_bytes {
                 Err(crate::mlir::REPLY_TOO_LARGE.into())
             } else {
                 Ok(reply)
@@ -212,15 +222,13 @@ impl Session {
         match result {
             Err(error) => {
                 self.aborted = explicit;
-                error
+                Err(error)
             }
             Ok(reply) if explicit => {
                 self.transaction = Some(tx);
-                reply
+                Ok(reply)
             }
-            Ok(reply) => tx
-                .finish(engine, &mut self.lookups)
-                .map_or_else(|e| e, |_| reply),
+            Ok(reply) => tx.finish(engine, &mut self.lookups).map(|_| reply),
         }
     }
 }

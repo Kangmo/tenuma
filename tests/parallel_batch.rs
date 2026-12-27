@@ -1,5 +1,11 @@
 use oracle_rust::{
-    sql::{ast::Statement, batch::Batch, lexer::Lexer, parser::Parser, run_sql_with},
+    sql::{
+        ast::Statement,
+        batch::{Batch, ReplyBuffers},
+        lexer::Lexer,
+        parser::Parser,
+        run_sql_with,
+    },
     store::Store,
 };
 
@@ -530,4 +536,91 @@ fn signed_inserts_rollback_across_workers_and_keep_arithmetic_unbound() {
         assert_eq!(run_sql_with(compound, &mut store), "1 row inserted");
         assert!(run_sql_with("select v from a where id=7", &mut store).contains("-5."));
     }
+}
+
+#[test]
+fn pooled_replies_follow_sql_order_across_worker_changes() {
+    let sql = [
+        "select v from b where id>=1",
+        "update a set v=7",
+        "select v from c where id=2",
+        "select v from a where id=1",
+        "insert into d values(2,3)",
+        "select count(*) from d where id>0",
+        "select v from b where id=1",
+    ];
+    let statements = sql.map(parse);
+    let mut reference = database();
+    let expected = sql.map(|s| run_sql_with(s, &mut reference));
+    let mut buffers = ReplyBuffers::default();
+    for n in [4, 1, 2, 4] {
+        let mut store = database();
+        let plan = Batch::prepare_executable(&mut store, &statements, n).unwrap();
+        assert_eq!(plan.execute_into(&mut buffers).unwrap(), expected);
+    }
+}
+
+#[test]
+fn pooled_shorter_text_after_growth_and_error_has_no_stale_bytes() {
+    let mut store = database();
+    let mut buffers = ReplyBuffers::default();
+    run_sql_with(
+        "create table t(id int primary key,v varchar2(9999))",
+        &mut store,
+    );
+    let text = "서울".repeat(700);
+    let insert = format!("insert into t values(1,'{text}'),(2,null),(3,'')");
+    assert_eq!(run_sql_with(&insert, &mut store), "3 rows inserted");
+    let all = [parse("select v from t where id>0")];
+    let result = Batch::prepare_executable(&mut store, &all, 1)
+        .unwrap()
+        .execute_into(&mut buffers)
+        .unwrap();
+    assert_eq!(result, [format!("3 rows selected.\nV\n{text}\nNULL\n\n")]);
+    let start = result[0].as_ptr();
+    let failed = [
+        "update a set v=0",
+        "update t set v='broken'",
+        "insert into t values(1,null)",
+    ]
+    .map(parse);
+    let error = Batch::prepare(&mut store, &failed, 2)
+        .unwrap()
+        .execute_into(&mut buffers)
+        .unwrap_err();
+    assert!(error.starts_with("ORA-00001"));
+    assert_eq!(
+        run_sql_with("select v from t", &mut store),
+        format!("3 rows selected.\nV\n{text}\nNULL\n\n")
+    );
+    let shorter = [parse("select v from a where id=1")];
+    let out = Batch::prepare_executable(&mut store, &shorter, 1)
+        .unwrap()
+        .execute_into(&mut buffers)
+        .unwrap();
+    assert_eq!(out, ["1 rows selected.\nV\n20.000000000000000\n"]);
+    assert_eq!(start, out[0].as_ptr());
+}
+
+#[test]
+fn pooled_generic_and_native_replies_match_owned_bytes() {
+    let statements = [
+        "insert into a values(7,-(3+2))",
+        "select count(*) from a",
+        "select v from b",
+    ]
+    .map(parse);
+    let mut store = database();
+    let expected = Batch::prepare(&mut store, &statements, 2)
+        .unwrap()
+        .execute()
+        .unwrap();
+    assert_eq!(expected[0], "1 row inserted");
+    let mut buffers = ReplyBuffers::default();
+    let mut store = database();
+    let result = Batch::prepare(&mut store, &statements, 2)
+        .unwrap()
+        .execute_into(&mut buffers)
+        .unwrap();
+    assert_eq!(result, expected);
 }
