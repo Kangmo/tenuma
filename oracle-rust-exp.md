@@ -303,3 +303,6 @@ Four workers trailed one for indexed C. Dense lookups shortened the 600-operatio
 
 ## M39a
 Point lookups had a hash probe yet cloned column metadata and operator trees. Bind projected offsets anew for each call and cache code by projection width. Keep numeric conversion identical to the previous standalone column kernel, including mixed values and NULL. Check schema changes explicitly.
+
+## M39b
+No unversioned ld.lld command was installed. The Clang driver selected the matching LLVMgold plugin automatically. Confirm the final CPU, O3 and instrumentation profile with verbose link output. Do not mix the available LLVM 18 linker with the LLVM 21 tools.

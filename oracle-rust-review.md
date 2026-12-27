@@ -760,3 +760,6 @@ Checked load → shape and key checks → schedule → five phases → result co
 
 ## M39a
 Traced exec_stmt → execute_select → select_rows → direct::scan → emitter → prepared numeric or typed predicate → slot projection → format_result. Only single-source numeric-lowerable conditions qualify. No subqueries, side effects or ambiguous join owners. COUNT(*) has a dedicated site and emits one row on zero hits. The unrolled column calls have bounds-checked loads with NULL for missing cells. The local frame owns the per-call slots and retains the source while the code runs. Width is checked before selecting one of 17 cache entries. Publication and leaf errors are surfaced without replay. Complex shapes continue through the general native pipeline.
+
+## M39b
+Verified profile generation, per-process output names, atomic training counters, llvm-profdata merge, Clang optimizer and LLVM plugin log. Timed executable excludes instrumentation. The same negative controls and ASan/UBSan runs passed.

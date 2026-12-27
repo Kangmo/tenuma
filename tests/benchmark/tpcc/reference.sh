@@ -5,12 +5,29 @@ src=$PWD/tests/benchmark/tpcc
 cd "${1:?expected trace directory}"
 export TMPDIR=$PWD
 flags=(-std=c17 -Wall -Wextra -Werror -pthread "$src/input.c" "$src/reference.c")
-gcc -O3 "${flags[@]}" -o reference
 verify() {
     timeout 15 "$@"
     cmp reads.expected reads.actual
     cmp final.expected final.actual
 }
+# Full LLVM optimization plus profile feedback from both verified modes.
+# Use atomic instrumentation counters for the multi-worker training run.
+opt=(-O3 -DNDEBUG -march=native -mtune=native -flto=full)
+clang --version >compiler.log
+llvm-profdata --version >>compiler.log
+clang "${opt[@]}" -fprofile-instr-generate -fprofile-update=atomic "${flags[@]}" -o training
+for method in scan indexed; do
+    LLVM_PROFILE_FILE="$method.profraw" verify ./training "$method" 4 >"$method.training.log"
+done
+llvm-profdata merge -o reference.profdata scan.profraw indexed.profraw
+llvm-profdata show reference.profdata >>compiler.log
+build=(clang "${opt[@]}" -fprofile-instr-use=reference.profdata "${flags[@]}" -o reference)
+printf '%q ' "${build[@]}" >>compiler.log
+echo >>compiler.log
+"${build[@]}" -v 2>>compiler.log || { tail -20 compiler.log >&2; exit 1; }
+grep -q 'clang version' compiler.log
+grep -q 'flto=full' compiler.log
+grep -q 'profile-instr-use=' compiler.log
 for method in scan indexed; do
     for workers in 1 2 4; do
         verify ./reference "$method" "$workers"
@@ -23,7 +40,7 @@ cp initial.tsv malformed/
 sed '1s/^N [0-9]*/N 0/' requests >malformed/requests
 if (cd malformed && timeout 15 ../reference indexed 4 2>district.log); then exit 1; fi
 grep -q "outside fixture bounds" malformed/district.log
-gcc -g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all \
+clang -g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all \
     "${flags[@]}" -o sanitized
 for method in scan indexed; do
     verify ./sanitized "$method" 4

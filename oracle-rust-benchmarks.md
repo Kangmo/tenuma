@@ -165,7 +165,7 @@ Pre-parsing removes only lexing and parsing from the timed interval.
 Both workloads are volatile and exclude transaction logging and replication.
 The C rate is a specialization target, not a DBMS product score or tpmC.
 
-From the repository root with GCC, pthreads, Rust and the sanitizers available,
+From the repository root with Clang, llvm-profdata, full LLVM LTO support, pthreads, Rust and the sanitizers available,
 run the following. Set trace to the fresh directory printed by check.sh.
 Choose allowed CPU lists via CPU, PAIR and QUAD when necessary.
 
@@ -195,3 +195,24 @@ The sum of five analytical query medians changed from 7.699 to 7.856 ms
 analytical outputs and nine final tables matched the original byte for byte.
 The 2,000 NewOrder reads fell from 345,045 to 123,038 allocations and from
 33,676,851 to 7,772,560 allocated bytes in the instrumented driver.
+
+### Fully optimized LLVM reference
+
+The earlier reference used GCC 15.2 at -O3. The current runner requires
+Clang. On this host Clang 21.1.8 and llvm-profdata 21.1.8 used
+`-O3 -DNDEBUG -march=native -mtune=native -flto=full` with LLVM profile
+feedback. Both verified four-worker modes trained on the same dataset.
+This favors specialization to this workload. The verbose link recorded
+the LLVM 21 plugin, znver2, O3 and the merged profile. compiler.log preserves
+the commands. Address and undefined-behavior instrumentation ran separately.
+
+| 11 paired rounds | 1 worker | 2 workers | 4 workers |
+|---|---:|---:|---:|
+| Clang C scan, operations/s | 255,081 | 360,736 | 284,772 |
+| Clang C indexed, operations/s | 1,456,594 | 1,325,946 | 918,764 |
+| SQL text at 734978e, operations/s | 14,750 | — | — |
+| Pre-parsed SQL at 734978e, operations/s | 21,879 | — | — |
+
+The one-worker indexed loop took 0.412 ms after 0.028 ms of preparation.
+Pre-parsed SQL took 27.424 ms after 19.467 ms of parsing. Every repetition
+passed the same output checks. SQL and C both ran with CPU affinity.

@@ -24,3 +24,5 @@
 - M38 reviewed worker synchronization, transaction equivalence, row offsets, integer limits, typed projection storage and negative controls. Both implementations passed ASan and UBSan.
 - 5bf7712 post-commit. Indexed benchmark sources and traced execute → all five operations → lookup, projection and order access. pthread_create invokes execute via its function pointer. No further defects found in the fixed fixture.
 - M39a reviewed specialized loop eligibility, projection width, slot rebinding, empty counts, mixed rows and native failure handling. The release and debug gates both passed, including 102 default tests and an additional release placement test.
+- 734978e post-commit. Indexed src and traced mlir.direct.scan through both code generation paths and the store. The cached site captures output width and projection positions only. No per-session pointer is retained.
+- M39b reviewed Clang profile flow and compiler logs. Timed and sanitizer binaries remain separate.
