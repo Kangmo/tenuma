@@ -2361,3 +2361,15 @@ a failed input or mismatched width exits before the next operation.
 No new unsafe access or unbounded input buffer was introduced.
 A reader predating QueryTail cannot load a view that stores that new
 variant. Upgrade both members before using extended compound paging.
+
+### f7352eb post-commit review, 2026-12-28
+
+Checked 26 graph roots and the actual macro arms and closures. Only
+general_rows dispatches to compound::execute. The transaction entry
+is Session::execute through tx.apply. A read retains sequence change
+tracking. Fetch drains at most the available rows and tests for a
+positive limit and a longer result before reading the tie cutoff.
+No old tag moved. The stored view and following synonym survived
+decode and byte comparison. Both generations read common views
+after kills. The new variant requires a compatible reader. No new
+defect found. Verified capture 87.
