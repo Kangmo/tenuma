@@ -1431,3 +1431,15 @@ generated function pointer remains live through its Arc. Neither the
 numeric ABI nor the provenance or length of its arguments changes.
 The diagnostic assembly check first found a call instruction in each
 of the two mutually exclusive branches. Each row takes at most one.
+
+### 4f76f99 post-commit review
+
+Reindexed src and checked all 27 traces including both callers of
+Prepared::evaluate and the bound, local and typed execution paths.
+The index associated unrelated Lane.get and Parser.next methods with
+the scalar. The actual accesses use checked slices and an iterator
+over the immutable compiled variable names. Rechecked slot resolution,
+ROWNUM, wide values, early exits and the Arc lifetime through Code::entry.
+Compared the two earlier helper calls with the direct generated entry in
+the release caller, also present in the live capture. No new correctness
+issue found. The historical update and formatting controls remain open.
