@@ -460,3 +460,7 @@ strings and use the current unmetered cost runner for borrowed output.
 - Test consuming each range in native execution order and dropping
   it before the next update while keeping the same backing allocation.
 - Resolved no. Both versions pass read, final state and recovery checks.
+- M39ac2i experiment. Immediate destruction through Vec::IntoIter
+  lost 0.62% with one worker and 0.74% with four against grouped
+  cleanup. No adoption. Separate shared expression ownership and
+  argument access from the cost of advancing the iterator.

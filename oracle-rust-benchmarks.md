@@ -3899,3 +3899,23 @@ physical node 0. Two containers on separate virtual NUMA nodes
 passed promotion, rejoin and failback. Dedicated guest reset tests
 covered open, staged and acknowledged writes. The host lacks a second
 physical NUMA node for a hardware locality comparison.
+
+### Releasing operands after each UPDATE
+
+I28 follow-up. Two isolated builds used the same Rust compiler,
+optimization level 2, one code generation unit and the same replay
+driver. The control retained the vector until worker exit. The
+experiment consumed a Vec::IntoIter in statement order, lending each
+prefix to the update and releasing it immediately afterwards. Both
+used the same number of backing vectors. Each worker count covered
+24 pairs on each seed and CPU placement with balanced execution
+order, yielding 384 verified executions across the two configurations.
+
+| Workers | Earlier release wins | Paired throughput change |
+|---:|---:|---:|
+| 1 | 35/96 | −0.62% |
+| 4 | 41/96 | −0.74% |
+
+The experiment did not recover the single-worker loss. Iterator
+advancement and drop timing changed together. This comparison cannot
+isolate either cost. The release implementation remains unchanged.

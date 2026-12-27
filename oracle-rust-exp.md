@@ -947,3 +947,13 @@ suppressed and prove rejection with an actual 64 KiB slot.
 - Lesson. Compare allocation, growth and free counts across phase
   boundaries. Measure full execution separately from instrumented
   table timings when object lifetimes change.
+
+### M39ac2i — Moving destruction earlier
+
+- Symptom. A faster group loop coincided with greater teardown time.
+- Cause under test. A consumed prefix could avoid a later cold pass
+  but also adds iterator work to every update.
+- Resolution. Kept grouped destruction after the early release
+  experiment lost at both one and four workers. I28 remains open.
+- Lesson. Check the projected gain in the full prepared interval.
+  Per-group timing cannot establish a benefit from moving a drop.

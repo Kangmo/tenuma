@@ -1578,3 +1578,7 @@ I23 review and remaining gaps
   regression (I28). Test release at last use within the worker buffer
   and compare to both controls on the same frozen traces. Require
   the result, rollback, memory and recovery gates before adoption.
+- M39ac2i COMPOSITION / PARTIAL. Verified the early release alternative
+  with 192 paired executions. It lost at both worker counts. Rejected.
+  EXISTS / GAP. Count shared template releases, argument storage and
+  lookup costs for the single worker before changing ownership again.
