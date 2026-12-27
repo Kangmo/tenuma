@@ -2208,3 +2208,24 @@ publish a prefix, and rollback of a later failure uses only applied
 undo entries. DELETE retains surviving rows in order. No new correctness
 defect found. I16 remains open for projection timing. The measured
 warehouse throughput gap persists. Capture 82 records the live release.
+
+### M39ac2p worker index lifetime, 2026-12-28
+
+- Checked Batch::compile, Worker::compile, the destination and rule queues,
+  Partition::take and drop. Strict binding excludes aliases through
+  synonyms, foreign references, generic execution and nested queries.
+  The generated boundary pops one rule entry before switching groups.
+  The first group starts before native entry. The final writable group
+  is cleared before returning success or an error to the coordinator.
+  Only scoped workers can bypass version checks. Unwinding discards
+  the partition. Its cache never enters the caller's store.
+- Rechecked lookup_index, probe_group, distinct_numeric_column, the
+  direct plan and the update and append paths. Slot changes still
+  invalidate key and ordering proofs. Append extends valid buckets,
+  promotes a grid or discards an unsupported index. A packed projection
+  always expires on a write. No borrowed positions outlive staging.
+  Empty weak tokens belong only to the current edit in a normal cache,
+  or to the one table in a scoped directory.
+- No unsafe alias, new index arithmetic or new publication ordering.
+  Arc::make_mut still honors readers, external weak handles, savepoints
+  and parent caches. Validation and applied-prefix undo are unchanged.

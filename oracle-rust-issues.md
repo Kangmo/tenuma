@@ -560,3 +560,21 @@ strings and use the current unmetered cost runner for borrowed output.
   The two copies differed by −0.88% at one worker and −0.48% at four.
   Treat that small difference as inconclusive. Recheck all-rejected
   scans (+0.79%) alongside actual writes. Root cause unresolved.
+
+### M39ac2p follow-up on I16 and warehouse timing
+
+- Reproduce with paired cost runs at 1,024 rows on CPUs 2 and 44.
+  Formatting alone cost 10.40% more while the reused projection took
+  5.52% less time. Formatting code did not change. The cause remains
+  unverified. Repeat with identical executables and fixture prefixes
+  before attributing a regression. Resolved no.
+- Run both frozen traces at one, two and four workers against
+  8cd1d61. Shorter indexed write times did not establish a total
+  throughput gain. The 900-statement worker often finished last.
+  Separate table-group costs, worker cleanup and scheduling variation
+  before altering worker assignment. Resolved no.
+- Rotate the eight table groups through each starting position and
+  replay HISTORY separately. Its 100 appends took 22.23 versus
+  21.73 µs, a paired 2.70% increase. HISTORY has no index to reuse.
+  Cause unknown. Check repeatability with matched append-only and
+  identical-binary controls before changing that path. Resolved no.

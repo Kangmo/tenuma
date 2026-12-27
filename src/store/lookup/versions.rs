@@ -94,10 +94,10 @@ fn cached_probes_create_tokens_only_for_new_versions() {
         assert!(!store.distinct_numeric_column("t", 0));
     }
     assert_eq!(PROBE_TOKENS.with(|n| n.get()), 2);
-    assert_eq!(store.lookups.0.len(), 2);
+    assert_eq!(store.lookups.indexes.len(), 2);
     store.rollback().unwrap();
     assert!(store.distinct_numeric_column("t", 0));
-    assert_eq!(store.lookups.0.len(), 1, "stale snapshot retained");
+    assert_eq!(store.lookups.indexes.len(), 1, "stale snapshot retained");
     assert_eq!(PROBE_TOKENS.with(|n| n.get()), 2);
     assert!(store.distinct_numeric_column("t", 1));
     assert_eq!(PROBE_TOKENS.with(|n| n.get()), 3);
@@ -123,8 +123,8 @@ fn group_order_proofs_are_bounded_and_version_local() {
     for group in 0..GROUPS {
         assert_eq!(run_sql_with(&first(group), &mut store), zero);
     }
-    assert_eq!(store.lookups.0.len(), 1);
-    assert_eq!(store.lookups.0[0].ordered.len(), 32);
+    assert_eq!(store.lookups.indexes.len(), 1);
+    assert_eq!(store.lookups.indexes[0].ordered.len(), 32);
 
     store.begin();
     let last = MIN_ROWS - 1;
@@ -132,14 +132,51 @@ fn group_order_proofs_are_bounded_and_version_local() {
     undo.changes
         .push(Replacement::Row(last, vec![Value::Int(0), Value::Int(-1)]));
     store.replace_rows(0, &mut undo);
-    assert!(store.lookups.0[0].ordered.is_empty());
+    assert!(store.lookups.indexes[0].ordered.is_empty());
     let negative = "1 rows selected.\nV\n-1.000000000000000\n";
     assert_eq!(run_sql_with(&first(0), &mut store), negative);
-    assert!(store.lookups.0[0].ordered.is_empty());
+    assert!(store.lookups.indexes[0].ordered.is_empty());
     store.rollback().unwrap();
     assert_eq!(run_sql_with(&first(0), &mut store), zero);
-    assert_eq!(store.lookups.0[0].ordered.len(), 1);
+    assert_eq!(store.lookups.indexes[0].ordered.len(), 1);
     // An external edit bypasses detach. The Weak version must still expire.
     store.db.table_mut("t").unwrap().rows[last][1] = Value::Int(-1);
     assert_eq!(run_sql_with(&first(0), &mut store), negative);
+}
+
+#[test]
+fn prepared_write_group_reuses_one_index_without_version_tokens() {
+    use crate::sql::batch::{parse_batch, Batch};
+    let mut store = fixture();
+    let statements = parse_batch(
+        &[
+            "select v from t where id=7",
+            "update t set v=v+1 where id=7",
+            "update t set v=v+1 where id=7",
+            "select v from t where id=7",
+        ],
+        1,
+    )
+    .unwrap();
+    for strict in [false, true] {
+        let observer = Arc::downgrade(store.db.version("t").unwrap());
+        let plan = if strict {
+            Batch::prepare_executable(&mut store, &statements, 1)
+        } else {
+            Batch::prepare(&mut store, &statements, 1)
+        }
+        .unwrap();
+        PROBE_TOKENS.set(0);
+        INDEX_BUILDS.set(0);
+        let replies = plan.execute().unwrap();
+        assert!(observer.upgrade().is_none());
+        assert_eq!(replies[1..3], ["1 row updated"; 2]);
+        let expected = if strict { 12 } else { 10 };
+        assert_eq!(
+            replies[3],
+            format!("1 rows selected.\nV\n{expected}.000000000000000\n")
+        );
+        assert_eq!(INDEX_BUILDS.get(), 1);
+        assert_eq!(PROBE_TOKENS.get(), usize::from(!strict), "strict={strict}");
+    }
 }

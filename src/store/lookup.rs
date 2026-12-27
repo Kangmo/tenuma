@@ -13,6 +13,7 @@ use std::sync::{Arc, Weak};
 
 #[cfg(test)]
 thread_local! {
+    static INDEX_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static PROBE_TOKENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -24,7 +25,12 @@ const MIN_PAIR_ROWS: usize = 8;
 const MAX_INDEXES: usize = 8;
 
 #[derive(Default)]
-pub(crate) struct Lookups(Vec<Index>);
+pub(crate) struct Lookups {
+    indexes: Vec<Index>,
+    // Strict batch workers own one table group at a time. All changes
+    // pass through replace_rows or append_rows before its next probe.
+    single_table: bool,
+}
 
 struct Packed {
     key: u64,
@@ -210,8 +216,15 @@ impl Probe {
 impl Lookups {
     /// A batch worker visits all statements for one table consecutively.
     /// Reuse the directory, but release the finished group's index data.
-    pub(crate) fn finish_group(&mut self) {
-        self.0.clear();
+    pub(crate) fn start_group(&mut self, single_table: bool) {
+        self.indexes.clear();
+        self.single_table = single_table;
+    }
+
+    pub(crate) fn release_group(&mut self) {
+        if self.single_table {
+            self.start_group(false);
+        }
     }
 
     // Release our own weak tokens before Arc::make_mut. Otherwise even
@@ -219,8 +232,8 @@ impl Lookups {
     // readers and tokens must still trigger normal copy-on-write behavior.
     fn detach(&mut self, table: &Arc<Table>, changes: &[Replacement]) -> bool {
         let mut detached = false;
-        self.0.retain_mut(|index| {
-            if index.version.as_ptr() != Arc::as_ptr(table) {
+        self.indexes.retain_mut(|index| {
+            if !self.single_table && index.version.as_ptr() != Arc::as_ptr(table) {
                 // Also discard any empty token left by an interrupted edit.
                 return index.version.strong_count() != 0;
             }
@@ -237,9 +250,11 @@ impl Lookups {
                     matches!(change, Replacement::Cell { column, .. } if *column != proof.column)
                 })
             });
-            index.version = Weak::new();
             index.packed = None;
-            detached = true;
+            if !self.single_table {
+                index.version = Weak::new();
+                detached = true;
+            }
             true
         });
         detached
@@ -248,11 +263,13 @@ impl Lookups {
     // No other lookup can run between detach and refresh. Only indexes
     // for this edit have empty tokens. Never adopt another version's keys.
     fn refresh(&mut self, table: &Arc<Table>, appended_from: Option<usize>) {
-        self.0.retain_mut(|index| {
+        self.indexes.retain_mut(|index| {
             if !index.version.ptr_eq(&Weak::new()) {
                 return true;
             }
-            index.version = Arc::downgrade(table);
+            if !self.single_table {
+                index.version = Arc::downgrade(table);
+            }
             appended_from.is_none_or(|start| index.append(table, start).is_some())
         });
     }
@@ -293,18 +310,19 @@ impl Lookups {
         // address reuse after a version expires. Comparing the two pointers
         // needs no temporary reference-count update on a hit.
         let version = Arc::as_ptr(table);
-        let indexes = &mut self.0;
+        let indexes = &mut self.indexes;
         // A sole token for the borrowed table is necessarily live. Keep
         // eager cleanup for mixed caches and for a change of version.
-        if indexes.len() > 1
-            || indexes
-                .first()
-                .is_some_and(|i| i.version.as_ptr() != version)
+        if !self.single_table
+            && (indexes.len() > 1
+                || indexes
+                    .first()
+                    .is_some_and(|i| i.version.as_ptr() != version))
         {
             indexes.retain(|index| index.version.strong_count() != 0);
         }
         let position = indexes.iter().position(|i| {
-            i.version.as_ptr() == version
+            (self.single_table || i.version.as_ptr() == version)
                 && i.column == column
                 && i.grid
                     .as_ref()
@@ -319,10 +337,17 @@ impl Lookups {
                     None => (None, Buckets::build(&table.rows, column)?),
                 };
             #[cfg(test)]
-            PROBE_TOKENS.with(|n| n.set(n.get() + 1));
+            INDEX_BUILDS.set(INDEX_BUILDS.get() + 1);
+            let version = if self.single_table {
+                Weak::new()
+            } else {
+                #[cfg(test)]
+                PROBE_TOKENS.set(PROBE_TOKENS.get() + 1);
+                Arc::downgrade(table)
+            };
             let new = Index {
                 grid,
-                version: Arc::downgrade(table),
+                version,
                 packed: None,
                 ordered: Vec::new(),
                 column,
@@ -391,7 +416,7 @@ impl Store {
     }
 
     pub(crate) fn append_rows(&mut self, name: &str, rows: Vec<Vec<Value>>) {
-        if self.lookups.0.is_empty() {
+        if self.lookups.indexes.is_empty() {
             if let Some(table) = self.db.table_mut(name) {
                 table.rows.extend(rows);
             }
@@ -403,7 +428,7 @@ impl Store {
         let start = table.rows.len();
         let detached = self.lookups.detach(table, &[]);
         self.db.table_mut(name).unwrap().rows.extend(rows);
-        if detached {
+        if detached || self.lookups.single_table {
             self.lookups
                 .refresh(self.db.version(name).unwrap(), Some(start));
         }
@@ -412,7 +437,7 @@ impl Store {
     pub(crate) fn replace_rows(&mut self, slot: usize, undo: &mut Undo) {
         let version = &mut self.db.tables[slot];
         let changes = &mut undo.changes[undo.applied..];
-        let detached = !self.lookups.0.is_empty() && self.lookups.detach(version, changes);
+        let detached = !self.lookups.indexes.is_empty() && self.lookups.detach(version, changes);
         let target = Arc::make_mut(version);
         for change in changes {
             change.swap(target);
@@ -477,7 +502,7 @@ mod tests {
         assert!(
             store
                 .lookups
-                .0
+                .indexes
                 .iter()
                 .any(|index| { index.column == 0 && index.buckets.len() == MIN_ROWS }),
             "missing resident key proof"
@@ -526,7 +551,7 @@ mod tests {
         }
         assert_eq!(lookup(&mut store, &probe), Some(&[17][..]));
         let bucket = |store: &mut Store| {
-            store.lookups.0[0]
+            store.lookups.indexes[0]
                 .buckets
                 .get(17f64.to_bits())
                 .unwrap()
@@ -541,7 +566,7 @@ mod tests {
         run_sql_with("insert into sample values(17,19)", &mut store);
         assert_eq!(lookup(&mut store, &probe), Some(&[17, MIN_ROWS][..]));
         run_sql_with("update sample set id=99 where id=17", &mut store);
-        assert!(store.lookups.0.is_empty());
+        assert!(store.lookups.indexes.is_empty());
         assert_eq!(lookup(&mut store, &probe), Some(&[][..]));
         run_sql_with("insert into sample values('mixed',0)", &mut store);
         assert_eq!(lookup(&mut store, &probe), None);

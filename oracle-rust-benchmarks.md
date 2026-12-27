@@ -4850,3 +4850,188 @@ The unmodified row driver showed the opposite projection result
 path was unchanged in source and the direction depends on the linked
 driver. Full updates improved in all five sequences and in the
 unmodified control. Retain the change for those repeated write gains.
+
+## Scoped worker indexes, 2026-12-28
+
+The handwritten C loop retains its STOCK cell locations while changing
+quantity, count and year-to-date totals. SQL instead removed and
+recreated a weak table reference for every surviving index. The strict
+batch binder already assigns each table to one uninterrupted group
+with a private index directory. Writable groups now retain compatible
+indexes until that group ends. The storage layer still checks external
+ownership on every write. No new memory fence or unsafe access.
+
+### Counted operations
+
+Two instrumented copies of the replay driver used thread-local counters
+and timed the replacement path, including key checks, copy-on-write,
+swaps, token operations and diagnostic overhead. Alternated the copies
+ten times per seed at one and four workers on CPUs 44–47, checking
+every result. All 80 processes recorded 1,800 replacement calls.
+Before the change, each trace dropped and recreated 1,900 weak tokens
+across updates and appends. Both counts fell to zero. At the replacement
+point no other strong or weak observers remained on this workload.
+The tests separately keep external readers alive.
+
+| Worker and seed | Statements | Replacements | Prior token pairs | Replacement µs before | Replacement µs after |
+|---|---:|---:|---:|---:|---:|
+| One worker A | 4,851 | 1,800 | 1,900 | 116.21 | 95.95 |
+| One worker B | 4,852 | 1,800 | 1,900 | 116.86 | 95.45 |
+| STOCK, both | 2,100 | 1,000 | 1,000 | 64.85 | 51.52 |
+| ITEM, both | 1,000 | 0 | 0 | 0 | 0 |
+| ORDERS, CUSTOMER, HISTORY, both | 900 | 300 | 500 | 27.39 | 23.80 |
+| DISTRICT, ORDER_LINE, WAREHOUSE A | 851 | 500 | 400 | 29.46 | 23.94 |
+| DISTRICT, ORDER_LINE, WAREHOUSE B | 852 | 500 | 400 | 29.37 | 23.69 |
+
+Medians of the full instrumented 900-statement worker rose from 680
+to 705 µs, while STOCK went from 649 to 645 µs. The timer covers
+only the native worker entry, excluding its final cleanup and the
+coordinator. Shorter replacements alone cannot establish a throughput
+gain. Use independent uninstrumented comparisons below.
+
+### Prepared warehouse throughput
+
+The comparison reused the two frozen 600-request traces and prior
+release at 8cd1d61. Rebuilt both reference binaries with Clang 21.1.8
+using -O3, native tuning, full LTO and profile feedback trained on
+the scan and indexed paths. Checked indexed execution with 1–16
+workers, ASan and UBSan, malformed inputs and the payment sensitivity
+control. Each SQL process checked every reply, canonical read and
+final table. Each C run checked the same reads and database state.
+The timing interval excludes preparation and includes worker launch
+and completion. This is the internal resident workload without
+durable commit or client transport. Rates are requests per second.
+
+Rotated all four binaries for 15 rounds per placement and worker
+count. The CPU is the first core of a consecutive set. Rates and
+times are independent medians. The change column compares paired
+SQL rates, so its sign can differ from a ratio of medians.
+
+| Seed | Workers | CPU | Prior SQL | Scoped SQL | Change | Wins | Prep ms | Execute ms | Scan C | Indexed C | C / SQL |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 198,571 | 217,236 | +2.15% | 10/15 | 26.114 | 2.762 | 187,814 | 964,837 | 4.44× |
+| A | 1 | 44 | 260,335 | 263,560 | +0.60% | 9/15 | 22.497 | 2.277 | 226,240 | 1,195,951 | 4.54× |
+| A | 2 | 2 | 285,032 | 287,221 | -1.38% | 4/15 | 21.001 | 2.089 | 245,194 | 816,643 | 2.84× |
+| A | 2 | 44 | 353,980 | 354,125 | -0.38% | 7/15 | 16.396 | 1.694 | 304,350 | 1,034,920 | 2.92× |
+| A | 4 | 2 | 365,233 | 405,103 | +10.26% | 9/15 | 15.392 | 1.481 | 231,762 | 658,865 | 1.63× |
+| A | 4 | 44 | 642,804 | 653,873 | -0.92% | 6/15 | 11.242 | 0.918 | 325,066 | 985,641 | 1.51× |
+| B | 1 | 2 | 185,379 | 197,058 | +0.61% | 8/15 | 28.501 | 3.045 | 157,726 | 828,804 | 4.21× |
+| B | 1 | 44 | 265,858 | 264,741 | -0.40% | 4/15 | 22.399 | 2.266 | 228,098 | 1,204,394 | 4.55× |
+| B | 2 | 2 | 303,936 | 286,442 | -3.93% | 4/15 | 20.347 | 2.095 | 280,545 | 868,282 | 3.03× |
+| B | 2 | 44 | 363,678 | 363,294 | -0.32% | 7/15 | 16.033 | 1.652 | 342,180 | 1,072,722 | 2.95× |
+| B | 4 | 2 | 357,756 | 403,346 | +25.26% | 11/15 | 15.401 | 1.488 | 259,680 | 687,228 | 1.70× |
+| B | 4 | 44 | 643,412 | 647,013 | -1.44% | 7/15 | 11.166 | 0.927 | 347,613 | 950,488 | 1.47× |
+
+Across 720 executions the paired median was −0.20% with 86 wins
+in 180 pairs. On four cores starting at CPU 2, individual seed
+medians moved +10.26% and +25.26%. On CPUs 44–47 they moved
+−0.92% and −1.44%. Both sets use distinct physical cores on node 0.
+There is no established overall improvement on the warehouse workload.
+
+### Row controls and overhead
+
+The allocation meter counted 1,744 allocations on both one-worker
+traces and 1,773 on both four-worker traces. The separate syscall
+trace saw 24 unmaps with one worker, and 92 or 88 calls including
+worker setup and synchronization with four. Standalone update controls
+made no syscalls in the measured loops.
+
+For 24 alternating pairs at size 1,024 across CPUs 2 and 44, the mixed
+prepared insert and update control took 0.67% less time (20 wins).
+The one-row point control took 4.18% less (21 wins), but it has no
+index. Prepared full updates took 0.37% less (13 wins). The standalone
+all-rejected case took 0.44% less (16 wins). Reused prepared projection
+fell by 5.52% while isolated formatting increased by 10.40%. The
+formatting implementation was unchanged. Keep I16 open.
+
+### Transaction and recovery coverage
+
+The strict prepared worker test proves exactly one index build across
+two reads and two writes, no internal version tokens, and invalidation
+of a live external weak handle. Its control uses one versioned index.
+A second test compares sorted first-row reads, changes to keys and
+payloads, appends, a late duplicate key failure and savepoint rollback
+on two 128-row tables with one and two workers. All 252 tests passed
+in each of debug and release, as did the mapped borrow check.
+
+The HA service calls Batch::prepare. Its recovery tests cover the
+versioned path. Both traces recovered their full replies and nine
+tables through the socket and mapped clients. The mapped client
+received only the 8-byte header on the socket for each recovered
+payload of 4,047,926 and 4,048,076 bytes. Publication fault tests,
+a physical node 0 run, a killed single Docker member, two virtual
+NUMA nodes with one container each, promotion, rejoin, failback,
+cold recovery and guest resets around publication all passed.
+The five analytical smoke queries completed. Multi-socket production
+qualification remains outstanding.
+
+### Same-binary control
+
+Checked byte equality of two copies of the previous prepared executable.
+Rotated both and the new executable over all six permutations four
+times per seed, placement and worker count. All 576 runs passed.
+The copy columns show median signed and median absolute differences
+between the two identical binaries. The new rate is compared against
+the arithmetic mean of the two prior rates within each triple.
+
+| Workers | First CPU | Triples | Copy difference | Absolute difference | Scoped change | Scoped wins |
+|---|---|---:|---:|---:|---:|---:|
+| 1 | 2 | 48 | +0.47% | 0.79% | -0.23% | 22 |
+| 1 | 44 | 48 | +0.55% | 0.70% | +0.01% | 25 |
+| 1 | Both | 96 | +0.55% | 0.72% | -0.02% | 47 |
+| 4 | 2 | 48 | -0.29% | 4.10% | -0.32% | 22 |
+| 4 | 44 | 48 | -0.90% | 2.54% | -0.04% | 24 |
+| 4 | Both | 96 | -0.70% | 2.86% | -0.18% | 46 |
+
+Neither the overall change nor the large initial gains on CPUs 2–5
+survived this control. The benefit established by the counters is
+less reference-count work in the mutation path.
+
+### Isolating the prepared table groups
+
+Split the actual workload by bound table name, retaining order within
+each group. Reused the replay parser, preparation, reply buffers,
+canonical reader and snapshot checker. Prepared one group at a time
+with one worker, timing only execute_into with a fresh reply buffer.
+Restored SQL order by ordinal outside the interval and checked every
+reply, read and final table together. Rotated the eight groups through
+all starting positions twice on each seed and CPU (2 and 44), reversing
+binary order for the second pass. The resulting 128 processes provided
+64 matched pairs per table. The extra batch boundaries and absence of
+concurrent workers make these diagnostics unsuitable for adding up
+into a warehouse throughput estimate.
+
+| Table | Statements | Prior µs | Scoped µs | Paired change | Wins |
+|---|---:|---:|---:|---:|---:|
+| STOCK | 2,100 | 572.29 | 543.60 | −3.62% | 64/64 |
+| ITEM | 1,000 | 331.86 | 334.32 | +0.43% | 28/64 |
+| ORDERS | 500 | 363.92 | 359.59 | −1.21% | 47/64 |
+| DISTRICT | 400 | 96.74 | 91.18 | −5.75% | 55/64 |
+| ORDER_LINE | 351 or 352 | 405.45 | 392.98 | −3.29% | 61/64 |
+| CUSTOMER | 300 | 205.61 | 204.27 | +0.07% | 30/64 |
+| HISTORY | 100 | 21.73 | 22.23 | +2.70% | 16/64 |
+| WAREHOUSE | 100 | 74.17 | 73.47 | −0.83% | 41/64 |
+
+Retain the scoped path for the repeated STOCK, DISTRICT and ORDER_LINE
+gains. HISTORY appends without an index. Recheck that small penalty
+with a separate append-only control before attributing it to ownership.
+
+### Index construction follow-up
+
+Instrumented Grid::build and the following single-column fallback in a
+separate optimized diagnostic copy. Used 12 verified processes per seed
+at one and four workers on CPUs 44–47. Measured each call before printing.
+Both seeds build three grids with a constant warehouse coordinate, discard
+the gathered integer pairs and reread the table for primary buckets.
+
+| Columns | Rows | Grid µs, one worker | Fallback µs | Grid µs, four workers | Fallback µs |
+|---|---:|---:|---:|---:|---:|
+| STOCK item and warehouse | 1,000 | 11.46 | 3.66 | 13.88 | 3.58 |
+| DISTRICT ID and warehouse | 10 | 0.36 | 0.10 | 0.55 | 0.13 |
+| ORDERS district and warehouse | 2,200 | 10.15 | 29.37 | 10.71 | 29.69 |
+
+For comparison, the successful ORDER_LINE grid over 11,000 rows
+took 197.36 and 167.57 µs. This measurement includes neither the
+first predicate nor formatting. The next construction experiment
+can reuse the already checked primary integers in the constant case.
+Keep the residual test on both columns.

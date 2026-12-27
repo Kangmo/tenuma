@@ -1053,3 +1053,15 @@ suppressed and prove rejection with an actual 64 KiB slot.
   Operation closures accept independent frame lifetimes. Keep the bound
   only on construction and execution. Return a row borrowed from the
   original table, independently of the mutable predicate borrow.
+
+### M39ac2p, 2026-12-28
+
+- The worker used a weak version token despite owning every mutation
+  of its current table. The shared lookup directory assumed it could
+  be called across arbitrary versions. Use the strict binder and
+  existing rule queue to bound the tokenless lifetime, keep copy-on-write
+  for outside observers and separately count builds and token creation.
+  Test real indexed data. The repeated point fixture has only one row.
+- The first live run in new scratch could not import transfer. The
+  fixture scripts call a sibling framing helper. Copy that dependency
+  too and resume at the interrupted live check.

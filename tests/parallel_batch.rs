@@ -789,3 +789,65 @@ fn prepared_set_ranges_follow_each_workers_table_order() {
         }
     }
 }
+
+#[test]
+fn prepared_indexes_follow_writes_across_groups_and_snapshot_rollback() {
+    use oracle_rust::sql::ast::Value;
+    let mut initial = Store::memory();
+    for (name, base) in [("a", 0), ("b", 500)] {
+        let ddl = format!("create table {name}(id int primary key, grp int, v int)");
+        assert!(run_sql_with(&ddl, &mut initial).contains("created"));
+        initial.db.table_mut(name).unwrap().rows = (0..128)
+            .map(|i| vec![Value::Int(i + base), Value::Int(1), Value::Int(i)])
+            .collect();
+    }
+    let first = "select v from a where grp=1 order by v fetch first 1 rows only";
+    let requests = [
+        first,
+        "select v from b where id=7",
+        "update a set v=-3 where id=127",
+        "update b set v=42 where id=507",
+        first,
+        "update a set id=300 where id=7",
+        "select v from a where id=7",
+        "select v from a where id=300",
+        "insert into a values(7,1,-9)",
+        "select v from b where id=507",
+        "select v from a where id=7",
+        first,
+    ];
+    let mut control = Store::memory();
+    control.db = initial.db.clone();
+    let expected = requests.map(|sql| run_sql_with(sql, &mut control));
+    assert!(expected.iter().all(|reply| !reply.starts_with("ORA-")));
+    assert!(expected[4].contains("-3."));
+    assert!(expected[11].contains("-9."));
+    let statements = requests.map(parse);
+    let mut failing = statements.to_vec();
+    failing.push(parse("insert into a values(300,1,0)"));
+    for workers in [1, 2] {
+        let mut store = Store::memory();
+        store.db = initial.db.clone();
+        store.begin();
+        store.savepoint("before");
+        for abort in [true, false] {
+            let batch = if abort { &failing[..] } else { &statements };
+            let result = Batch::prepare_executable(&mut store, batch, workers)
+                .unwrap()
+                .execute();
+            if abort {
+                assert!(result.unwrap_err().contains("ORA-00001"));
+            } else {
+                assert_eq!(result.unwrap(), expected);
+                assert!(store.rollback_to_savepoint("before"));
+            }
+            for name in ["a", "b"] {
+                let query = format!("select * from {name} order by id");
+                assert_eq!(
+                    run_sql_with(&query, &mut store),
+                    run_sql_with(&query, &mut initial)
+                );
+            }
+        }
+    }
+}

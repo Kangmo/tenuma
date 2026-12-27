@@ -1819,3 +1819,58 @@ results and times query receipt through consumption and ACK.
   projection faults change with prior lookups. Reuse eliminated those
   faults. I16 remains PARTIAL for linked-driver sensitivity. Check
   generated projection and formatting layout independently of DML.
+
+### M39ac2p — Worker index ownership
+
+1. Trace detach, refresh, copy-on-write and elapsed replacement time
+   per worker in a diagnostic copy on both frozen seeds. Compare C's
+   retained STOCK positions against the repeated SQL version checks.
+2. Test index lifetime, external readers, changed keys, append and
+   rollback through actual workers before specializing the cache.
+   Preserve the guarded path for general database access.
+3. Check token counts independently of timed release builds. Rotate
+   both prepared releases, indexed Clang and scan Clang. Validate all
+   replies and final rows, failed batches and durable recovery.
+
+#### Measured design and gap registry
+
+- EXISTS / HAVE. Both 600-request traces detach and reattach 1,900
+  tokens, including 1,000 on the STOCK lane. After detach, 1,800
+  replacements had no other strong or weak observer. The diagnostic
+  measured 61–64 µs in STOCK replacement including the timer.
+- COMPOSITION / GAP. Use the strict binder's table-local proof and
+  existing write-rule queue to scope indexes to each writable group.
+  Begin with an empty directory, invalidate affected keys and ordered
+  or packed proofs as before, extend valid indexes on append. Discard
+  scoped indexes on transition or exit, including failure. General
+  workers and read-only groups retain versioned tokens. Keep every
+  Arc::make_mut to honor snapshots and outside weak references.
+- COMPOSITION / GAP. Test zero worker token creation on actual indexed
+  hits, one and two workers, ordering, key moves, insertions, independent
+  table groups, abort, external Weak invalidation and rollback to savepoint.
+
+#### Production coverage after M39ac2p
+
+- COMPOSITION / PARTIAL. HA transaction.rs still uses Batch::prepare.
+  Its generic statements keep version checks. Prove eligibility per
+  genuinely bound group in this caller before extending the optimization.
+  Do not change supported SQL, automatically retry writes or reject an
+  otherwise accepted batch to gain eligibility. Require mixed native and
+  generic groups, array ordering, rollback and a killed-server replay.
+
+#### Gap Registry after M39ac2p
+
+- COMPOSITION / HAVE. Scoped index lifetime, external readers, undo,
+  append, two-table ordering, paired release and recovery controls.
+  Eliminated 1,900 drop and refresh pairs per trace. Isolated STOCK
+  won 64 of 64 pairs. No proven whole-workload throughput improvement.
+- EXISTS / PARTIAL. Recheck HISTORY (append only), I16 formatting,
+  worker cleanup and the remaining gap to indexed Clang. Confirm the
+  production binder's eligibility separately as described above.
+- M39ac2q COMPOSITION / GAP. In 48 diagnostic processes the second
+  grid coordinate was constant for STOCK, ORDERS by district and
+  DISTRICT. Reuse gathered exact primary keys for a dense ordered
+  run or grouped positions. Share Buckets::grouped and keep sparse,
+  invalid and mixed numeric fallbacks. Test duplicate positions,
+  signed zero, nonconstant appends, payload and key updates, rollback
+  and memory caps. Measure the complete build and prepared workload.

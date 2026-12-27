@@ -124,6 +124,14 @@ impl Context for Program {
 operations!(Program, Frame);
 
 impl Frame<'_, '_> {
+    fn start_group(&mut self) {
+        // Only the strict binder excludes generic statements. Its
+        // writable groups cannot replace a table outside the journal.
+        let scoped =
+            self.bindings.strict && self.bindings.rules.front().is_some_and(Option::is_some);
+        self.store.lookups.start_group(scoped);
+    }
+
     fn reply(&mut self, output: Result<(), String>) -> crate::jit_emitter::Eval {
         if let Err(error) = output.and_then(|_| self.replies.record(self.budget)) {
             self.error = Some(error);
@@ -143,6 +151,7 @@ impl Frame<'_, '_> {
 
 #[derive(Default)]
 struct Bindings<'a> {
+    strict: bool,
     // One entry per table group, including read-only boundaries.
     rules: VecDeque<Option<WriteRules>>,
     reads: VecDeque<Plan<'a>>,
@@ -184,6 +193,7 @@ impl<'a> Worker<'a> {
             })
             .sum();
         let mut bindings = Bindings {
+            strict,
             assignments: Vec::with_capacity(assignment_count),
             ..Bindings::default()
         };
@@ -195,8 +205,8 @@ impl<'a> Worker<'a> {
                 // Each table occurs in exactly one group. No projected
                 // value or undo entry borrows its candidate positions.
                 emitter.call(done, |frame: &mut Frame| {
-                    frame.store.lookups.finish_group();
                     frame.bindings.rules.pop_front();
+                    frame.start_group();
                     Ok(true)
                 });
             }
@@ -338,7 +348,9 @@ impl<'a> Worker<'a> {
             budget,
             error: None,
         };
+        frame.start_group();
         self.code.run(&mut frame);
+        frame.store.lookups.release_group();
         if super::native::tracing() {
             eprintln!(
                 "sql-native: batch bytes={} statements={}",
