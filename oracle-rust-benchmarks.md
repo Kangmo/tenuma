@@ -4572,3 +4572,88 @@ the cause of I27.
 The host Docker kill, virtual two-node promotion and cold restart,
 and guest reset checks passed. The host exposes only physical node 0.
 The five analytical queries completed without engine errors.
+
+## Grouped durable publication, 2026-12-28
+
+### Stage measurements
+
+Instrumented a private copy of 4afd55f at transaction execution, lock
+acquisition, encoding and writes, grouped fsync, temporary marker and
+rename plus root sync. Replayed A, B, B, A in order. Each replay used
+one, two and four clients and checked generation 402 and nine recovered
+tables at each client count. Times below are seconds, summed over
+400 sequential commits. The two hundred read requests, connection
+traffic and scheduling also contribute to wall time. Queued writers
+can wait concurrently, so their waits are excluded from the sums.
+
+| Trace and clients | SQL | Lock | Stage | Replicas | Marker | Root | Wall |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| First A, 4 | 1.462 | 0.236 | 0.716 | 5.078 | 2.594 | 2.581 | 13.518 |
+| First B, 4 | 1.367 | 0.363 | 0.769 | 8.100 | 4.051 | 3.838 | 19.250 |
+| Second B, 4 | 1.450 | 0.287 | 0.741 | 7.599 | 3.926 | 3.785 | 18.620 |
+| Second A, 4 | 1.399 | 0.289 | 0.741 | 6.760 | 3.451 | 3.322 | 16.688 |
+
+Five commits per workload needed replica directory syncs. Where names
+are established and CURRENT.next is newly created, its fsync can
+overlap the last group of replica file syncs. On a four-table update
+with 120 ms injected delays, the old live trace showed two successive
+calls of 134 and 128 ms. The grouped release traced overlapping calls
+of 129 and 137 ms, then rename. These injected durations test order
+only. The server still waits for root sync before acknowledging.
+
+### Resident control
+
+Used the two frozen 600-request traces and the existing four-way
+rotation, 15 rounds per placement. Timed execution of already prepared
+SQL separately from preparation. The two Clang controls used the same
+data and worker counts. All 720 outputs matched. The median paired
+change in the resident path was −0.33% with 80 wins in 180 pairs.
+No storage routines are on this timed path.
+
+| Trace | Workers | First CPU | Prior SQL/s | SQL/s | Paired | Wins | Prepare ms | Execute ms | Scan C/s | Indexed C/s | Indexed lead |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 269,464 | 269,149 | -0.62% | 4/15 | 22.431 | 2.229 | 219,385 | 1,206,324 | 4.48× |
+| A | 1 | 44 | 271,115 | 270,770 | -0.03% | 7/15 | 22.305 | 2.216 | 223,926 | 1,199,244 | 4.43× |
+| A | 2 | 2 | 368,748 | 364,886 | -1.15% | 2/15 | 16.174 | 1.644 | 300,916 | 1,038,938 | 2.85× |
+| A | 2 | 44 | 368,134 | 365,686 | -1.34% | 6/15 | 16.119 | 1.641 | 315,866 | 1,013,942 | 2.77× |
+| A | 4 | 2 | 576,404 | 575,833 | +0.87% | 8/15 | 12.079 | 1.042 | 262,297 | 715,644 | 1.24× |
+| A | 4 | 44 | 651,384 | 645,403 | -2.79% | 6/15 | 11.428 | 0.930 | 326,390 | 958,425 | 1.49× |
+| B | 1 | 2 | 218,483 | 234,592 | -0.21% | 7/15 | 27.004 | 2.558 | 196,420 | 1,057,634 | 4.51× |
+| B | 1 | 44 | 271,923 | 271,488 | +0.03% | 8/15 | 22.390 | 2.210 | 223,930 | 1,193,773 | 4.40× |
+| B | 2 | 2 | 368,969 | 369,244 | +0.26% | 9/15 | 16.196 | 1.625 | 301,522 | 1,027,010 | 2.78× |
+| B | 2 | 44 | 366,833 | 367,768 | +0.45% | 11/15 | 16.159 | 1.631 | 305,958 | 1,036,502 | 2.82× |
+| B | 4 | 2 | 462,941 | 331,340 | -2.44% | 6/15 | 17.828 | 1.811 | 263,439 | 671,288 | 2.03× |
+| B | 4 | 44 | 641,731 | 616,686 | -0.63% | 6/15 | 11.276 | 0.973 | 329,930 | 960,081 | 1.56× |
+
+### Untraced commit throughput
+
+Used identical optimized failover test drivers with the prior and
+grouped release servers. For each trace and each client count, start
+fresh, execute 400 writes and 200 reads, kill the primary, and check
+generation 402 and all nine tables. The first pass ran prior then
+grouped for A, grouped then prior for B. Reverse both comparisons in
+the second pass. Each cell measures a whole workload. Requests/s
+counts reads as well as writes. This is an internal warehouse replay,
+outside the scope of a published TPC-C score.
+
+| Trace | Clients | Prior/s | Grouped/s | Change | Prior p99 ms | Grouped p99 ms | Conflicts prior / grouped |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| primary | 1 | 45.97 | 57.58 | +25.3% | 43.2 | 37.0 | 0 / 0 |
+| primary | 2 | 45.65 | 56.88 | +24.6% | 84.7 | 67.7 | 0 / 0 |
+| primary | 4 | 45.15 | 55.85 | +23.7% | 156.0 | 134.2 | 0 / 0 |
+| second | 1 | 32.46 | 49.82 | +53.5% | 65.3 | 47.7 | 0 / 0 |
+| second | 2 | 31.13 | 40.70 | +30.7% | 143.0 | 92.7 | 0 / 0 |
+| second | 4 | 32.82 | 40.40 | +23.1% | 211.3 | 176.2 | 0 / 0 |
+| second-reverse | 1 | 33.27 | 40.81 | +22.7% | 58.1 | 48.5 | 0 / 0 |
+| second-reverse | 2 | 31.40 | 40.80 | +29.9% | 120.0 | 90.5 | 0 / 0 |
+| second-reverse | 4 | 32.41 | 40.74 | +25.7% | 216.4 | 176.2 | 0 / 0 |
+| primary-reverse | 1 | 33.12 | 41.09 | +24.1% | 62.7 | 48.5 | 0 / 0 |
+| primary-reverse | 2 | 32.47 | 41.64 | +28.2% | 117.8 | 87.2 | 0 / 0 |
+| primary-reverse | 4 | 32.87 | 41.50 | +26.3% | 215.5 | 164.5 | 0 / 0 |
+
+The grouped version won all 12 pairs, with a median throughput
+increase of **25.48%**. All 24 runs verified the committed rows after
+promotion and again after cold restart. Each kill interrupted an
+additional uncommitted warehouse update. The two storage latency
+regimes persisted. The 53.5% pair crossed regimes, so use the full
+distribution for context. These results apply to this host and storage.

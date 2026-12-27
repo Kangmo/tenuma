@@ -185,15 +185,17 @@ response and retained snapshots. SELECT, VALUES and INSERT RETURNING
 check growth while formatting. Other statement types may build their
 full message before the final size check.
 
-Each writer may also use up to nine temporary file sync threads and ten
+Each writer may also use up to ten temporary file sync threads and eleven
 file handles during publication, independently of the SQL worker budget.
 The writer waits for the whole group before syncing the next group.
 After the last file group, it syncs both replica directories concurrently
 on its first publication and whenever it creates a slot. This includes
 the first commit after restart or takeover, when inactive files may
 remain from an interrupted commit. Later overwrites open existing slots
-without creating names. Each changed file, the temporary manifest and
-the root directory after rename still sync on every commit.
+without creating names. On those overwrites a fresh CURRENT.next can
+sync alongside the last group of up to ten files. An existing temporary
+file keeps the sequential order. Rename waits for every required sync.
+The root directory still syncs after rename and before acknowledgement.
 
 Keep both replica directories private to the service. Never replace,
 rename or edit their files behind a running writer. If a helper cannot

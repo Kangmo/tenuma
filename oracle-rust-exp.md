@@ -1016,3 +1016,14 @@ suppressed and prove rejection with an actual 64 KiB slot.
 - Lesson. Check variable classification inside the timed phase
   separately from binding and verify that the same executable can
   serve multiple bindings without leaking column positions.
+
+### M40n, 2026-12-28
+
+- Slow four-client samples were absent from the earlier syscall trace.
+  Timing writer stages inside a disposable build found that the three
+  sync phases explained the additional wall time. The reverse run also
+  slowed on A. Avoid summing queue waits with the active writer.
+- A ten-file group was flushed before staging the marker. Delaying
+  the flush until the next data open lets four changed tables and the
+  catalog use the same final sync round as a new marker. The marker
+  may survive an error. Require promotion and cold recovery to ignore it.

@@ -67,8 +67,8 @@ fn sync_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 // Four changed tables and the catalog have ten files across both copies.
-// Bound both open handles and outstanding syncs for larger transactions.
-const MAX_PENDING_FILES: usize = 10;
+// The final group may also include one private publication marker.
+const MAX_REPLICA_FILES: usize = 10;
 
 struct PendingWrites {
     files: Vec<File>,
@@ -107,27 +107,41 @@ impl PendingWrites {
     }
 
     fn write(&mut self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        if self.files.len() == MAX_REPLICA_FILES {
+            self.flush()?;
+        }
         let mut file = self.open_slot(path)?;
         file.write_all(bytes)?;
         self.files.push(file);
-        if self.files.len() == MAX_PENDING_FILES {
-            self.flush()?;
-        }
         Ok(())
     }
 
-    fn finish(&mut self, replicas: &[PathBuf; 2]) -> io::Result<()> {
-        // Finish every file before syncing either directory. The directories
-        // are independent, but both must finish before staging CURRENT.
-        self.flush()?;
+    fn finish(&mut self, replicas: &[PathBuf; 2], temp: &Path, manifest: &[u8]) -> io::Result<()> {
+        // Recovery reads only CURRENT. For established slots, a fresh private
+        // marker can sync with the last group. Rename still waits for all.
         if !self.sync_directories {
-            return Ok(());
+            match self.open_with_flush(|| File::create_new(temp)) {
+                Ok(mut file) => {
+                    file.write_all(manifest)?;
+                    self.files.push(file);
+                    return self.flush();
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
         }
-        for dir in replicas {
-            let file = self.open_with_flush(|| File::open(dir))?;
-            self.files.push(file);
+
+        // New replica names need durable directory entries. Also finish all
+        // replicas before reusing a marker left by a previous publisher.
+        self.flush()?;
+        if self.sync_directories {
+            for dir in replicas {
+                let file = self.open_with_flush(|| File::open(dir))?;
+                self.files.push(file);
+            }
+            self.flush()?;
         }
-        self.flush()
+        sync_write(temp, manifest)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -137,7 +151,7 @@ impl PendingWrites {
     }
 }
 
-// A group holds either inactive files or replica directories. Join every
+// A group holds unpublished files or replica directories. Join every
 // started sync even on failure before returning to the publisher.
 fn sync_files(files: &[File]) -> io::Result<()> {
     let Some((first, rest)) = files.split_first() else {
@@ -310,10 +324,10 @@ impl Storage {
             generation,
             &bytes,
         )?;
-        pending.finish(&self.replicas)?;
         let crc = crc32fast::hash(&encode(&(magic, generation, blob))?);
         let temp = self.root.join("CURRENT.next");
-        sync_write(&temp, &encode(&(magic, generation, blob, crc))?)?;
+        let manifest = encode(&(magic, generation, blob, crc))?;
+        pending.finish(&self.replicas, &temp, &manifest)?;
         fs::rename(temp, self.root.join("CURRENT"))?;
         if previous.generation == 0 {
             sync_write(&self.root.join("initialized"), b"OR01")?;

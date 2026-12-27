@@ -1683,3 +1683,51 @@ verify byte-identical output in each case.
   Use in-process stage timing on the independent durable workload.
   Keep all publication barriers and transactional visibility unchanged.
   Physical dual-node placement and host-loss resilience remain open.
+
+### M40n — independent transaction publication, 2026-12-28
+
+- EXISTS / HAVE. Reuse the frozen independent requests, dependency
+  ordering, exact replies, old-snapshot reads, standby verification and
+  cold restart. A slow write delays later admissions. Do not add waits
+  together when their intervals overlap.
+- COMPOSITION / GAP. Measure queue delay, work before publication,
+  exclusive lock delay, encoding and staging, file sync groups, temporary
+  manifest and final rename plus root sync separately. Check the full
+  commit count and generations. Use release and diagnostic timing for
+  different purposes.
+- COMPOSITION / GAP. Use the measured dominant stages to choose a
+  change. Require fail-closed publication, crash-before-rename recovery,
+  acknowledged durability, two replica barriers, fresh and reused file
+  coverage, descriptor pressure and the same verified workload.
+
+#### M40n design after stage measurements
+
+Across the first slow B/4 run the writer spent 8.10 s syncing replicas,
+4.05 s staging and syncing CURRENT.next, and 3.84 s renaming and
+syncing the root in 19.25 s. Each of the last three operations is
+necessary. The final file sync group and a *new private* temporary
+manifest can run together if both replica directory entries are already
+durable. CURRENT alone decides visibility. Rename only after all syncs
+succeed. Keep the root barrier before acknowledgement. Never speculate
+on the first write after election, creation of any slot, or an existing
+temporary file. Retain the ordered path in those cases.
+
+- COMPOSITION / GAP. Flush each full group of ten before the next data
+  open. Include at most one extra descriptor and one extra sync helper
+  for the private manifest. Reuse open_with_flush and sync_files,
+  including exhaustion, join and error propagation.
+- COMPOSITION / GAP. Trace overlap on a full group and both completions
+  before rename. Inject replica EIO with a staged manifest and verify
+  unchanged CURRENT, promotion, stale temporary recovery and cold start.
+  Check reused names under the small descriptor budget.
+
+M40n COMPOSITION / HAVE for measured stage attribution, overlap of the
+final established group, low descriptor behavior and fail-closed
+publication. Live fault, standby, cold restart and guest power-loss
+checks passed. No change to snapshot visibility or the disk format.
+
+- I27 PARTIAL. Measure underlying device and filesystem variance on
+  deployment hardware. Preserve isolation and the final directory sync.
+- Production qualification GAP. A two-node guest verifies placement
+  and recovery logic. Independent physical NUMA nodes, loss of a host
+  and storage isolation need separate qualification.

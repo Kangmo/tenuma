@@ -2091,3 +2091,24 @@ One-shot evaluation still uses the current schema and no slot vector.
 The new test verifies separate bindings sharing an executable. No new
 correctness defect found. I16 and I27 remain open. Verified that the
 release in capture 79 matched the measured executable.
+
+### M40n pre-commit trace, 2026-12-28
+
+- Checked Session::batch and Transaction::finish through Engine::commit,
+  Storage::publish, write_table, write_pair, open_slot and finish. The
+  writer holds the publication lock across all groups. Before any
+  eleventh data open, the first ten must have synced successfully.
+  Only a newly created private marker can occupy slot eleven.
+- If a file open runs out of descriptors, open_with_flush synchronizes
+  and drops the current group before retrying. The retry cannot turn
+  an existing marker into a fresh one. A prior marker, first election
+  and new replica names preserve the original order. No change to the
+  trusted, private storage directory requirement.
+- On an encoding, write, open or sync error there is no rename.
+  sync_files joins all helpers even after error. Startup and promotion
+  read CURRENT, and a leftover CURRENT.next cannot publish itself.
+  A root sync failure after rename still has an uncertain outcome.
+- Checked the 12-table descriptor test, four-table traced group, two
+  independent processes, injected fault and exact cold contents. The
+  test reads an ASCII syscall trace at the offset saved after warm-up.
+  No production timing hooks or disk format changes.

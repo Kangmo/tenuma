@@ -722,14 +722,19 @@ fn check_descriptor_limit(limit: usize) {
         a.check(&format!("insert into t{i} values({i})"), "inserted");
     }
     a.check("commit", "Commit");
+    // First create the other slot, then publish with all names reusable.
+    for _ in 0..2 {
+        a.check("update t0 set id=id+1", "1 row updated");
+    }
     drop(primary);
     let mut cold = dir.start("1");
     let mut b = dir.primary("1", &mut cold);
-    b.check("status", "generation=2");
+    b.check("status", "generation=4");
     for i in 0..12 {
+        let expected = if i == 0 { 2 } else { i };
         assert_eq!(
             b.sql(&format!("select id from t{i}")),
-            format!("1 rows selected.\nID\n{i}.000000000000000\n")
+            format!("1 rows selected.\nID\n{expected}.000000000000000\n")
         );
     }
 }

@@ -18,6 +18,8 @@ fn publication_boundaries() {
         exercise(operation, target, published);
     }
     check_directory_overlap();
+    check_reused_manifest(false);
+    check_reused_manifest(true);
 }
 
 fn exercise(operation: &str, target: &str, published: bool) {
@@ -215,4 +217,85 @@ fn check_directory_trace(trace: &str, expect_sync: bool) {
     assert!(before.contains("<unfinished ...>"), "{trace}");
     assert!(before.contains("<... fsync resumed>"), "{trace}");
     assert_eq!(before.matches("(DELAYED)").count(), 2, "{trace}");
+}
+
+// Four changed tables and the catalog fill one ten-file replica group.
+fn stage_four(client: &mut Client, id: usize) {
+    client.check("begin", "Begin");
+    for table in ["t", "u", "v", "w"] {
+        if id == 1 {
+            client.check(&format!("create table {table}(id int)"), "created");
+        }
+        client.check(&format!("insert into {table} values({id})"), "inserted");
+    }
+}
+
+fn check_reused_manifest(fail_replica: bool) {
+    const SLOT: &str = "copy0/table-0.1";
+    let dir = Cluster::new("manifest-group");
+    {
+        let mut initial = dir.start("0");
+        let mut client = dir.primary("0", &mut initial);
+        for id in 1..=2 {
+            stage_four(&mut client, id);
+            client.check("commit", "Commit");
+        }
+    }
+    let root = dir.0.canonicalize().unwrap();
+    let mut writer = if fail_replica {
+        traced_writer(&root, "fsync:error=EIO:when=1", &[SLOT])
+    } else {
+        traced_writer(&root, "fsync:delay_enter=250ms", &[SLOT, "CURRENT.next"])
+    };
+    let mut client = dir.primary("0", &mut writer);
+    // Establish both directories after election. Slot 1 is next.
+    stage_four(&mut client, 3);
+    client.check("commit", "Commit");
+    let marker = root.join("CURRENT");
+    let previous = fs::read(&marker).unwrap();
+    let trace = root.join("trace");
+    let offset = fs::metadata(&trace).unwrap().len() as usize;
+    let mut standby = dir.standby_at(4);
+    stage_four(&mut client, 4);
+    if fail_replica {
+        client.expect_failed_commit(&mut writer);
+        verify_fault(&root, "fsync", SLOT);
+        assert_eq!(fs::read(&marker).unwrap(), previous);
+        assert!(!fs::read(root.join("CURRENT.next")).unwrap().is_empty());
+    } else {
+        client.check("commit", "Commit");
+        let calls = fs::read_to_string(&trace).unwrap();
+        let (before, _) = calls[offset..]
+            .split_once("rename(")
+            .expect("missing rename");
+        assert_eq!(before.matches("fsync(").count(), 2, "{before}");
+        assert!(before.contains("/copy0/table-0.1>") && before.contains("/CURRENT.next>"));
+        let second = before.rfind("fsync(").unwrap();
+        assert_eq!(
+            before[second..].matches("(DELAYED)").count(),
+            2,
+            "expected both syncs in flight before either finished: {before}"
+        );
+    }
+    drop(writer);
+    let mut promoted = dir.primary("1", &mut standby);
+    let count = if fail_replica { 3 } else { 4 };
+    promoted.check("status", &format!("generation={}", count + 1));
+    promoted.count(count);
+    // The new writer must also replace any orphaned private marker.
+    stage_four(&mut promoted, 5);
+    promoted.check("commit", "Commit");
+    drop(standby);
+    let mut cold = dir.start("0");
+    let mut recovered = dir.primary("0", &mut cold);
+    let mut ids = (1..=count).collect::<Vec<_>>();
+    ids.push(5);
+    let mut expected = format!("{} rows selected.\nID\n", ids.len());
+    for id in ids {
+        expected.push_str(&format!("{id}.000000000000000\n"));
+    }
+    for table in ["t", "u", "v", "w"] {
+        assert_eq!(recovered.sql(&format!("select id from {table}")), expected);
+    }
+    println!("PASS private manifest group fail_replica={fail_replica}");
 }

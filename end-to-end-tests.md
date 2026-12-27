@@ -127,3 +127,4 @@ The CLI has usage and startup, a local SQL session (line input, results/errors, 
 - [x] M39ac2k. Exercise local and shared preparation, mixed scalar exits and repeated row projections in both binary orders. Check release execution on both traces, independent commits, shared replies and failover.
 - [x] M39ac2l. Compare CLI source order, sort, holes, key and payload changes, rollback, split and appended keys with native paired probes. Check prepared, mapped client and recovery results.
 - [x] M39ac2m. Verify local and shared JIT binding for named, missing and row-number inputs. Check mixed-type projection, DML, cost and failover against both frozen traces.
+- [x] M40n. Overlap final replica and private manifest syncs on established slots. Check both returns before rename, staged failure, promotion, stale files, bounded descriptors, cold restart, timing and guest power loss.

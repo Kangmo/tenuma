@@ -528,3 +528,17 @@ strings and use the current unmetered cost runner for borrowed output.
   and root sync intervals took 70.1% and 69.6% of traced time.
   Capture stage durations inside the process over multiple sequences
   to identify slow samples without a syscall tracer.
+
+### I27 stage attribution in M40n
+
+- In a disposable instrumented build, replay A, B, B and A with
+  one, two and four clients each. Sum intervals for the 400 sequential
+  writers only. The first A/4 to B/4 change was +5.732 s wall and
+  +5.736 s across replica sync, temporary publication and root sync.
+  The second A/1 also slowed. Admission waits overlapped the writer.
+- Group the private temporary marker with the final replica syncs when
+  names are durable. This removes an ordered wait while preserving
+  every fsync and the rename boundary.
+- Resolved in part. The slow phase is identified. The cause of
+  variation within storage syncs and its generality across devices
+  remain open. Measure on the deployment storage before sizing.
