@@ -1,5 +1,9 @@
 # oracle-rust-plan.md — Oracle DBMS Server Rust Clone Milestone Plan
 
+Status as of 2026-12-27 (HEAD `bc6a05a`). Every milestone below is committed
+and green (`cargo test --release --lib`: 56/56). Open defects are tracked in
+`oracle-rust-issues.md`; mental-trace reviews in `oracle-rust-review.md`.
+
 ## Scope
 
 From-scratch Rust reimplementation of an Oracle Database server (23ai-compatible
@@ -10,47 +14,100 @@ symbol-rich setuid ELF), REA, and live runs of the reference tools (`sqlplus`,
 
 ## Milestones
 
-| # | Milestone | Deliverable | Verification |
-|---|-----------|-------------|--------------|
+| # | Milestone | Deliverable | Verification | Commit |
+|---|-----------|-------------|--------------|--------|
 | M0 | Scaffold | `Cargo.toml`, `src/main.rs`, `.gitignore`, `AGENTS.md`, `oracle-rust-req.md`, `oracle-rust-plan.md`, data home | `cargo build --release`; `oracle --help`; 3 tests green | `5f4e6a7` |
-| M1 | Server + SQL engine | TCP listener 1521, greeting emit, auth handshake, query exchange, full SQL engine, file store + journal | 4 unit tests green; raw TTC client round-trip verified | `10a5936` |
-| M2 | Auth + protocol | Username/password validation, bad-credential errors, credential table | error path covered by tests; checksum gap documented | `adb6a3f` |
+| M1 | Server + SQL engine | TCP listener 1521, TTC packet layer, auth handshake, query exchange, file store + journal | 4 unit tests green; raw TTC client round-trip verified | `10a5936` |
+| M2 | Auth + protocol | Username/password validation, bad-credential errors, credential table | error path covered by tests | `adb6a3f` |
 | M3 | Storage + transactions | Persistent data files, journaling, COMMIT/ROLLBACK semantics | restart-persistence + rollback tests green | `62e1f1e` |
-| M4 | Docs + RE | Design md files, RE evidence, generated ANTLR grammar compiles cleanly | `cargo test --release` 7/7 green; gen_antlr.sh emits parser+lexer | `62e1f1e` |
+| M4 | Docs + RE | Design docs, RE evidence, generated ANTLR grammar compiles cleanly | `cargo test --release` 7/7 green | `62e1f1e` |
 | M5 | MLIR-style IR executor | `src/mlir.rs` Scan/Filter/Project/Sort/Limit ops over store rows | exercised by dual_select/crud tests | `62e1f1e` |
-| M6 | Open-source parser interop | `sqlparser 0.64` `OracleDialect` as the SQL parser | `OracleDialect` unit tests; exec_stmt routes SELECT to MLIR | `62e1f1e` |
-| M7 | Multi-table JOIN | `FROM a JOIN b ON` support with `tables: Vec<String>` | new tests green; all 7 existing tests still pass | `99c1a35` |
-| M8 | LLVM/MLIM toolchain | clang+mlir built from source (`work/llvm-project`), antlr4 grammar compiles | `llvm-config --version` -> 24.0.0; `mlir-opt` present; native_pipeline works via dlopen | — |
-| M9 | Protocol parity (blocked) | Match sqlplus greeting checksum (ORA-12569) so the reference client interoperates | blocked — no CRC32 match in 271-byte reference login packet at any offset; multi-milestone | — |
-| M10 | SQL surface completion | Parser/executor gaps closed per Oracle 23ai SQLRF: LIKE/ESCAPE, IN/NOT IN, BETWEEN, IS [NOT] NULL, NOT, AND/OR eval, GROUP BY + HAVING + COUNT/SUM/AVG/MIN/MAX, DISTINCT, UNION/UNION ALL/INTERSECT/MINUS/EXCEPT, DATE/TIMESTAMP types + literals, FOR UPDATE (parse), ORDER BY by name/multi-col; fix latent parser plumbing (Punct vs Op for `( ) , =`, `*`/`/` ops), SELECT *, INSERT column lists, parse_col tycode chain | new surface tests green; all prior tests green | `1637047` |
-
+| M6 | Open-source parser interop | `sqlparser` `OracleDialect` as the SQL parser (test-only use retained) | `OracleDialect` unit tests | `62e1f1e` |
+| M7 | Multi-table JOIN | `FROM a JOIN b ON` support | new tests green; all prior tests pass | `99c1a35` |
+| M8 | LLVM/MLIR toolchain | clang+mlir built from source (`work/llvm-project`); native pipeline via dlopen | `llvm-config --version` -> 24.0.0; `mlir-opt` present | — |
+| M9 | Protocol parity (open) | TNS checksums (`nsck16`) + `nsgetaddr` ACCEPT body; client-first, no greeting | both checksums pass in sqlplus; remaining blocker `ORA-12561` (`nsevSetNT`) — issue I1 | `ce1a556` |
+| M10 | SQL surface completion | LIKE/ESCAPE, IN, BETWEEN, IS [NOT] NULL, GROUP BY/HAVING, aggregates, set ops, DATE/TIMESTAMP literals, FOR UPDATE (parse) | new surface tests green; all prior tests green | `1637047` |
+| M11a | Correctness traps + core functions | CASE/DECODE/CAST/binds/quoted ids; silent-NULL/Empty traps fixed | tests green | `7097374` |
+| M11b | Subqueries, derived tables, CTEs | scalar/`IN`/`EXISTS` subqueries, FROM-subqueries, `WITH` | tests green | `9641b59` |
+| M11c | Window functions, ROWNUM, FETCH FIRST | window functions, ROWNUM, `WITH TIES` / OFFSET | tests green | `3e3312e` |
+| M11d | MERGE, INSERT ... SELECT | MERGE (UPDATE/DELETE/INSERT arms), INSERT ... SELECT | tests green | `ad64421` |
+| M11e | General ON, multi-column USING | arbitrary boolean ON expressions, multi-column USING | tests green | `8fad2a9` |
+| M11f | CREATE TABLE constraints | parse and enforce constraints on DML | tests green | `0568318` |
+| M11g | CREATE INDEX | multi-column and UNIQUE indexes (metadata only) | tests green | `a34f3d1` |
+| M11h | Aggregates, NULL ordering | DISTINCT aggregates, STDDEV/VARIANCE, NULLS FIRST/LAST, IS DISTINCT FROM, `%` / `**` | tests green | `39e7ecc` |
+| M11i | DDL completion | TRUNCATE, CREATE TABLE AS SELECT, ALTER DROP/MODIFY, DROP IF EXISTS | tests green | `74d1fe9` |
+| M11j | Compounds, views, SAVEPOINT | parenthesized compounds, NATURAL JOIN, views, SAVEPOINT | tests green | `f438fc2` |
+| M11k | Quantified comparisons, functions | ANY/ALL, MEDIAN/LISTAGG, EXTRACT/ADD_MONTHS/MONTHS_BETWEEN/TRANSLATE, INSERT ... RETURNING | tests green | `9c7c897` |
+| M11l | Sequences, REGEXP, no-ops | NEXTVAL/CURRVAL, REGEXP_*, standalone VALUES, N'' literals, GRANT/REVOKE/COMMENT/SET TRANSACTION | tests green | `ad6bc10` |
+| M12 | PL/SQL interpreter | anonymous blocks, procedures/functions, cursors, exceptions | tests green | `8f93fe0` |
+| M13 | Expression MLIR | shared SQL + PL/SQL expression lowering + interpreter | 35/35 green | `9763fa7` |
+| M14 | x86-64 JIT | native machine code for numeric/boolean expressions | 36/36 green | `b1d0990` |
+| M15 | PL/SQL statement codegen | PL/SQL MIR + x86-64 emission for numeric blocks, interpreter fallback | 41/41 green | `b394377` |
+| Bench | TPC-H / TPC-C harnesses | Q1/Q5/Q6/Q12/Q22 and 5 TPC-C transaction types with timing reports | all queries ok; TPC-C 600/600 | `0dddcb1` |
+| M16 | PL/SQL CASE + codegen | searched/simple CASE, MLIR + x86-64; loop end-block fall-through fix | 47/47 green | `b2691fe` |
+| M17a | Multi-table DML | INSERT ALL/FIRST, UPDATE ... FROM, DELETE ... USING | tests green | `b2f71e2` |
+| M17b | Grouping constructs | GROUPING SETS / ROLLUP / CUBE, FETCH FIRST PERCENT, SAMPLE | tests green | `c9b2667` |
+| M17c | Hierarchical / pivot | CONNECT BY (PRIOR, START WITH, NOCYCLE, LEVEL), PIVOT / UNPIVOT | tests green | `5478965` |
+| M17d | DDL objects | CREATE/DROP SYNONYM, CREATE/DROP TYPE, ALTER TABLE RENAME [COLUMN] | tests green | `851a691` |
+| M17e | Date + aggregate functions | NEXT_DAY, LAST_DAY, CONVERT, XMLAGG, CORR, REGR_* | tests green | `4214e51` |
+| M17f | Derived tables, MODEL, errors | LATERAL / TABLE(), limited MODEL, DATE literal validation, ORA-00900 fallbacks | 56/56 green | `455fc84` |
+| Bench refresh | Benchmarks after M17 | re-measured TPC-H / TPC-C after M17a–f | TPC-H all ok (sum of medians ≈ 2163 ms); TPC-C 600/600 (7.91 txn/s) | `e3e09c7` |
+| Docs | Naming correction | `ooo-*` → `subject-*` → `oracle-rust-*` (actual subject); rule 10 pinned | comment/doc-only | `aac8439`, `bc6a05a` |
 
 ## Inter-milestone dependencies
 
-- M1 needs the `oracle` CLI arg contract (captured in `work/notes/`).
-- M2 needs the reference SQL surface (symbols + strings + strings of sqlplus errors).
-- M3 needs TNS packet layout from `tnslsnr`/`oracle` strings and `sqlplus` runs.
-- M4 needs the reference data-file layout observed by running the reference server.
+- M11a–l build on the M10 parser/executor; M12 PL/SQL builds on the M10
+  expression evaluator; M13 unifies SQL and PL/SQL expression evaluation
+  behind one MLIR lowering, M14/M15/M16 add machine-code generation on top.
+- M17a–f are gap-driven: every item was verified missing against
+  `oracle-rust-sql-gaps.md` before implementation.
+- Benchmarks run on the M17f engine; numbers in `work/tpch/results.md` and
+  `work/tpcc/results.md` are dated to engine commit `4214e51` / refreshed
+  in `e3e09c7`.
 
 ## Design decisions recorded
 
-1. Start from the **free 23ai RPM** (downloaded, sha256 below) because it is the
-   supported no-license Linux server binary; the Rust build targets the same
-   SQL surface (`sqlplus`-visible behavior), not the proprietary internals.
-2. `oracle` binary name and `sqlplus`/`tnslsnr` sibling layout are preserved as
-   observed; the Rust build emits `oracle` (server) and reuses `sqlplus`-style CLI
-   verbs where the reference does.
-3. Parser and storage are written from scratch in Rust (no `sqlparser`, no SQLite)
-   so the clone is genuinely rebuilt, not a wrapper.
+1. Start from the **free 23ai RPM** (downloaded, sha256 in `oracle-rust-req.md`)
+   because it is the supported no-license Linux server binary; the Rust
+   build targets the same SQL surface (`sqlplus`-visible behavior), not the
+   proprietary internals.
+2. `oracle` binary name and `sqlplus`/`tnslsnr` sibling layout are preserved
+   as observed; the Rust build emits `oracle` (server) and reuses
+   `sqlplus`-style CLI verbs where the reference does.
+3. Parser, executor, and storage are written from scratch in Rust (no
+   `sqlparser` in the execution path, no SQLite) so the clone is genuinely
+   rebuilt, not a wrapper.
 4. REA evidence goes to `work/rea-evidence/`; symbol/disassembly facts to
    `work/notes/`; both recorded in `oracle-rust-exp.md`.
+5. SQL and PL/SQL share one expression MLIR; native code generation is
+   best-effort with exact interpreter fallback — a block that cannot be
+   compiled still runs correctly.
+6. Benchmarks are teaching-clone harnesses with documented adaptations
+   (nested-loop joins, ISO-text dates, no PK/FK on fact tables), not
+   canonical TPC runs. Quote results only with those caveats.
 
 ## Risks / open questions
 
-1. Oracle is setuid/setgid and expects an `oracle` OS user, `$ORACLE_HOME`,
-   `sid`/`dbname` resolution, and tunables (memory, threads, processes) at first run;
-   capture a clean first-run transcript before M3.
-2. Full protocol parity (TDS/TCX, object support, RMAN, PL/SQL) is out of scope for
-   this milestone set; scope is the `sqlplus` SQL surface + listener.
-3. Data home path: run the Rust server from `work/dbms-data/` so no system dirs are
-   touched.
+1. **sqlplus interop remains blocked** at `ORA-12561` (`nsevSetNT`) after
+   checksums and ACCEPT body were solved — see issue I1. Until it closes,
+   only the from-scratch raw client can talk to the server.
+2. **Join performance**: nested-loop joins dominate TPC-H Q5 (≈1.9 s of the
+   2.16 s total). Hash/merge join strategies are the main performance lever.
+3. **No concurrency**: single-user engine; `FOR UPDATE` is a parsed no-op,
+   commits happen per statement. Multi-user use needs a locking design.
+4. **Dates are ISO text**, not a date value type (issue I4); **indexes are
+   metadata only** and table-level constraints are not persisted (issue I5).
+5. The reference server cannot be run in this environment (no `oracle` OS
+   user / root), so ground truth comes from extracted binaries, strings,
+   and packet captures.
+
+## Next milestones (proposed, not committed)
+
+| # | Milestone | Target | Blocking issues |
+|---|-----------|--------|-----------------|
+| M18 | sqlplus interop | trace `nsevSetNT` client event-state setup; accept a real `sqlplus` login | I1 |
+| M19 | Real DATE/TIMESTAMP type | date value type, arithmetic, `TO_DATE`/`TO_CHAR` formats | I4 |
+| M20 | Indexes + constraint persistence | B-tree/hash indexes, persist table-level constraints | I5 |
+| M21 | PL/SQL depth | packages, records/collections, dynamic SQL, parameterized cursors | I7 |
+| M22 | Concurrency | locking, real `FOR UPDATE`, transaction isolation | — |
+| M23 | Join strategies + re-benchmark | hash/merge joins; re-run TPC-H/TPC-C at larger scale | — |

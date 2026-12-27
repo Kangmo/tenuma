@@ -49,3 +49,17 @@ recursive compound queries), store (DATE tycode 3, parse_col field-consumption
 fix, phantom-group decode fix). 7 defects found and fixed during desk-check and
 the test loop (oracle-rust-review.md M10 ledger). 16/16 tests green. Grounded in the
 Oracle 23ai SQL Language Reference (SELECT / Conditions / Set Operators).
+
+## 2026-12-27 — M11–M17, benchmarks, docs refresh
+
+M11a–l (correctness traps, subqueries/CTEs, window functions, MERGE,
+constraints, indexes, DDL completion, ANY/ALL, sequences, REGEXP_*),
+M12 PL/SQL interpreter, M13 expression MLIR, M14 x86-64 JIT,
+M15 PL/SQL statement codegen, M16 PL/SQL CASE, TPC-H/TPC-C harnesses
+(Q1/Q5/Q6/Q12/Q22 all ok; TPC-C 600/600), M17a–f SQL gap closure
+(INSERT ALL/FIRST, grouping sets, CONNECT BY, PIVOT/UNPIVOT, SYNONYM/
+TYPE, date/aggregate functions, LATERAL/TABLE(), limited MODEL,
+ORA-00900 fallbacks), and doc naming corrected to `oracle-rust-*`.
+56/56 tests green. Then `oracle-rust-req.md` and `oracle-rust-plan.md`
+rewritten to the M17 state, `oracle-rust-issues.md` created (9 open
+issues, I1–I9), and `oracle-rust-handoff.md` written for the CTO.

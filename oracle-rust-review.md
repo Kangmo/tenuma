@@ -669,3 +669,25 @@ Mental trace:
   `graphify-out/` (generated) and `work/` (scratch) untouched.
   Comment/doc-only change — no code logic touched, 56/56 suite
   unaffected.
+
+## Docs refresh: req / plan / issues / CTO handoff (2026-12-27)
+
+- Desk-check before writing: req still said "verify sha256 on next
+  pass" (confirmed in `oracle-rust-exp.md`) and "greeting emit"
+  (superseded by M9 client-first framing); plan stopped at M10 while
+  M11a–M17f and both benchmark runs were already committed. Both
+  rewritten against `git log`, the gaps audits, and the bench
+  results files.
+- Verified against source before stating: `sqlparser` is used only
+  by one `mlir.rs` test; `SET TRANSACTION` is a `NoOp` success;
+  `eval_call`'s default arm still returns `Value::Null` (issue I8);
+  DECODE/NULLIF/NVL2/FLOOR/CEIL/LPAD/RPAD/INSTR/REPLACE/
+  GREATEST/LEAST/CHR/TO_CHAR/TO_DATE/TO_NUMBER/POWER/SQRT/ASCII/
+  INITCAP/REGEXP_* are present (the §5 "missing" list in the SQL
+  gaps audit is stale — flagged, not rewritten here).
+- New `oracle-rust-issues.md` (first creation; rule 10 pointed at
+  it since M2 but it never existed): 9 open issues with
+  reproduce/root cause/solution/resolved + milestone, plus a
+  resolved-issues table. `oracle-rust-handoff.md` written for the
+  CTO with benchmark caveats stated inline.
+- Docs-only change: no code touched, 56/56 suite unaffected.

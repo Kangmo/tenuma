@@ -1,0 +1,155 @@
+# oracle-rust-issues.md — Unresolved known issues
+
+Format per `AGENTS.md` rule 10 and the parent template: every entry gives
+(1) reproduce, (2) root cause, (3) solution, (4) resolved, and the
+milestone it came from. Status as of 2026-12-27 (HEAD `bc6a05a`).
+Experience-log background is in `oracle-rust-exp.md`; mental-trace findings
+in `oracle-rust-review.md`.
+
+## Open issues
+
+### I1 — Real `sqlplus` cannot connect: `ORA-12561` (`nsevSetNT`)
+
+- **Milestone:** M9 (`ce1a556`).
+- **Reproduce:** start `./target/release/oracle -l 1521`, then connect with
+  the reference `sqlplus` from the free 23ai RPM. The client fails with
+  `ORA-12561: TNS:unable to find listener`.
+- **Root cause:** both packet checksums (`nsck16`, header `[6:8]` and
+  whole-packet `[2:4]`) and the ACCEPT response body (`nsgetaddr` shape,
+  type 9) were solved and now pass — sqlplus moves past `ORA-12569`
+  (checksum) and `ORA-12592` (bad packet). The remaining failure is inside
+  the client's receive path: `nsfull_pkt_rcv` calls `nsevSetNT`, which
+  fails on null client event-state fields (`field_8` / `*(field_8+0x318)` /
+  `field_80`). The receive layer never parses the response body, so the
+  failure is client-side event state set during CONNECT processing, not
+  a packet byte the server controls. Evidence: `oracle-rust-exp.md`
+  "M9 ACCEPT — checksum + response-body findings".
+- **Solution:** trace which CONNECT-processing path in `libclntsh`
+  (`nscon` / `nsprecv` / `nsprcvs`) sets `field_80`/`field_8` for the
+  response handler, or find the pre-ACCEPT interaction the client
+  expects. Next milestone M18.
+- **Resolved:** no.
+
+### I2 — `extract_sql` heuristic can truncate SQL
+
+- **Milestone:** M1.
+- **Reproduce:** send a multi-statement or unusually laid-out packet
+  through the raw client; the SQL text is cut at the first separator
+  found after the first SQL keyword.
+- **Root cause:** `extract_sql` in `src/net.rs` scans for the first SQL
+  keyword and cuts at a separator instead of parsing the packet body.
+- **Solution:** parse the query packet body properly (length-prefixed
+  fields) instead of keyword scanning.
+- **Resolved:** no (documented workaround: verified for single-statement
+  `SELECT 1 AS x FROM DUAL` and simple DDL/DML).
+
+### I3 — `store::parse_db` hand-written scanner is not fuzz-tested
+
+- **Milestone:** M3.
+- **Reproduce:** round-trip a database containing nested/escaping
+  content (quotes, newlines, delimiters inside text values) through
+  `db.json` encode/decode; edge cases may corrupt or drop fields.
+- **Root cause:** hand-written scanner with no serde and no fuzz
+  coverage; only the basic round-trip test exists.
+- **Solution:** add property/fuzz round-trip tests over adversarial
+  values, then fix the scanner or replace it with an explicit escaping
+  scheme.
+- **Resolved:** no.
+
+### I4 — DATE/TIMESTAMP stored as ISO text, not a date value type
+
+- **Milestone:** M10 / M17f.
+- **Reproduce:** `SELECT DATE '2026-02-30' FROM DUAL` is rejected by
+  format validation (ORA-01847, M17f), but date arithmetic and
+  comparisons are lexicographic text operations; `SYSDATE`/`CURRENT_DATE`
+  return text timestamps.
+- **Root cause:** `Value` has no date/time variant; literals are stored
+  as ISO `Text` and compared lexicographically.
+- **Solution:** add a real date/timestamp value type with arithmetic and
+  proper `TO_DATE`/`TO_CHAR` format handling. Next milestone M19.
+- **Resolved:** no.
+
+### I5 — Indexes are metadata only; table-level constraints not persisted
+
+- **Milestone:** M11f/M11g.
+- **Reproduce:** `CREATE INDEX` succeeds but lookups still scan every
+  row (visible in TPC-H Q5, ≈1.9 s nested-loop join). Restart the
+  server: table-level constraints declared at `CREATE TABLE` are not
+  re-enforced after reload.
+- **Root cause:** index definitions are recorded but no B-tree/hash
+  structure is built; table-level constraint definitions are parsed
+  and enforced in-session but not written to `db.json`.
+- **Solution:** build a usable index structure (B-tree or hash) and
+  persist table-level constraints in `db.json`. Next milestone M20.
+- **Resolved:** no.
+
+### I6 — Window frame clauses parsed and ignored; fragile ORDER BY expressions
+
+- **Milestone:** M11c.
+- **Reproduce:** `ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING` over a
+  window function returns whole-partition results instead of framed
+  results. `ORDER BY` on an arbitrary expression resolves through a
+  fragile default-column-name path.
+- **Root cause:** frame clauses are parsed into the AST but never
+  evaluated in `src/mlir.rs`; ORDER BY expression resolution relies
+  on `default_col_name`.
+- **Solution:** evaluate frame bounds during window aggregation and
+  resolve ORDER BY expressions directly.
+- **Resolved:** no.
+
+### I7 — PL/SQL deferred features
+
+- **Milestone:** M12 (interpreter), M15/M16 (codegen).
+- **Reproduce:** packages, `%TYPE`/`%ROWTYPE`, records, collections
+  (`TYPE ... TABLE`, `VARRAY`), parameterized cursors, `FOR ... IN`
+  cursor loops, `BULK COLLECT`, dynamic SQL (`EXECUTE IMMEDIATE`),
+  `GOTO`/labels, `PRAGMA`, `RAISE_APPLICATION_ERROR`/`SQLCODE`/
+  `SQLERRM`, and persistent (schema-level) routines all fail or are
+  absent; routines are session-scoped only.
+- **Root cause:** M12 scoped to the interpreter subset listed in
+  `oracle-rust-plsql-gaps.md`; not yet implemented.
+- **Solution:** implement in dependency order: records/collections →
+  parameterized cursors → dynamic SQL → packages + persistent storage.
+  Next milestone M21.
+- **Resolved:** no.
+
+### I8 — Unknown scalar function silently evaluates to NULL
+
+- **Milestone:** M11a (statement-level traps fixed; function default remains).
+- **Reproduce:** `SELECT NOSUCHFN(1) FROM DUAL` returns NULL instead
+  of `ORA-00904: invalid identifier`.
+- **Root cause:** the default arm of `eval_call` in `src/sql/mod.rs`
+  returns `Value::Null` for unrecognized function names.
+- **Solution:** return an `ORA-00904`-style error for unknown function
+  names (parse or evaluation time). Many formerly missing functions
+  were verified present on 2026-12-27 (DECODE, NULLIF, NVL2, FLOOR,
+  CEIL, LPAD/RPAD, INSTR, REPLACE, GREATEST/LEAST, CHR, TO_CHAR,
+  TO_DATE, TO_NUMBER, POWER, SQRT, ASCII, INITCAP, REGEXP_*); still
+  unimplemented: `SYS_CONTEXT`, `DBMS_*` packages other than
+  `DBMS_OUTPUT`, timezone-aware `SYSDATE`.
+- **Resolved:** no.
+
+### I9 — Compiled PL/SQL cosmetic divergences
+
+- **Milestone:** M15/M16.
+- **Reproduce:** a numeric block compiled to x86-64 prints integral
+  FLOAT values without decimals (`55` instead of `55.000000000000000`);
+  boolean-typed assignments/`PUT_LINE` arguments are never compiled
+  and fall back to the interpreter.
+- **Root cause:** `plsql_codegen` formats integral f64 values as
+  integers; the MIR eligibility check rejects boolean value positions
+  (a stored 1.0/0.0 would print as a number).
+- **Solution:** match `Value::Float` text formatting in the codegen
+  PUT_LINE path; accept boolean values in the MIR frame.
+- **Resolved:** no (cosmetic; results are otherwise identical).
+
+## Resolved issues (kept for history)
+
+| Issue | Milestone | Fix |
+|-------|-----------|-----|
+| Hardcoded auth (`DEFAULT_USERS` only) | M2 | Credential table `ORACLE_USERS` + `users_from` |
+| Parser SQL surface gaps (GROUP BY, IN, LIKE, JOIN, UNION, …) | M10 | Parser/executor rewrite, `1637047` |
+| Silent-NULL / `Statement::Empty` traps | M11a | Errors raised instead of silent defaults, `7097374` |
+| M9 greeting checksum (ORA-12569) | M9 | Client-first framing + `nsck16` dual checksums, `ce1a556` (superseded by I1) |
+| SQL gaps verified missing (INSERT ALL/FIRST, CONNECT BY, PIVOT, SYNONYM, …) | M17a–f | Implemented and tested, 56/56 green |
+| Doc filename placeholders (`ooo-*`, then literal `subject-*`) | — | Renamed to `oracle-rust-*`, rule 10 pinned, `bc6a05a` |

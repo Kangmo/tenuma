@@ -1,0 +1,117 @@
+# CTO Handoff — oracle-rust
+
+Date: 2026-12-27 · Author: Larry Kim · Repo: `$HOME/projs/oracle-rust`
+· HEAD: `bc6a05a` · State: 56/56 tests green (`cargo test --release --lib`)
+
+## Summary
+
+`oracle-rust` is a from-scratch Rust reimplementation of the Oracle
+Database 23ai server surface, derived by reverse-engineering the free
+23ai Linux binary (522 MB, symbol-rich, not stripped) with REA and
+packet captures. It is a working single-user SQL + PL/SQL engine with
+MLIR lowering and native x86-64 code generation, plus TPC-H/TPC-C
+benchmark harnesses. It is **not** a drop-in Oracle replacement: real
+`sqlplus` still cannot connect (one protocol blocker, §Blockers), there
+is no concurrency, and storage is a flat file store. The honest picture is
+below; nothing in this document is a benchmark claim beyond what the
+harnesses actually measured.
+
+## What was delivered
+
+- **Server**: TCP listener (default 1521), TTC/TNS framing, client-first
+  CONNECT handling, auth with bad-credential errors, `db.json` +
+  `journal.json` persistence, COMMIT/ROLLBACK, restart persistence.
+- **SQL engine**: hand-written lexer/parser/executor — DDL (tables,
+  indexes, views, sequences, synonyms, types), DML (INSERT/UPDATE/
+  DELETE/MERGE, INSERT ALL/FIRST, UPDATE ... FROM, DELETE ... USING),
+  SELECT with joins (ON/USING/NATURAL), set operators, subqueries/CTEs,
+  window functions, GROUPING SETS/ROLLUP/CUBE, CONNECT BY, PIVOT/UNPIVOT,
+  SAMPLE, LATERAL/TABLE(), limited MODEL, transactions. 56 unit tests.
+- **PL/SQL**: anonymous blocks, procedures/functions, cursors,
+  exceptions, CASE; numeric blocks compile to native x86-64 via a
+  PL/SQL MIR with exact interpreter fallback.
+- **Code generation**: SQL and PL/SQL expressions share one MLIR
+  lowering (`src/mlir.rs`); numeric/boolean expressions and numeric
+  PL/SQL blocks emit native x86-64 machine code (`src/codegen.rs`,
+  `src/plsql_mir.rs`, `src/plsql_codegen.rs`).
+- **Benchmarks**: TPC-H Q1/Q5/Q6/Q12/Q22 and TPC-C (5 transaction
+  types × 600 runs) harnesses, re-measured after the M17 feature wave.
+
+## Verification evidence
+
+| Check | Result |
+|-------|--------|
+| `cargo test --release --lib` | 56/56 green |
+| TPC-H (Q1/Q5/Q6/Q12/Q22) | all ok; sum of medians ≈ 2,163 ms |
+| TPC-C | 600/600 succeeded; 7.91 txn/s (single-threaded) |
+| Raw TTC client round-trip | login → ACK, query → result packet |
+| Real `sqlplus` | **blocked** — `ORA-12561` (see §Blockers) |
+
+Benchmark caveats (read before quoting): teaching-clone harnesses, not
+canonical TPC runs. Joins are nested-loop (TPC-H Q5 alone is ≈1.9 s of
+the 2.16 s total); dates are ISO text; money is DECIMAL; fact tables
+carry no PK/FK constraints; TPC-C transactions are plain SQL statement
+sequences (no stored procedures, no BEGIN/COMMIT wrapping). Full
+adaptation lists: `work/tpch/results.md`, `work/tpcc/results.md`.
+
+## Architecture (one paragraph)
+
+`src/main.rs` (CLI) → `src/net.rs` (listener/session) → `src/ttc.rs`
+(packet framing) → `src/sql/` (lexer, recursive-descent parser, AST,
+executor) over `src/store.rs` (file store). SELECT execution goes
+through the MLIR-style pipeline in `src/mlir.rs`; PL/SQL (`src/sql/plsql.rs`)
+lowers statements to `src/plsql_mir.rs` and emits x86-64 via
+`src/plsql_codegen.rs`, falling back to the interpreter for anything
+uncompilable. Dependencies: `libc`, `regex`, and `sqlparser` (test-only).
+~9,700 lines of Rust.
+
+## Blockers and known limitations
+
+1. **`sqlplus` interop (highest priority).** Both TNS packet checksums
+   and the ACCEPT response body were solved by reverse-engineering
+   `libclntsh`; the client now fails at `ORA-12561` inside its own
+   `nsevSetNT` event-state setup during CONNECT processing — a
+   client-side state issue, not a server packet byte. Tracked as
+   issue I1; next milestone M18 is to trace that path.
+2. **Single-user, no locking.** `FOR UPDATE` is a parsed no-op;
+   commits happen per statement. Multi-user use needs a locking design
+   (proposed M22).
+3. **Storage simplifications.** Dates are ISO text (I4); indexes are
+   metadata only and table-level constraints do not survive reload (I5);
+   the store scanner is not fuzz-tested (I3).
+4. **PL/SQL depth.** Packages, records/collections, dynamic SQL, and
+   parameterized cursors are deferred (I7). Unknown scalar functions
+   still silently return NULL instead of `ORA-00904` (I8).
+
+## Decisions needed from the CTO
+
+- **Protocol vs. features:** fund M18 (`sqlplus` interop) next, or
+  prioritize engine depth (M19–M21: real date type, real indexes,
+  PL/SQL packages)? Interop unblocks every external client, but the
+  remaining blocker is inside client event-state handling and may be a
+  long RE effort.
+- **Concurrency scope:** is a locking/transaction-isolation design
+  (M22) in scope for this project, or does single-user remain the
+  product definition?
+- **Benchmark credibility:** should the TPC harnesses be hardened toward
+  canonical TPC-H/TPC-C (constraints, transactions, larger scale), or
+  kept as teaching-clone evidence?
+
+## How to build and verify
+
+```bash
+cd $HOME/projs/oracle-rust
+cargo test --release --lib        # expect 56/56
+cargo build --release
+./target/release/oracle -l 1521 -d work/dbms-data   # start server
+```
+
+## Documentation map
+
+- `oracle-rust-req.md` — requirements and fulfilment state
+- `oracle-rust-plan.md` — milestone table (M0–M17f, bench) + proposed M18–M23
+- `oracle-rust-issues.md` — open issues with reproduce/root cause/solution
+- `oracle-rust-exp.md` — RE evidence, pitfalls, M9 wire-format findings
+- `oracle-rust-review.md` — mental-trace review ledger per milestone
+- `oracle-rust-sql-gaps.md` / `oracle-rust-plsql-gaps.md` — feature-gap audits
+- `history-oracle-rust.md` — dated worklog; `AGENTS.md` — working rules

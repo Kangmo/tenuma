@@ -1,12 +1,19 @@
 # oracle-rust-req.md — Oracle DBMS Server Rust Clone Requirements
 
+Status as of 2026-12-27 (HEAD `bc6a05a`, 56/56 `cargo test --release --lib`
+tests green, M17a–f complete). This file states the requirements and the
+current fulfilment state; the milestone history lives in
+`oracle-rust-plan.md`, open defects in `oracle-rust-issues.md`, and the
+mental-trace ledger in `oracle-rust-review.md`.
+
 ## Target
 
 Download the Linux binary of the **Oracle Database server** (DBMS) and use REA to
 reverse engineer it; build an Oracle DBMS server binary from scratch in Rust.
 
 - Reference artifact (downloaded): `work/oracle-bin/oracle-database-free-23ai-1.0-1.el9.x86_64.rpm`
-  - sha256 of the RPM: verify on next pass (record below)
+  - sha256 of the RPM: `82ef77041a2dba635f11ed08d472f9d8ca8ad41d6e6fcd179445b152e857639c`
+    (confirmed in `oracle-rust-exp.md`).
   - extracted home: `work/oracle-bin/dbms/opt/oracle/product/23ai/dbhomeFree/` (3.6 GB unpacked)
 - Main server binary: `.../dbhomeFree/bin/oracle` — 522 MB, ELF64 x86-64 PIE, **setuid/setgid,
   not stripped** (full symtab available for RE), BuildID `3d90b8a991c51375b31312b0076afe5a841c6495`.
@@ -15,21 +22,59 @@ reverse engineer it; build an Oracle DBMS server binary from scratch in Rust.
 
 ## Functional requirements (from ground truth of the reference server)
 
-1. **Server modes / entry**: `oracle` is the database server binary (it also acts as a
-   client-side dispatcher). Running it starts the DBMS in server mode (`-srvr`? verify).
-   Accept: optional flags for data home, listener port (default 1521), memory limits.
-2. **Listener**: `tnslsnr` listens on TCP (default 1521) and speaks the Oracle
-   Net Services protocol (TNS) to clients (sqlplus/JDBC/ODBC).
-3. **SQL surface**: parse and execute common SQL (DDL: CREATE/DROP TABLE, INDEX,
-   DATABASE; DML: INSERT/UPDATE/DELETE/SELECT; DML with WHERE; functions; transactions).
-4. **Storage**: persistent server-side data (data files, control files, redo) under the
-   data home; initialize a new database on first start (single-instance).
-5. **Auth**: client authentication (TNS/authentication) — accept and validate
-   username/password; error path for bad credentials.
-6. **Greeting**: emit the Oracle server greeting/protocol handshake bytes clients expect,
-   then respond to simple query packets.
-7. **CLI parity**: `oracle` invoked with no args starts the server; `--help`/`-h` prints
-   usage; error messages match observed behavior (recorded in `work/notes/`).
+1. **Server modes / entry** — DONE (M0–M1). `oracle` with no args starts the
+   server; `-srvr`/`-server` is explicit, `-l`/`--listen` sets the port
+   (default 1521), `-d`/`--datadir` sets the data home, `-h`/`--help`
+   prints usage.
+2. **Listener / TNS** — PARTIAL (M9, open issue I1). The server speaks
+   self-consistent TTC/TNS framing with both packet checksums solved
+   (`nsck16`, `ce1a556`) and an `nsgetaddr`-shaped ACCEPT body, verified
+   against a from-scratch raw client. Real `sqlplus` still fails at
+   `ORA-12561` (`nsevSetNT` client event-state failure) — the remaining
+   protocol blocker. The server is client-first: it waits for CONNECT and
+   sends no unsolicited greeting.
+3. **SQL surface** — DONE for the audited surface (M10–M11l, M17a–f).
+   DDL (tables, indexes, views, sequences, synonyms, types, procedures),
+   DML (INSERT/UPDATE/DELETE/MERGE, multi-row and multi-table forms),
+   SELECT with joins (ON/USING/NATURAL), set operators, subqueries/CTEs,
+   window functions, grouping sets/ROLLUP/CUBE, CONNECT BY, PIVOT/UNPIVOT,
+   SAMPLE, LATERAL/TABLE(), limited MODEL, transactions, and a broad
+   scalar/aggregate function set. Residual gaps and limitations are listed
+   in `oracle-rust-sql-gaps.md` and `oracle-rust-issues.md`.
+4. **Storage** — DONE (M3). Persistent file store (`db.json` + `journal.json`)
+   under the data home, COMMIT/ROLLBACK with snapshot restore, restart
+   persistence. No redo/control files and no B-tree: indexes are metadata
+   only (issue I5).
+5. **Auth** — DONE (M2). Credential table (`ORACLE_USERS` + `users_from`)
+   with bad-credential error path covered by tests.
+6. **Handshake** — SUPERSEDED (M9). No server greeting is emitted; the
+   server waits for the client CONNECT and answers with a framed ACCEPT.
+   See `oracle-rust-exp.md` "M9 wire format — CONFIRMED".
+7. **CLI parity** — DONE for the flags above; error messages are ORA-style
+   (`ORA-00942`, `ORA-00955`, `ORA-01031`, `ORA-00900`, …).
+8. **PL/SQL** — DONE for the M12/M15/M16 subset (see `oracle-rust-plsql-gaps.md`):
+   anonymous blocks, procedures/functions, cursors, exceptions, `CASE`,
+   plus MLIR + x86-64 code generation for numeric blocks with interpreter
+   fallback. Packages, records, collections, dynamic SQL, and persistent
+   routines are deferred (issue I7).
+9. **Code generation** — DONE (M13–M16). SQL and PL/SQL expressions share
+   one MLIR lowering (`src/mlir.rs`); numeric/boolean expressions and
+   numeric PL/SQL blocks compile to native x86-64 machine code
+   (`src/codegen.rs`, `src/plsql_mir.rs`, `src/plsql_codegen.rs`) with
+   interpreter fallback on anything uncompilable.
+10. **Benchmarks** — DONE as teaching-clone harnesses (bench commits).
+    TPC-H Q1/Q5/Q6/Q12/Q22 and TPC-C (5 transaction types, 600 runs) run
+    end to end; results in `work/tpch/results.md` and
+    `work/tpcc/results.md`. Queries are adapted (nested-loop joins,
+    ISO-text dates, no PK/FK on fact tables) — see those files and the
+    handoff doc before quoting numbers externally.
+
+## Non-goals (explicit)
+
+- Full TNS/TCX protocol parity with JDBC/ODBC clients; RMAN; parallel
+  execution; multi-user concurrency and row locking (`FOR UPDATE` is a
+  parsed no-op by design); persistent PL/SQL packages/routines.
+- Byte-level compatibility with the reference data-file formats.
 
 ## Design decisions
 
@@ -37,18 +82,22 @@ reverse engineer it; build an Oracle DBMS server binary from scratch in Rust.
    in `work/`. Data directory `work/dbms-data/` for the Rust server's own storage.
 2. No reference-source copying: all behavior derived from REA + symbol/disassembly
    analysis + live runs; version strings observed from the reference.
-3. TNS protocol implemented for the greeting/query subset; full protocol parity is
-   multi-milestone.
-4. SQL parser written from scratch in `src/sql/` (lexer + recursive-descent parser) to
-   keep the build dependency-free beyond `crossterm` (TUI/console) if any; storage is
-   a from-scratch file store (`src/store/`), not SQLite.
-5. Parallel to the Rust build: use REA (and objdump/nm on the symbol-rich binary) to
-   extract protocol constants, error strings, and structural facts into `work/notes/`
-   and `work/rea-evidence/`.
+3. Lexer, parser, executor, and file store are hand-written in Rust
+   (`src/sql/`, `src/store.rs`) — no `sqlparser` in the execution path
+   (it is used by one `mlir.rs` test only); dependencies are `libc`,
+   `sqlparser` 0.64, and `regex` (REGEXP_* functions).
+4. SQL and PL/SQL share one expression MLIR; codegen is
+   best-effort with exact interpreter fallback, never a stub.
+5. REA evidence goes to `work/rea-evidence/`; symbol/disassembly facts to
+   `work/notes/`; both recorded in `oracle-rust-exp.md`.
+6. Docs use the actual project subject as filename prefix: `oracle-rust-*`
+   (see `AGENTS.md` rule 10). Never the literal words `subject` or `ooo`.
 
 ## Verification
 
-- `oracle` starts a listener on 1521 (capture with `ss`/`ss -tlnp` or `ss` in tmux).
-- `sqlplus` client connects, issues `SELECT 1 FROM DUAL`, gets a response.
-- Design docs written per milestone; `history.md` appended at each commit.
-- `work/shots/` captures (listener TCP, sqlplus exchange, error paths).
+- `cargo test --release --lib`: 56/56 green (2026-12-27).
+- Raw TTC client round-trip (`work/test_server.py`): login → ACK, query →
+  result packet.
+- TPC-H (5 queries) and TPC-C (600 transactions) harnesses: all ok,
+  see `work/tpch/results.md` / `work/tpcc/results.md`.
+- `sqlplus` interop: blocked at `ORA-12561` — see `oracle-rust-issues.md` I1.
