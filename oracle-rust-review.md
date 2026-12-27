@@ -2490,3 +2490,24 @@ the wrong projection on a miss. The shared integral proof leaves
 the original mixed and hashed key rules intact. No new correctness
 defect found. The isolated ORDERS and HISTORY timings remain open
 under I37 and I36.
+
+### M39ac2x — Pre-build and acceptance review
+
+- Terms::add recognizes only pure conjunctions of supported column
+  tests. Slot resolution rejects ROWNUM and unbound names in full
+  filters. Partial filters omit unresolved owners before emission.
+  Arithmetic, calls and other expressions still use the existing
+  native paths. The SQL expression tree is unchanged.
+- Compile visits positive NULL tests once, then every other test
+  once in the previous order. The two iterator predicates are
+  complements. No call moves in the live code, and the machine
+  code still branches to the shared exit on failure. The flag
+  starts false and only the success callback sets it. The emitter
+  copies slots and argument offsets into immutable operands. No
+  borrow of the temporary iterators escapes compilation.
+- The WHERE result treats UNKNOWN as a rejected row. The comparison
+  callbacks have no side effects. NULL, IN with a NULL argument,
+  IS NOT NULL, partial schemas, shared kernels with distinct literals,
+  missing fields, updates, rollback and stable ties were exercised.
+  Test invocation counts use the existing thread-local test hook.
+  Neither the count nor a runtime permutation enters the release.

@@ -2168,3 +2168,33 @@ results and times query receipt through consumption and ACK.
   mutation and reply formatting before changing another hot path.
   The remaining UPDATE copies, physical multi-node tests and
   compatibility gaps still preclude a production-readiness claim.
+
+### M39ac2x — Reject delivered rows earlier in generated predicates
+
+- EXISTS / HAVE. Inspected the hand-written pending-order queue,
+  Plan::run, Frame::candidate, ordered proof cache, grid construction,
+  predicate emitter, comparison functions, prior timing probes and
+  filter template tests. Reordering just the NULL test in SQL 14,
+  without changing the executable, cut ORDERS time by 7.35% in
+  64 pairs (63 wins). Only the diagnostic changes the SQL text.
+- COMPOSITION / HAVE. Isolate the INSERT, latest lookup, pending
+  selection and update phases. Test the number of actual comparison
+  calls on the current machine code before changing emission. Reuse
+  the original pure filter shape, argument offsets, plan cache and
+  early exit. No rewrite of unbound or volatile expressions.
+- COMPOSITION / HAVE. Exercise mixed conjunctions, short rows, partial
+  joins, scan order, FETCH FIRST, edits, rollback and NULL handling.
+  Compare the unmodified traces and Clang controls with separate
+  preparation timing. Check the per-table regression against both
+  saved releases, the Docker gates and cold restart.
+- EXISTS / HAVE. ORDERS recovered against both saved releases in
+  96/96 triples. Two-key comparisons fell to 200 on each seed.
+  Whole-workload throughput gained 1.17% across 180 pairs. Four
+  workers are still short of indexed C and sensitive to placement.
+- COMPOSITION / GAP. I38 covers separate table costs. Measure
+  writes, assignment copies and cleanup in the same executable
+  before changing their layout. The C queue still avoids 2,755 and
+  2,865 completed-row visits. Investigate a version-safe way to skip
+  those rows without hiding a reopened order or a changed key.
+  Production readiness still requires physical multi-node and
+  outstanding feature verification.

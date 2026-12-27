@@ -6194,3 +6194,133 @@ offsets. The 288 verified replays confirmed STOCK at −4.51% time
 (96/96 wins) and ORDERS at +4.68% (1/96 wins). The median absolute
 difference between controls was 1.20% and 1.62%, respectively.
 HISTORY took 2.04% longer with a control difference of 2.79%.
+
+## Pending-order NULL guards, 2026-12-28
+
+[Delivery SQL 14](tests/benchmark/tpcc/warehouse-sql.md#sql-14)
+looks for the first order without a carrier. The C reference keeps
+a pending queue per district. SQL permits arbitrary updates and
+rollback, so it continues checking the current carrier. In a pure
+conjunction the machine code now rejects rows with a carrier before
+performing the district and warehouse comparisons. The original
+bound slots, argument offsets, table order and sort proofs remain
+unchanged. There is no runtime predicate sorting.
+
+### Isolating the work
+
+On the unchanged 55973cf binary, changing only the diagnostic SQL
+to put the NULL test first reduced ORDERS time from 350.17 to
+324.84 µs (paired −7.35%, 63/64 wins). A second diagnostic split
+the 500 statements into three separately prepared batches. The 200
+inserts took 41.48 µs, 100 latest-order lookups 94.60 µs, and 100
+interleaved Delivery searches and updates 218.91 µs. Applying just
+the same updates to a separate post-insert image took 78.35 µs.
+The update replies and final tables matched. These measurements
+include independent index construction in each batch. Their
+difference is not a timer for just the SELECT instructions.
+
+All further tests used the original SQL. Independent reconstruction
+of each district from the initial image and new orders checked all
+200 winning IDs and carrier updates. A separate instrumented build
+counted the native filter calls for both emission orders. The
+1-worker and 4-worker counts agreed. The counters are absent from
+the measured binary.
+
+| Trace | Completed candidates | NULL calls | Key comparisons before | After | Matches |
+|---|---:|---:|---:|---:|---:|
+| A | 2,755 | 2,855 | 5,710 | 200 | 100 |
+| B | 2,865 | 2,965 | 5,930 | 200 | 100 |
+
+### Full prepared comparison
+
+Compare 55973cf and the current SQL executable against the two
+Clang modes from 74ace02. These are local, memory-resident,
+600-request traces with 4,851 or 4,852 statements. C knows the
+fixture layout and emits typed results. SQL includes the general
+write checks, undo and formatted replies. Timed execution includes
+worker startup and join, excluding preparation, durable publication
+and client I/O. All 720 executions matched the canonical reads and
+all nine final tables. SQL also matched every reply byte.
+
+Median requests/s for 15 rotations per cell. CPU starts a contiguous
+worker mask. Changes compare paired execution rates. Milliseconds
+show current SQL preparation and execution separately.
+
+| Seed | Workers | CPU | Prior SQL | Current SQL | Change | Wins | SQL prep | SQL exec | Scan C | Indexed C | C/SQL |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 278,209 | 281,869 | +1.02% | 13/15 | 22.924 | 2.129 | 226,031 | 1,356,515 | 4.81× |
+| A | 1 | 44 | 279,919 | 283,348 | +1.18% | 15/15 | 22.723 | 2.118 | 220,907 | 1,362,812 | 4.81× |
+| A | 2 | 2 | 374,519 | 376,284 | -0.36% | 5/15 | 16.780 | 1.595 | 317,422 | 1,088,062 | 2.89× |
+| A | 2 | 44 | 377,087 | 383,010 | +1.58% | 12/15 | 16.412 | 1.567 | 315,301 | 1,087,786 | 2.84× |
+| A | 4 | 2 | 584,407 | 587,077 | +0.68% | 8/15 | 12.153 | 1.022 | 270,656 | 788,383 | 1.34× |
+| A | 4 | 44 | 678,820 | 683,850 | +1.51% | 9/15 | 11.564 | 0.877 | 308,939 | 1,024,494 | 1.50× |
+| B | 1 | 2 | 277,463 | 282,350 | +1.55% | 11/15 | 22.942 | 2.125 | 228,463 | 1,363,900 | 4.83× |
+| B | 1 | 44 | 278,577 | 283,088 | +1.72% | 14/15 | 22.817 | 2.119 | 229,865 | 1,362,905 | 4.81× |
+| B | 2 | 2 | 374,345 | 376,695 | +1.02% | 11/15 | 16.647 | 1.593 | 321,380 | 1,101,024 | 2.92× |
+| B | 2 | 44 | 372,893 | 377,201 | +1.31% | 14/15 | 16.550 | 1.591 | 315,740 | 1,113,513 | 2.95× |
+| B | 4 | 2 | 594,342 | 599,225 | -0.64% | 7/15 | 12.018 | 1.001 | 264,636 | 752,331 | 1.26× |
+| B | 4 | 44 | 677,698 | 680,950 | +0.56% | 9/15 | 11.578 | 0.881 | 327,432 | 970,533 | 1.43× |
+
+The median paired change was +1.17% with 128/180 wins. A further
+432 executions rotated two identical copies of 55973cf and the new
+binary in all six orders twice per cell. Against the arithmetic
+mean of those controls, SQL gained 1.61%, 1.79% and 2.92% at one,
+two and four workers (42, 43 and 33 wins in 48 triples each).
+Median absolute control differences were 0.92%, 0.93% and 2.86%.
+The four-worker result is close to the control variation.
+
+### Per-table controls
+
+The two-version table comparison showed ORDERS down from 350.62 to
+326.59 µs (paired −6.98%, 64/64 wins). In a further 288 runs, each
+process used the same executable pathname. Rotate three versions
+in all six orders, both seeds, CPUs 2 and 44 and the eight possible
+starting tables. Time each single-worker group only after preparation
+and validate the recombined replies and all tables. Times below
+are medians in µs. Percentages are paired time changes.
+
+| Table | 27841ef | 55973cf | Current | vs 27841ef | Wins | vs 55973cf | Wins |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| STOCK | 512.45 | 487.66 | 510.54 | -0.26% | 52/96 | +4.78% | 2/96 |
+| ITEM | 331.48 | 319.52 | 319.83 | -3.76% | 86/96 | +0.10% | 47/96 |
+| ORDERS | 348.39 | 341.74 | 317.09 | -8.62% | 96/96 | -7.26% | 96/96 |
+| DISTRICT | 89.35 | 87.58 | 92.74 | +4.46% | 15/96 | +5.81% | 7/96 |
+| ORDER_LINE | 400.51 | 400.87 | 403.62 | +0.55% | 42/96 | +0.43% | 39/96 |
+| CUSTOMER | 202.15 | 202.33 | 206.12 | +1.94% | 17/96 | +2.28% | 21/96 |
+| HISTORY | 23.18 | 23.70 | 22.29 | -3.67% | 80/96 | -5.42% | 89/96 |
+| WAREHOUSE | 73.56 | 74.08 | 79.07 | +7.24% | 6/96 | +7.00% | 9/96 |
+
+The ORDERS loss tracked under I37 is recovered against both releases.
+The two earlier executables also shifted relative to each other in
+this run, so their original difference has no established cause.
+The timed STOCK, DISTRICT, CUSTOMER and WAREHOUSE groups do not
+execute this new NULL test. Their slowdowns relative to 55973cf
+need investigation (I38). The unchanged-executable predicate-order
+control moved every group except ORDERS by less than 0.4%.
+
+### Additional correctness checks
+
+The actual job fixture selected IDs 3, 4 and 2 after the initial
+read, delivery and reopening an earlier job. Rolling back to the
+savepoint restored ID 3. Debug and release each matched an
+independent 864-case test of NULL placement, equality, inequality,
+IN, BETWEEN, column comparisons and stable row limits, plus 800
+ordered result sets. The previous release and both current builds
+returned identical bytes for inner joins, left joins with unmatched
+rows, deferred right-hand NULL tests and grouped counts.
+
+In a Docker member bound to node 0 on CPUs 1 and 65, committing
+the delivery of job 31 left job 32 next in a 384-row table. A new
+transaction reopened job 1. Its own first-row query returned 1,
+while a separate reader still saw 32. Killed the member with the
+writer connected, checked exit 137, restarted it and verified job
+32 at the original committed generation. The ordered native path
+was active on all five queries.
+
+Allocation counts, reallocations, frees and allocation bytes
+matched 55973cf on both seeds with one and four workers. The
+single-worker interval made 24 munmap calls per trace. Four workers
+made 90 and 89 system calls including startup and teardown.
+The 1,024-row count, projection and update probes each reported
+zero system calls in the isolated operation. The five-query local
+analytical smoke run completed without engine errors.

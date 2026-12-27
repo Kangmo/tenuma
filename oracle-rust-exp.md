@@ -1174,3 +1174,17 @@ integer cell without floating conversion. Recheck every comparison
 at both numeric extremes. The 100-count time saving grew to 31.27%,
 and the one-count slowdown disappeared. Check each query group and
 the entire mixed workload before claiming an engine speedup.
+
+### M39ac2x — Pending rows and the cost of predicate order
+
+The C worker consumes a pending-order queue. Ordered SQL already
+stops on the first pending row, yet its emitted filter still tested
+both keys for each completed order. In a diagnostic reorder of the
+same query, the filter rejected completed rows with one NULL test
+instead of three calls. Move positive NULL guards first during
+emission of pure AND terms. Preserve all bound slots, keep the
+remaining conditions in order and evaluate the current row on every
+lookup. A cached winner would be unsafe when an earlier order
+becomes pending again. Separate table timings and whole-workload
+timings can diverge. Diagnose both before attributing a change to
+a particular instruction.

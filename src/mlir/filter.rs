@@ -32,6 +32,10 @@ struct Row<'a, 'b> {
 }
 impl Context for Predicate {
     type Frame<'a, 'b: 'a> = Row<'a, 'b>;
+    #[cfg(test)]
+    fn on_invoke() {
+        tests::INVOCATIONS.set(tests::INVOCATIONS.get() + 1);
+    }
     fn fail<'a, 'b: 'a>(frame: &mut Row<'a, 'b>, error: PlException) {
         frame.error = Some(error);
     }
@@ -104,7 +108,16 @@ impl Filter {
     fn compile(shape: &Shape<'_>) -> Option<Kernel> {
         let mut emitter = Emitter::<Predicate>::new();
         let done = emitter.label();
-        for &(index, ref test) in shape {
+        // Terms accepts only pure conjunctions. Reject non-NULL rows
+        // before comparisons, keeping the original slots and argument
+        // offsets. Emit both passes once, without a per-row dispatch.
+        let guards = shape
+            .iter()
+            .filter(|(_, test)| matches!(test, Test::Null(false)));
+        let remaining = shape
+            .iter()
+            .filter(|(_, test)| !matches!(test, Test::Null(false)));
+        for &(index, ref test) in guards.chain(remaining) {
             macro_rules! predicate {
                 ($check:expr) => {{
                     let check = $check;

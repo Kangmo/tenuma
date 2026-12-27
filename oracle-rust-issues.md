@@ -760,3 +760,25 @@ strings and use the current unmetered cost runner for borrowed output.
   only once, with a median 4.68% slowdown versus a 1.62% absolute
   difference between controls. Filename variation does not account
   for this result. The responsible operation is still unknown.
+
+### I37 — Pending-order recovery in M39ac2x
+
+- Compared both saved binaries with NULL-first emission in 96
+  matched triples. ORDERS took 8.62% less time than 27841ef and
+  7.26% less than 55973cf, winning all pairs. The search used
+  to compare both keys before rejecting a completed order. The
+  original regression between older binaries did not reproduce
+  after separating the three phases. Resolved yes for throughput.
+  The cause of that earlier shift between links is uncertain.
+
+### I38 — Isolated table variations after NULL guards, M39ac2x
+
+- Replay the eight verified groups with 55973cf and the current
+  release, varying table order, seed and CPU. STOCK took 4.78%
+  longer, DISTRICT 5.81%, CUSTOMER 2.28% and WAREHOUSE 7.00%
+  versus 55973cf. No affected group uses the new guard. Changing
+  only the expression order on 55973cf kept those timings within
+  0.4% of the baseline.
+- Cause unknown. Recheck both link orders, split key construction
+  from update and cleanup, and compare counters within a single
+  executable before assigning a cause. Resolved no.

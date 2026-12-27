@@ -88,3 +88,54 @@ fn oversized_or_excess_shapes_run_without_being_retained() {
     assert_eq!(cache.kernels.len(), MAX_SHAPES);
     assert_eq!(cache.reused, 0);
 }
+
+thread_local! {
+    pub(super) static INVOCATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn null_guard_rejects_completed_rows_before_comparing_keys() {
+    let columns = ["ZONE", "WAREHOUSE", "DONE"].map(|name| Column {
+        name: name.into(),
+        ..Default::default()
+    });
+    let schema = RowCtx::new(&columns, &[], &[]);
+    let expr = condition("zone=1 and warehouse=2 and done is null");
+    let filter = Filter::bind(&expr, &schema, false).unwrap();
+    INVOCATIONS.set(0);
+    for carrier in 1..=64 {
+        assert!(!filter.matches(&[Value::Int(1), Value::Int(2), Value::Int(carrier)]));
+    }
+    let completed_calls = INVOCATIONS.replace(0);
+    assert!(filter.matches(&[Value::Int(1), Value::Int(2), Value::Null]));
+    assert_eq!(INVOCATIONS.replace(0), 4); // Three tests and the success callback.
+    assert!(!filter.matches(&[Value::Int(1), Value::Int(3), Value::Null]));
+    assert!(!filter.matches(&[Value::Int(3), Value::Int(2), Value::Null]));
+    assert!(filter.matches(&[Value::Int(1), Value::Int(2)]));
+    assert_eq!(completed_calls, 64);
+}
+
+#[test]
+fn multiple_null_guards_preserve_partial_bindings_and_cached_arguments() {
+    let columns = ["ID", "DONE", "ASSIGNED"].map(|name| Column {
+        name: name.into(),
+        ..Default::default()
+    });
+    let tables = ["T".into(), "T".into(), "T".into()];
+    let schema = RowCtx::new(&columns, &[], &tables);
+    let first =
+        condition("t.id in (2,3) and t.done is null and u.done is null and t.assigned is null");
+    let second =
+        condition("t.id in (5,6) and t.done is null and u.done is null and t.assigned is null");
+    let mut cache = FilterTemplates::default();
+    let a = Filter::bind_with(&first, &schema, true, Some(&mut cache)).unwrap();
+    let b = Filter::bind_with(&second, &schema, true, Some(&mut cache)).unwrap();
+    assert!(Arc::ptr_eq(&a.code, &b.code));
+    let pending = [Value::Int(2), Value::Null, Value::Null];
+    assert!(a.matches(&pending));
+    assert!(!b.matches(&pending));
+    assert!(b.matches(&[Value::Int(5), Value::Null, Value::Null]));
+    INVOCATIONS.set(0);
+    assert!(!a.matches(&[Value::Int(2), Value::Null, Value::Int(4)]));
+    assert_eq!(INVOCATIONS.replace(0), 2);
+}
