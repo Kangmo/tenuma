@@ -2244,3 +2244,24 @@ skip retagging after checking the affected keys. A live observer still
 forces copy-on-write. No new correctness defect found. Capture 83
 shows the verified release. HISTORY, I16 and the indexed C gap remain
 open.
+
+### M39ac2q — constant-coordinate construction, 2026-12-28
+
+- Followed equality binding into lookup_index, Grid::build, Index::group,
+  native read and mutation predicates, numeric uniqueness, append and
+  version retirement. The two-coordinate candidate path still rejects
+  unsupported values. On success both coordinates converted exactly
+  to i32. Signed zero normalizes to zero. Subtraction uses i64 before
+  checked conversion to usize. Checked area bounds every offset.
+- Constant height uses at most one slot per row, matching the old
+  primary builder. The signed lower bound becomes the first key for
+  both direct and grouped lookups. The direct proof requires every row
+  to occupy its own offset in order. Scatter uses validated primary
+  coordinates and preserves duplicate order. Neither the relative
+  grid origin nor grid-only run ranges can enter a primary index.
+- An omitted grid records no fact about future second-key values.
+  Index::preserves_key may therefore keep it across a second-key edit.
+  A direct append extends only a real arithmetic progression. Other
+  appends rehash as before. Full predicates still validate candidates,
+  and external snapshots and savepoint rollback retain version handling.
+  No new unsafe code, publication change or serialization change.

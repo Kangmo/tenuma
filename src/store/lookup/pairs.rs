@@ -134,6 +134,7 @@ fn compact_pairs_match_scans_at_signed_bounds_and_reject_overflow() {
         row[1] = Value::Int(i64::from(i32::MAX) - (i % 5) as i64);
     }
     let (grid, mut buckets) = Grid::build(&table.rows, 0, 1).unwrap();
+    let grid = grid.expect("two distinct coordinates");
     for x in -1..=7 {
         for y in -1..=5 {
             let first = (f64::from(i32::MIN) + f64::from(x)).to_bits();
@@ -172,6 +173,7 @@ fn grid_lookahead_preserves_short_rows_and_the_last_group() {
             rows.push(row);
         }
         let (grid, mut buckets) = Grid::build(&rows, PRIMARY, 0).unwrap();
+        let grid = grid.expect("two distinct coordinates");
         for group in 0..2 {
             let slot = grid
                 .offset((-2f64).to_bits(), (group as f64).to_bits())
@@ -199,6 +201,7 @@ fn adjacent_pairs_need_no_per_row_directory_but_split_pairs_do() {
         })
         .collect();
     let (grid, mut buckets) = Grid::build(&rows, 0, 1).unwrap();
+    let grid = grid.expect("two distinct coordinates");
     assert_eq!(buckets.len(), 4);
     let key = |grid: &Grid| grid.offset(1f64.to_bits(), 1f64.to_bits()).unwrap();
     assert!(matches!(
@@ -213,10 +216,84 @@ fn adjacent_pairs_need_no_per_row_directory_but_split_pairs_do() {
 
     rows.push(rows[3].clone());
     let (grid, mut buckets) = Grid::build(&rows, 0, 1).unwrap();
+    let grid = grid.expect("two distinct coordinates");
     assert!(matches!(buckets, Buckets::Grouped { .. }));
     let group = buckets.get_offset(key(&grid)).unwrap();
     assert_eq!(
         positions(0, Some(group)).collect::<Vec<_>>(),
         [3, 4, 5, 6, 9]
     );
+}
+
+#[test]
+fn constant_coordinate_finishes_primary_buckets_from_the_gather() {
+    for keys in [
+        [-3, -2, -1, 0, 1, 2, 3, 4],
+        [-1, -2, -1, 0, 1, 0, -1, -2],
+        [i32::MAX; 8],
+        [i32::MIN; 8],
+    ] {
+        let rows: Vec<_> = keys
+            .iter()
+            .map(|&key| {
+                let value = if key == 0 {
+                    Value::Float(-0.0)
+                } else {
+                    Value::Int(i64::from(key))
+                };
+                vec![value, Value::Float(-0.0)]
+            })
+            .collect();
+        let (grid, mut buckets) = Grid::build(&rows, 0, 1)
+            .expect("constant second coordinate discarded the gathered primary keys");
+        assert!(grid.is_none());
+        let mut reference = Buckets::build(&rows, 0).unwrap();
+        assert_eq!(buckets.len(), reference.len());
+        for key in keys.into_iter().chain([0, 42, i32::MIN, i32::MAX]) {
+            let key = f64::from(key).to_bits();
+            assert_eq!(buckets.get(key), reference.get(key));
+        }
+        assert_eq!(matches!(buckets, Buckets::Direct { .. }), keys[0] == -3);
+    }
+}
+
+#[test]
+fn constant_coordinate_keeps_primary_limits_and_residuals() {
+    let mut store = lines();
+    let rows = &mut store.db.table_mut("lines").unwrap().rows;
+    for row in rows.iter_mut() {
+        row[1] = Value::Int(1);
+    }
+    let count = "select count(*) from lines where id=3 and region=2";
+    assert!(run_sql_with(count, &mut store).ends_with("\n0\n"));
+    assert!(store.lookups.indexes[0].grid.is_none());
+    store.begin();
+    for (sql, expected) in [
+        (
+            "update lines set qty=77 where id=3 and region=1",
+            "12 rows updated",
+        ),
+        (
+            "update lines set region=2 where id=3 and seq=1",
+            "4 rows updated",
+        ),
+        ("insert into lines values(3,2,4,111)", "1 row inserted"),
+        (
+            "update lines set id=4 where id=3 and region=2 and seq=4",
+            "1 row updated",
+        ),
+    ] {
+        assert_eq!(run_sql_with(sql, &mut store), expected);
+    }
+    assert!(run_sql_with(count, &mut store).ends_with("\n4\n"));
+    store.rollback().unwrap();
+    assert!(run_sql_with(count, &mut store).ends_with("\n0\n"));
+
+    let rows = &mut store.db.table_mut("lines").unwrap().rows;
+    rows[0][0] = Value::Int(1 + rows.len() as i64);
+    assert!(Grid::build(rows, 0, 1).is_none(), "span exceeds row count");
+    for invalid in [Value::Null, Value::Float(0.5), Value::Int(i64::MAX)] {
+        rows[0][0] = invalid;
+        assert!(Grid::build(rows, 0, 1).is_none());
+    }
 }

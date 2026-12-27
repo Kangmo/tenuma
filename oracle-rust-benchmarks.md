@@ -5035,3 +5035,208 @@ took 197.36 and 167.57 µs. This measurement includes neither the
 first predicate nor formatting. The next construction experiment
 can reuse the already checked primary integers in the constant case.
 Keep the residual test on both columns.
+
+## Reusing gathered index keys, 2026-12-28
+
+The indexed C reference checks the warehouse layout once and addresses
+STOCK and DISTRICT by item or district ID. The SQL builder already
+gathers both integer coordinates to find the grid bounds. When the
+second coordinate was constant, it discarded the array and rescanned
+the original table to make primary buckets. This release uses the
+checked primary coordinates directly, retaining the signed first key
+and preserving input order. The SQL residual continues to check both
+columns on every probe. No assumption about a particular warehouse
+or its future writes enters the plan.
+
+### First build and fallback
+
+In two separate optimized diagnostic builds, timed construction from
+before the grid attempt to availability of usable buckets, including
+fallback. Logged after stopping the timer. Ran 12 alternating pairs
+per seed, worker count (1 or 4) and CPU set (starting on 2 or 44).
+All 192 executions matched the frozen oracles. Each observed nine
+index builds with matching cardinalities. The three constant cases
+each skipped the second table visit on all 96 new runs.
+
+| Index or sum within a run | Prior µs | Current µs | Median paired time change | Wins |
+|---|---:|---:|---:|---:|
+| ORDERS by district | 33.961 | 21.096 | −37.57% | 86/96 |
+| STOCK by item | 18.691 | 16.171 | −10.34% | 68/96 |
+| DISTRICT by ID | 0.626 | 0.776 | +11.47% | 33/96 |
+| All three affected builds | 55.301 | 41.901 | −25.89% | 85/96 |
+| ORDERS by customer and district | 51.484 | 56.614 | +5.19% | 33/96 |
+| ORDER_LINE by order and district | 218.522 | 224.809 | +2.05% | 42/96 |
+| All nine builds | 461.846 | 456.495 | −0.53% | 50/96 |
+
+Times are independent medians. The sums include work on concurrent
+workers. At four workers the paired sum of all nine builds rose
+1.26% on CPUs 2–5 and 5.72% on 44–47. At one worker it fell 1.87%
+and 2.58%. These sums do not measure critical-path latency.
+
+### Prepared warehouse performance
+
+Compared prior release 87da28a and the new release with both handwritten
+C paths using the same two frozen 600-request traces. Trained Clang
+21.1.8 on both verified four-worker paths for each seed and rebuilt
+with -O3, native target and tuning, and full LTO. Included the 1–16
+worker, malformed input, changed payment and sanitizer checks.
+Rotated four processes over 15 rounds per cell. Each SQL run verified
+all replies, canonical reads and nine final tables. C checked the same
+reads and final state. All 720 runs passed.
+
+Rates are internal in-memory requests per second. Parsing, binding and
+native compilation finish before execution timing. Worker startup,
+execution, result production and worker completion are timed. These
+figures exclude network and durable publication and are not tpmC.
+The CPU column gives the first of consecutive cores. Rate and time
+columns are medians. Change is the median of paired SQL rate changes.
+
+| Seed | Workers | CPU | Prior SQL | Current SQL | Change | Wins | Prep ms | Execute ms | Scan C | Indexed C | C / SQL |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 267,346 | 274,252 | +3.00% | 15/15 | 22.468 | 2.188 | 226,171 | 1,177,110 | 4.29× |
+| A | 1 | 44 | 268,169 | 275,664 | +2.68% | 14/15 | 22.310 | 2.177 | 225,810 | 1,195,176 | 4.34× |
+| A | 2 | 2 | 362,476 | 374,209 | +3.61% | 15/15 | 16.369 | 1.603 | 278,321 | 1,021,376 | 2.73× |
+| A | 2 | 44 | 366,835 | 376,139 | +2.21% | 15/15 | 16.216 | 1.595 | 275,340 | 1,037,210 | 2.76× |
+| A | 4 | 2 | 582,215 | 572,672 | -0.09% | 7/15 | 12.004 | 1.048 | 270,823 | 748,049 | 1.31× |
+| A | 4 | 44 | 661,121 | 673,834 | +2.60% | 12/15 | 11.473 | 0.890 | 351,339 | 955,734 | 1.42× |
+| B | 1 | 2 | 267,681 | 276,180 | +2.86% | 14/15 | 22.666 | 2.172 | 223,394 | 1,184,584 | 4.29× |
+| B | 1 | 44 | 269,817 | 277,503 | +2.85% | 14/15 | 22.485 | 2.162 | 230,278 | 1,189,881 | 4.29× |
+| B | 2 | 2 | 361,564 | 369,390 | +2.44% | 13/15 | 16.533 | 1.624 | 292,173 | 1,019,309 | 2.76× |
+| B | 2 | 44 | 363,563 | 373,586 | +2.21% | 14/15 | 16.150 | 1.606 | 343,924 | 1,031,777 | 2.76× |
+| B | 4 | 2 | 579,539 | 579,882 | +1.16% | 9/15 | 12.344 | 1.035 | 254,687 | 731,904 | 1.26× |
+| B | 4 | 44 | 648,576 | 667,726 | +2.56% | 11/15 | 11.580 | 0.899 | 344,865 | 940,898 | 1.41× |
+
+SQL won 153 of 180 pairs with a +2.58% median rate change. One and
+two workers won 114 of 120. Four workers won 39 of 60. The measured
+change covers the whole release, including code placement. The saved
+builder time alone does not account for all of it.
+
+### Allocation and row controls
+
+Both seeds used 1,744 allocations and 24 unmaps with one worker,
+and 1,773 allocations with four. The four-worker syscall counts were
+87 and 90 including thread setup and synchronization. The standalone
+update loops made no system calls. These controls measure independent
+instrumented processes.
+
+In 24 alternating pairs at 1,024 rows across CPUs 2 and 44 the mixed
+prepared reply test took 1.05% longer, repeated point writes took
+1.05% less time, and full prepared updates took 0.80% longer.
+Reused projection took 2.75% less time while ordered first-row
+projection took 3.14% longer. These separate controls do not justify
+closing I16.
+
+### Correctness controls
+
+The constant-key test failed on the previous builder because it
+returned no result after gathering valid coordinates. It now checks
+the direct and grouped primary results against the independent
+single-column builder, including duplicate, negative, signed zero
+and signed-boundary values. Additional checks cover excessive span,
+invalid coordinates, payload and key edits, a second-coordinate
+change, a nonconstant append and transaction rollback.
+
+The CLI differential ran 2,380 commands per release over 140 tables.
+Five ID layouts (ordered, scattered, adjacent duplicates, shuffled,
+and a gap), seven sizes from 7 to 128 rows and four origins included
+both signed i32 boundaries. All 1,540 counts per release matched an
+independent calculation before writes, after a second-key change and
+append, and after rollback. Complete outputs were byte-identical.
+
+All 254 tests passed in debug and again in release. The scoped
+client compile-time check, physical node 0 placement, publication
+faults and single-node Docker kill passed. Both frozen traces
+recovered all nine tables and replies over the plain and shared-memory
+connections. The mapped client consumed 4,047,926 and 4,048,076 bytes
+respectively, reading just the 8-byte header from the socket each time.
+
+The two-node virtual NUMA test passed active-member kill, promotion,
+rejoin, failback and cold recovery with one Docker member per node.
+Guest resets during open, staged and acknowledged changes recovered
+the expected generations on new and reused slots. Five analytical
+smoke queries completed without engine errors. These checks do not
+qualify a physical multi-socket deployment.
+
+### Duplicate baseline control
+
+Ran another 576 checked processes. Compared the new executable to
+the mean of two byte-identical prior copies within each triple.
+Used all six orders four times per seed, placement and worker count.
+The copy columns give median signed and absolute rate differences
+between identical executables.
+
+| Workers | First CPU | Triples | Copy difference | Absolute difference | Current change | Current wins |
+|---|---|---:|---:|---:|---:|---:|
+| 1 | 2 | 48 | +0.37% | 4.58% | +4.70% | 38 |
+| 1 | 44 | 48 | -0.30% | 1.37% | +1.93% | 40 |
+| 1 | Both | 96 | -0.10% | 1.96% | +2.46% | 78 |
+| 4 | 2 | 48 | -0.32% | 22.05% | +4.44% | 30 |
+| 4 | 44 | 48 | +0.41% | 6.27% | +5.14% | 35 |
+| 4 | Both | 96 | +0.17% | 8.99% | +5.04% | 65 |
+
+The one-worker improvement repeated on both CPU placements. Four
+workers won 65 of 96 comparisons, but the absolute variation between
+identical executables exceeded the median gain. In particular CPUs
+2–5 had a 22.05% median absolute difference. Avoid treating 5.04%
+as a stable four-worker effect size.
+
+### Table-group controls
+
+Reused the preceding isolated table driver, rotating each table to
+the first position twice per seed and CPU. Prepared each table's
+statements together, then timed execute_into. All 128 processes
+checked the original result order and final warehouse image.
+
+| Table | Prior µs | Current µs | Paired time change | Wins |
+|---|---:|---:|---:|---:|
+| STOCK | 582.93 | 580.17 | −1.54% | 41/64 |
+| ITEM | 341.82 | 348.80 | +2.10% | 20/64 |
+| ORDERS | 368.54 | 365.05 | −1.72% | 44/64 |
+| DISTRICT | 97.03 | 92.41 | −3.33% | 45/64 |
+| ORDER_LINE | 413.20 | 415.60 | 0.00% | 32/64 |
+| CUSTOMER | 216.87 | 216.04 | +0.16% | 31/64 |
+| HISTORY | 23.54 | 22.99 | −0.63% | 35/64 |
+| WAREHOUSE | 82.35 | 77.84 | −6.88% | 46/64 |
+
+All three groups using the new path improved in the paired median.
+The smaller DISTRICT build penalty did not carry through to its whole
+group. ITEM and WAREHOUSE have no constant-coordinate grid build. Their
+opposite movements also caution against attributing every difference
+to this algorithm.
+
+### Same-process builder control
+
+Compiled the prior and current grid sources into one optimized
+diagnostic executable with the shared bucket implementation. After
+checking each warehouse replay, round-tripped its final typed rows
+through bincode and verified identical serialized bytes. Both builders
+received the same allocated rows. Alternated first position over
+128 pairs per index, six processes per seed and CPU (2 and 44).
+Timed construction through return of the buckets, including fallback,
+and checked distinct counts after stopping the timer. These are warm
+repeated builds. The 3,072 pairs per index share 24 processes.
+
+| Table and key | Prior µs | Current µs | Paired change | Wins |
+|---|---:|---:|---:|---:|
+| ORDERS district, warehouse | 31.280 | 18.436 | −41.00% | 3,072 |
+| STOCK item, warehouse | 7.695 | 5.771 | −25.01% | 3,059 |
+| DISTRICT ID, warehouse | 0.111 | 0.091 | −18.18% | 2,987 |
+| ORDERS customer, district | 22.373 | 22.584 | +0.77% | 649 |
+| ORDERS ID, district | 20.630 | 20.820 | +0.83% | 510 |
+| ORDER_LINE order, district | 57.831 | 58.523 | +1.20% | 507 |
+| CUSTOMER ID, district | 16.652 | 17.294 | +3.86% | 141 |
+
+The constant cases benefited even on warm inputs. All true two-key
+cases slowed in this control. Separate the primary-only branch from
+the full-grid loop in a follow-up and compare both code orders.
+
+### HISTORY append control
+
+Started with the 100 HISTORY appends before running any other prepared
+group. Replayed all eight groups and checked the final results. Rotated
+8cd1d61, the scoped release, a byte-identical copy of that release and
+the new release through all 24 orders per seed and CPU. All 384 runs
+passed. The scoped version again took longer than 8cd1d61 (+2.74%,
+30 wins in 96 pairs). The two copies differed by −0.43% signed and
+3.50% absolute at the median. Current versus scoped took 0.93% less
+time, winning 60/96. The earlier append penalty remains under review.

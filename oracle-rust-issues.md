@@ -578,3 +578,36 @@ strings and use the current unmetered cost runner for borrowed output.
   21.73 µs, a paired 2.70% increase. HISTORY has no index to reuse.
   Cause unknown. Check repeatability with matched append-only and
   identical-binary controls before changing that path. Resolved no.
+
+### M39ac2q verification of I11 and I18
+
+- Reproduced on the measured release using T(id number, priority
+  number, label varchar2(32)). SELECT label FROM t WHERE id>1 ORDER BY
+  priority reports ORA-00904. Adding priority to the projection works.
+  Selecting label with ORDER BY id DESC FETCH FIRST 1 ROWS ONLY fails
+  with or without a WHERE clause. An output alias and ordinal 1 work.
+- Both the direct and general binders call resolve_order with only
+  the output labels. Bind eligible source keys independently of reply
+  width. Preserve alias and ordinal precedence, ties, NULLs and DISTINCT
+  restrictions. Resolved no. I11 and I18 describe the same deficiency.
+
+### I29 — Two-dimensional build cost after constant-key reuse, M39ac2q
+
+- Run both grid builders on the same final warehouse rows in alternating
+  order, 128 pairs per index in each of 24 processes. The four true
+  two-coordinate builds took 0.77–3.86% longer. The full ORDER_LINE
+  workload was even across 64 pairs and CUSTOMER took 0.16% longer.
+- The new shared builder selects both the signed origin and storage
+  shape. The precise cost of the branches versus executable layout is
+  unknown. Isolate a dedicated constant-key exit, compare generated
+  code and both link orders, and check identical data and result sets.
+  Resolved no.
+
+### HISTORY follow-up, M39ac2q
+
+- Run the 100 HISTORY inserts as the first prepared group and rotate
+  all four executables through every order. Scoped versus 8cd1d61
+  repeated the +2.74% time change, with 30/96 wins. Identical copies
+  differed by 3.50% absolute at the median. This table has no probe.
+  Check directory setup and worker cleanup separately before changing
+  the scope rule. Cause unconfirmed. Resolved no.

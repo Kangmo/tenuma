@@ -1874,3 +1874,41 @@ results and times query receipt through consumption and ACK.
   invalid and mixed numeric fallbacks. Test duplicate positions,
   signed zero, nonconstant appends, payload and key updates, rollback
   and memory caps. Measure the complete build and prepared workload.
+
+### M39ac2q — Reuse gathered keys for a constant second coordinate
+
+1. EXISTS / HAVE. Confirmed the fallback on the measured release's
+   diagnostic build and verified 96-row live mutation, nonconstant
+   append and explicit rollback. C validates dense layouts once,
+   then looks up STOCK and DISTRICT by their first coordinate.
+2. COMPOSITION / GAP. Test the grid builder with a constant second key
+   before coding. Use the same compact primary builder for table-backed
+   and gathered integer keys. Preserve direct and grouped formats,
+   exact conversion, order, sparse cutoff and checked arithmetic.
+   Represent a primary-only result without grid metadata. Unsupported
+   coordinates retain the existing full primary fallback. Never infer
+   a match from one key alone. Check appends, key and payload edits,
+   snapshot restore, signed bounds, malformed and shuffled values.
+3. COMPOSITION / GAP. Alternate before and after diagnostics on the
+   frozen seeds, timing the entire build including any fallback. Check
+   all replies, typed reads and final data. Keep diagnostic timing
+   separate from full release comparison, row costs, grouped workloads,
+   hardware placement and recovery checks. Review HISTORY and I16.
+
+#### Gap Registry after M39ac2q
+
+- COMPOSITION / HAVE. Reuse the exact primary coordinates and existing
+  bucket types. Confirmed three avoided rescans, the full set of
+  residual, append, rollback and durability checks, and 153 wins in
+  180 SQL pairs. Retain for the repeated whole-workload and constant
+  build improvements. The indexed C lead remains.
+- M39ac2r COMPOSITION / GAP. I29. Compare a separate primary-only
+  construction exit with the shared branch, using both code orders
+  and the same checked row allocations. Keep the old two-dimensional
+  allocation bound and order proofs. Verify append-only HISTORY, I16,
+  four-worker variation and the full warehouse workload.
+- EXISTS / PARTIAL. I11 and I18 share a source-key binding defect on
+  this release. Cover order keys outside the visible columns in native
+  plans and general projection without exposing extra result columns.
+  HA group eligibility, production resource bounds and qualification
+  on physical multi-socket hardware remain open.

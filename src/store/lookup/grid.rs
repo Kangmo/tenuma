@@ -26,7 +26,13 @@ fn distance(value: i32, low: i32) -> Option<usize> {
 }
 
 impl Grid {
-    pub fn build(rows: &[Vec<Value>], primary: usize, column: usize) -> Option<(Self, Buckets)> {
+    /// A failed gather requests the normal primary fallback. A successful
+    /// one may already provide primary buckets without a two-key grid.
+    pub fn build(
+        rows: &[Vec<Value>],
+        primary: usize,
+        column: usize,
+    ) -> Option<(Option<Self>, Buckets)> {
         // The offset directory may consume at most twice the space of
         // the row positions, plus its sentinel. Check before allocating.
         const MAX_SLOTS_PER_ROW: usize = 2;
@@ -61,7 +67,15 @@ impl Grid {
         let width = distance(high[0], low[0])?.checked_add(1)?;
         let height = distance(high[1], low[1])?.checked_add(1)?;
         let area = width.checked_mul(height)?;
-        if height == 1 || area > rows.len().checked_mul(MAX_SLOTS_PER_ROW)? {
+        // A constant second key cannot narrow a primary bucket. Keep the
+        // ordinary compact index's one-slot-per-row bound and key origin.
+        let primary_only = height == 1;
+        let limit = if primary_only {
+            rows.len()
+        } else {
+            rows.len().checked_mul(MAX_SLOTS_PER_ROW)?
+        };
+        if area > limit {
             return None;
         }
         let grid = Self {
@@ -69,18 +83,24 @@ impl Grid {
             low,
             span: [width, height],
         };
+        let first = if primary_only { i64::from(low[0]) } else { 0 };
         let slot = |position: usize| grid.position(pairs[position]);
         let buckets = if area == rows.len() && (0..area).all(|i| slot(i) == Some(i)) {
             Buckets::Direct {
-                first: 0,
+                first,
                 count: area,
                 hit: 0,
             }
+        } else if primary_only {
+            // Group the already checked coordinates in source order. Run
+            // ranges are only valid for two-key probes. The native residual
+            // still checks the second key after an update or append.
+            Buckets::grouped(first, width, pairs.len(), |i| distance(pairs[i][0], low[0]))?
         } else {
             grid.runs(&pairs, area)
                 .or_else(|| Buckets::grouped(0, area, rows.len(), slot))?
         };
-        Some((grid, buckets))
+        Some(((!primary_only).then_some(grid), buckets))
     }
 
     fn runs(&self, pairs: &[[i32; 2]], area: usize) -> Option<Buckets> {

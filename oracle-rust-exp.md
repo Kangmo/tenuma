@@ -1065,3 +1065,15 @@ suppressed and prove rejection with an actual 64 KiB slot.
 - The first live run in new scratch could not import transfer. The
   fixture scripts call a sibling framing helper. Copy that dependency
   too and resume at the interrupted live check.
+
+### M39ac2q, 2026-12-28
+
+- A constant warehouse coordinate caused Grid::build to discard two
+  checked integer columns. The fallback reread each row to produce a
+  primary index. Reuse the primary values with their signed origin
+  and one-slot-per-row limit. Distinguish a completed primary index
+  from a rejected gather. Keep the live secondary predicate.
+- A CLI rollback initially left 11 of 12 hits. Each write was
+  autocommitted after the preceding COMMIT. Opening a transaction with
+  BEGIN before both edits restored all 12 hits on ROLLBACK. Include the
+  transaction boundary explicitly when testing snapshot restoration.

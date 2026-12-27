@@ -333,7 +333,7 @@ impl Lookups {
         } else {
             let (grid, buckets) =
                 match second.and_then(|other| Grid::build(&table.rows, column, other)) {
-                    Some((grid, buckets)) => (Some(grid), buckets),
+                    Some(index) => index,
                     None => (None, Buckets::build(&table.rows, column)?),
                 };
             #[cfg(test)]
