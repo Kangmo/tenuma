@@ -19,3 +19,5 @@ The CLI has usage and startup, a local SQL session (line input, results/errors, 
 - [x] TC-15 Resident SQL allocation scaling, projection and streaming aggregate equivalence, large IN with NULL and mixed types, join payloads and indexed reads and writes through rollback, DDL and direct mutations.
 - [x] TC-16 Single Docker member, SIGKILL during uncommitted insert, update and delete. Verify exact cold recovery and persistence of a subsequent commit.
 - [x] M32. Compare all nine final tables and five warm query results for the local controls. Repeat for five rounds and check every operation succeeded.
+- [x] M33. Native PL/SQL expressions and blocks, recursive routines, cursor restoration, exceptions without DML replay, numeric cap boundaries, shadowed variables and nested loops. Verify output and post-return trace.
+- [ ] M34. SQL DDL, DML, query, group and native operator tracing in one session.

@@ -3,12 +3,10 @@
 //
 // The generated function takes a mutable f64 frame (one slot per
 // variable, in MIR order), a `DBMS_OUTPUT.PUT_LINE` callback, and a
-// context pointer, and returns 0 on success or 1 to abort (division by
-// zero, loop-iteration cap). An abort discards the partial output and
-// the caller re-runs the block through the `PlExecutor` interpreter,
-// so compiled and interpreted behaviour agree. NaN is the NULL
+// context pointer, and returns a distinct status for success, division
+// by zero and iteration overflow. Failures never replay the block. NaN is the NULL
 // sentinel: it propagates through arithmetic and is falsy in
-// conditions, matching the interpreter's NULL rules for numeric
+// conditions, matching the SQL NULL rules for numeric
 // expressions.
 //
 // Frame pointer, callback and context live in the callee-saved
@@ -27,7 +25,6 @@ use crate::sql::plsql::{PlBlock, MAX_LOOP_ITERATIONS};
 #[repr(C)]
 struct BlockContext {
     output: *mut Vec<String>,
-    iteration_counter: i64,
 }
 
 type PutLineCallback = extern "C" fn(*mut BlockContext, f64);
@@ -45,7 +42,7 @@ const NAN_BITS: u64 = 0x7FF8_0000_0000_0000;
 
 /// Integral values print as integers; other values use the same
 /// 15-decimal form as `Value::Float::to_text`; NaN (NULL) prints as an
-/// empty line, as the interpreter does for NULL.
+/// empty line.
 extern "C" fn put_line_callback(context: *mut BlockContext, value: f64) {
     unsafe {
         let context = &mut *context;
@@ -77,6 +74,7 @@ struct StmtEmitter {
     jump_fixups: Vec<(usize, usize)>,
     /// rel32 positions that must target the abort sequence.
     abort_fixups: Vec<usize>,
+    division_fixups: Vec<usize>,
 }
 
 impl StmtEmitter {
@@ -184,7 +182,7 @@ impl StmtEmitter {
 
     /// Comparison in xmm0 (left) vs xmm1 (right) producing 0.0/1.0.
     /// An unordered comparison (a NaN operand) yields 0.0, matching
-    /// the interpreter where a NULL comparison is never true.
+    /// the SQL rule that a NULL comparison is never true.
     fn emit_comparison(&mut self, op: &str) {
         self.emit_all(&[0x66, 0x0F, 0x2F, 0xC1]); // comisd xmm0, xmm1
         let unordered_jump = self.emit_jcc_placeholder(0x8A); // jp Lnan
@@ -247,14 +245,13 @@ impl StmtEmitter {
                     "-" => self.emit_all(&[0xF2, 0x0F, 0x5C, 0xC1]), // subsd
                     "*" => self.emit_all(&[0xF2, 0x0F, 0x59, 0xC1]), // mulsd
                     "/" => {
-                        // A zero divisor aborts to the interpreter,
-                        // which raises ZERO_DIVIDE.
+                        // A zero divisor raises ZERO_DIVIDE.
                         self.emit_all(&[0x66, 0x0F, 0xEF, 0xD2]); // pxor xmm2, xmm2
                         self.emit_all(&[0x66, 0x0F, 0x2F, 0xCA]); // comisd xmm1, xmm2
                         let unordered_jump = self.emit_jcc_placeholder(0x8A); // jp Ldiv
                         let nonzero_jump = self.emit_jcc_placeholder(0x85); // jne Ldiv
                         let abort_jump = self.emit_jmp_placeholder();
-                        self.abort_fixups.push(abort_jump);
+                        self.division_fixups.push(abort_jump);
                         let div_offset = self.bytes.len();
                         self.patch_rel32(unordered_jump, div_offset);
                         self.patch_rel32(nonzero_jump, div_offset);
@@ -317,11 +314,12 @@ impl StmtEmitter {
         }
     }
 
-    fn emit_iteration_guard(&mut self) {
-        self.emit_all(&[0x49, 0x8B, 0x45, 0x08]); // mov rax, [r13+8]
-        self.emit_all(&[0x48, 0xFF, 0xC0]); // inc rax
-        self.emit_all(&[0x49, 0x89, 0x45, 0x08]); // mov [r13+8], rax
-        self.emit_all(&[0x48, 0x3D]); // cmp rax, imm32
+    fn emit_iteration_guard(&mut self, slot: usize) {
+        let offset = (slot * std::mem::size_of::<f64>()) as u32;
+        self.emit_all(&[0x48, 0xFF, 0x83]); // inc qword [rbx+disp32]
+        self.emit_u32(offset);
+        self.emit_all(&[0x48, 0x81, 0xBB]); // cmp qword [rbx+disp32], imm32
+        self.emit_u32(offset);
         self.emit_u32(MAX_LOOP_ITERATIONS as u32);
         let abort_jump = self.emit_jcc_placeholder(0x8F); // jg abort
         self.abort_fixups.push(abort_jump);
@@ -377,7 +375,12 @@ impl StmtEmitter {
                 self.patch_rel32(true_jump, self.bytes.len());
             }
             MirInstr::ExitLoop => {} // resolved to Jump by the MIR fixup pass
-            MirInstr::IterationGuard => self.emit_iteration_guard(),
+            MirInstr::ResetIterations(slot) => {
+                self.emit_all(&[0x48, 0xC7, 0x83]); // mov qword [rbx+disp32], 0
+                self.emit_u32((*slot * std::mem::size_of::<f64>()) as u32);
+                self.emit_u32(0);
+            }
+            MirInstr::IterationGuard(slot) => self.emit_iteration_guard(*slot),
             MirInstr::ForInit {
                 variable,
                 low,
@@ -417,6 +420,7 @@ fn emit_program(program: &MirProgram) -> Vec<u8> {
         block_offsets: Vec::new(),
         jump_fixups: Vec::new(),
         abort_fixups: Vec::new(),
+        division_fixups: Vec::new(),
     };
     // Prologue: save callee-saved registers, keep frame/callback/context.
     emitter.emit_all(&[0x53]); // push rbx
@@ -435,11 +439,20 @@ fn emit_program(program: &MirProgram) -> Vec<u8> {
     emitter.emit_all(&[0x48, 0xC7, 0xC0]);
     emitter.emit_u32(0); // mov rax, 0
     let epilogue_jump = emitter.emit_jmp_placeholder();
+    let division_offset = emitter.bytes.len();
+    emitter.emit_all(&[0x48, 0xC7, 0xC0]);
+    emitter.emit_u32(DIVISION_BY_ZERO);
+    let division_return = emitter.emit_jmp_placeholder();
     let abort_offset = emitter.bytes.len();
     emitter.emit_all(&[0x48, 0xC7, 0xC0]);
-    emitter.emit_u32(1); // mov rax, 1
+    emitter.emit_u32(ITERATION_OVERFLOW);
     let epilogue_offset = emitter.bytes.len();
     emitter.patch_rel32(epilogue_jump, epilogue_offset);
+    emitter.patch_rel32(division_return, epilogue_offset);
+    for &position in &emitter.division_fixups {
+        let displacement = division_offset as i64 - (position as i64 + 4);
+        emitter.bytes[position..position + 4].copy_from_slice(&(displacement as i32).to_le_bytes());
+    }
     emitter.emit_all(&[0x41, 0x5D]); // pop r13
     emitter.emit_all(&[0x41, 0x5C]); // pop r12
     emitter.emit_all(&[0x5B]); // pop rbx
@@ -467,10 +480,10 @@ fn lookup_compiled(block: &PlBlock, program: &MirProgram) -> Option<Arc<Code>> {
     })
 }
 
-/// Try to run a PL/SQL block as generated machine code. Returns `None`
-/// when the block is outside the numeric compiled subset or the
-/// generated code aborts (division by zero, iteration cap) — the
-/// caller then executes it with the interpreter instead.
+const DIVISION_BY_ZERO: u32 = 1;
+const ITERATION_OVERFLOW: u32 = 2;
+
+/// None means the general-purpose native ABI is required.
 pub fn try_execute_compiled(block: &PlBlock) -> Option<String> {
     let program = lower(block)?;
     let compiled = lookup_compiled(block, &program)?;
@@ -478,7 +491,6 @@ pub fn try_execute_compiled(block: &PlBlock) -> Option<String> {
     let mut output: Vec<String> = Vec::new();
     let mut context = BlockContext {
         output: &mut output as *mut Vec<String>,
-        iteration_counter: 0,
     };
     // SAFETY: this cache holds only BlockFn code. Its Arc, the variable
     // frame and the callback context all live until the generated call returns.
@@ -486,8 +498,14 @@ pub fn try_execute_compiled(block: &PlBlock) -> Option<String> {
         let func: BlockFn = std::mem::transmute(compiled.entry());
         func(frame.as_mut_ptr(), put_line_callback, &mut context)
     };
-    if status != 0 {
-        return None;
+    if std::env::var_os("ORACLE_PLSQL_TRACE").is_some() {
+        eprintln!("plsql-native: numeric status={status}");
+    }
+    match status as u32 {
+        0 => {}
+        DIVISION_BY_ZERO => return Some("ORA-01476: divisor is equal to zero".into()),
+        ITERATION_OVERFLOW => return Some("ORA-06502: PL/SQL: numeric or value error".into()),
+        _ => return Some("ORA-06550: invalid native PL/SQL status".into()),
     }
     Some(if output.is_empty() {
         "PL/SQL procedure successfully completed.".to_string()

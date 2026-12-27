@@ -3,12 +3,10 @@
 //
 // Parsing lives in the free functions below (they drive the shared SQL
 // `Parser` so embedded expressions and queries reuse the SQL grammar).
-// Execution is a tree-walking interpreter (`PlExecutor`) over the SQL
-// store: embedded DML runs through the normal `exec_stmt` path after
-// variable substitution, and `SELECT INTO` / cursors run through
-// `mlir::select_rows`. Variable references are resolved by the
-// interpreter before builtin functions see them, so the existing
-// scalar-function machinery is reused unchanged.
+// Native code handles statement control flow. Runtime operations resolve
+// variables and invoke the existing SQL store and cursor implementations.
+mod native;
+pub(crate) mod expression;
 use super::ast::{Expr, Statement, Value};
 use super::parser::Parser;
 use super::{cast_value, cmp_val, eval_bin, eval_call, eval_un, like_match, truthy, RowCtx};
@@ -662,204 +660,7 @@ impl<'store> PlExecutor<'store> {
     }
 
     fn exec_block(&mut self, block: &PlBlock, env: &mut PlEnv) -> Result<PlFlow, PlException> {
-        env.push_frame();
-        let declaration_result = self.declare_block_variables(block, env);
-        let result = match declaration_result {
-            Err(exception) => Err(exception),
-            Ok(()) => self.exec_statements(&block.body, env),
-        };
-        let handled = match result {
-            Err(exception) => match block.handlers.iter().find(|handler| exception.matches_handler(handler)) {
-                Some(handler) => {
-                    let handler_body = handler.body.clone();
-                    self.exec_statements(&handler_body, env)
-                }
-                None => Err(exception),
-            },
-            Ok(flow) => Ok(flow),
-        };
-        env.pop_frame();
-        handled
-    }
-
-    fn declare_block_variables(&mut self, block: &PlBlock, env: &mut PlEnv) -> Result<(), PlException> {
-        for declaration in &block.declarations {
-            match declaration.kind {
-                PlDeclKind::Exception => {}
-                PlDeclKind::Cursor => {
-                    if let Some(query) = &declaration.cursor_query {
-                        self.cursors.insert(declaration.name.to_uppercase(), CursorState::new((**query).clone()));
-                    }
-                }
-                PlDeclKind::Variable => {
-                    let value = match &declaration.default {
-                        Some(default_expr) => self.eval_pl(default_expr, env)?,
-                        None => Value::Null,
-                    };
-                    env.declare(&declaration.name, value, declaration.is_constant);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn exec_statements(&mut self, statements: &[PlStmt], env: &mut PlEnv) -> Result<PlFlow, PlException> {
-        for statement in statements {
-            match self.exec_statement(statement, env)? {
-                PlFlow::Normal => {}
-                flow => return Ok(flow),
-            }
-        }
-        Ok(PlFlow::Normal)
-    }
-
-    fn exec_statement(&mut self, statement: &PlStmt, env: &mut PlEnv) -> Result<PlFlow, PlException> {
-        match statement {
-            PlStmt::Assign { target, value } => {
-                let evaluated = self.eval_pl(value, env)?;
-                env.assign(target, evaluated)?;
-                Ok(PlFlow::Normal)
-            }
-            PlStmt::Sql(sql_statement) => {
-                self.exec_sql_statement(sql_statement, env)?;
-                Ok(PlFlow::Normal)
-            }
-            PlStmt::SelectInto { query, targets } => {
-                self.exec_select_into(query, targets, env)?;
-                Ok(PlFlow::Normal)
-            }
-            PlStmt::If { branches, else_body } => {
-                for (condition, body) in branches {
-                    if truthy(self.eval_pl(condition, env)?) {
-                        return self.exec_statements(body, env);
-                    }
-                }
-                match else_body {
-                    Some(body) => self.exec_statements(body, env),
-                    None => Ok(PlFlow::Normal),
-                }
-            }
-            PlStmt::Case { selector, branches, else_body } => {
-                match selector {
-                    None => {
-                        for (condition, body) in branches {
-                            if truthy(self.eval_pl(condition, env)?) {
-                                return self.exec_statements(body, env);
-                            }
-                        }
-                    }
-                    Some(selector_expression) => {
-                        let selector_value = self.eval_pl(selector_expression, env)?;
-                        for (when_expression, body) in branches {
-                            let when_value = self.eval_pl(when_expression, env)?;
-                            if !selector_value.is_null()
-                                && !when_value.is_null()
-                                && cmp_val(&selector_value, &when_value) == std::cmp::Ordering::Equal
-                            {
-                                return self.exec_statements(body, env);
-                            }
-                        }
-                    }
-                }
-                match else_body {
-                    Some(body) => self.exec_statements(body, env),
-                    None => Ok(PlFlow::Normal),
-                }
-            }
-            PlStmt::Loop { body } => {
-                let mut iterations = 0i64;
-                loop {
-                    iterations += 1;
-                    if iterations > MAX_LOOP_ITERATIONS {
-                        return Err(PlException::new("VALUE_ERROR", "loop iteration limit exceeded"));
-                    }
-                    match self.exec_statements(body, env)? {
-                        PlFlow::ExitLoop => return Ok(PlFlow::Normal),
-                        PlFlow::Return(value) => return Ok(PlFlow::Return(value)),
-                        PlFlow::Normal => {}
-                    }
-                }
-            }
-            PlStmt::While { condition, body } => {
-                let mut iterations = 0i64;
-                while truthy(self.eval_pl(condition, env)?) {
-                    iterations += 1;
-                    if iterations > MAX_LOOP_ITERATIONS {
-                        return Err(PlException::new("VALUE_ERROR", "loop iteration limit exceeded"));
-                    }
-                    match self.exec_statements(body, env)? {
-                        PlFlow::ExitLoop => return Ok(PlFlow::Normal),
-                        PlFlow::Return(value) => return Ok(PlFlow::Return(value)),
-                        PlFlow::Normal => {}
-                    }
-                }
-                Ok(PlFlow::Normal)
-            }
-            PlStmt::For { variable, low, high, reverse, body } => {
-                let low_value = self.eval_pl(low, env)?;
-                let high_value = self.eval_pl(high, env)?;
-                let low_number = numeric_value(&low_value).ok_or_else(|| PlException::new("VALUE_ERROR", "FOR loop bound is not numeric"))?;
-                let high_number = numeric_value(&high_value).ok_or_else(|| PlException::new("VALUE_ERROR", "FOR loop bound is not numeric"))?;
-                env.push_frame();
-                let mut iteration = if *reverse { high_number } else { low_number };
-                let mut flow = PlFlow::Normal;
-                loop {
-                    if *reverse && iteration < low_number { break; }
-                    if !*reverse && iteration > high_number { break; }
-                    env.declare(variable, Value::Int(iteration), false);
-                    match self.exec_statements(body, env) {
-                        Ok(PlFlow::ExitLoop) => break,
-                        Ok(PlFlow::Return(value)) => { flow = PlFlow::Return(value); break; }
-                        Ok(PlFlow::Normal) => {}
-                        Err(exception) => {
-                            env.pop_frame();
-                            return Err(exception);
-                        }
-                    }
-                    if *reverse { iteration -= 1; } else { iteration += 1; }
-                }
-                env.pop_frame();
-                Ok(flow)
-            }
-            PlStmt::Exit { condition } => {
-                let should_exit = match condition {
-                    None => true,
-                    Some(condition) => truthy(self.eval_pl(condition, env)?),
-                };
-                if should_exit { Ok(PlFlow::ExitLoop) } else { Ok(PlFlow::Normal) }
-            }
-            PlStmt::Null => Ok(PlFlow::Normal),
-            PlStmt::Return(value) => {
-                let evaluated = match value {
-                    Some(expr) => Some(self.eval_pl(expr, env)?),
-                    None => None,
-                };
-                Ok(PlFlow::Return(evaluated))
-            }
-            PlStmt::Raise(name) => Err(PlException::new(name.as_deref().unwrap_or("RAISED_EXCEPTION"), "")),
-            PlStmt::PutLine(expr) => {
-                let value = self.eval_pl(expr, env)?;
-                self.output.push(if value.is_null() { String::new() } else { value.to_text() });
-                Ok(PlFlow::Normal)
-            }
-            PlStmt::Call { name, args } => {
-                self.call_routine(name, args, env)?;
-                Ok(PlFlow::Normal)
-            }
-            PlStmt::Block(block) => self.exec_block(block, env),
-            PlStmt::OpenCursor(name) => {
-                self.open_cursor(name, env)?;
-                Ok(PlFlow::Normal)
-            }
-            PlStmt::FetchCursor { cursor, targets } => {
-                self.fetch_cursor(cursor, targets, env)?;
-                Ok(PlFlow::Normal)
-            }
-            PlStmt::CloseCursor(name) => {
-                self.close_cursor(name)?;
-                Ok(PlFlow::Normal)
-            }
-        }
+        native::execute(block, self, env)
     }
 
     fn exec_sql_statement(&mut self, statement: &Statement, env: &mut PlEnv) -> Result<(), PlException> {
@@ -954,6 +755,10 @@ impl<'store> PlExecutor<'store> {
     }
 
     fn call_routine(&mut self, name: &str, args: &[Expr], caller_env: &mut PlEnv) -> Result<Option<Value>, PlException> {
+        self.invoke_routine(name, args, None, caller_env)
+    }
+
+    fn invoke_routine(&mut self, name: &str, args: &[Expr], values: Option<&[Value]>, caller_env: &mut PlEnv) -> Result<Option<Value>, PlException> {
         if self.call_depth >= MAX_CALL_DEPTH {
             return Err(PlException::new("VALUE_ERROR", "routine call depth exceeded"));
         }
@@ -971,6 +776,7 @@ impl<'store> PlExecutor<'store> {
             };
             let initial_value = match param.mode {
                 PlParamMode::Out => Value::Null,
+                _ if values.is_some_and(|v| position < v.len()) => values.unwrap()[position].clone(),
                 _ => match args.get(position) {
                     Some(arg_expr) => self.eval_pl(arg_expr, caller_env)?,
                     None => match &param.default {
@@ -999,179 +805,8 @@ impl<'store> PlExecutor<'store> {
         Ok(return_value)
     }
 
-    // ---- expression evaluation with variables and user functions ----
-
     fn eval_pl(&mut self, expr: &Expr, env: &mut PlEnv) -> Result<Value, PlException> {
-        match expr {
-            Expr::Prior(_) => Ok(Value::Null),
-            Expr::Lit(value) => Ok(value.clone()),
-            Expr::Col(name) => {
-                if name.contains('.') { Ok(Value::Null) } else { Ok(env.lookup(name).unwrap_or(Value::Null)) }
-            }
-            Expr::Un { op, inner } => Ok(eval_un(op, self.eval_pl(inner, env)?)),
-            Expr::Bin { op, left, right } => {
-                let left_value = self.eval_pl(left, env)?;
-                let right_value = self.eval_pl(right, env)?;
-                if op == "/" && is_zero(&right_value) {
-                    return Err(PlException::new("ZERO_DIVIDE", ""));
-                }
-                Ok(eval_bin(op, left_value, right_value))
-            }
-            Expr::Call { name, args, .. } => self.eval_call_pl(name, args, env),
-            Expr::In { expr, list, negated } => {
-                let value = self.eval_pl(expr, env)?;
-                if value.is_null() { return Ok(Value::Null); }
-                let mut saw_null = false;
-                for item in list {
-                    let item_value = self.eval_pl(item, env)?;
-                    if item_value.is_null() { saw_null = true; continue; }
-                    if cmp_val(&value, &item_value) == std::cmp::Ordering::Equal { return Ok(Value::Bool(!negated)); }
-                }
-                Ok(if saw_null { Value::Null } else { Value::Bool(*negated) })
-            }
-            Expr::Like { expr, pattern, escape, negated } => {
-                let value = self.eval_pl(expr, env)?;
-                let pattern_value = self.eval_pl(pattern, env)?;
-                if value.is_null() || pattern_value.is_null() { return Ok(Value::Null); }
-                let escape_char = match escape {
-                    Some(escape_expr) => self.eval_pl(escape_expr, env).ok()
-                        .and_then(|v| match v { Value::Text(text) => text.chars().next(), _ => None }),
-                    None => None,
-                };
-                let matched = like_match(&pattern_value.to_text(), &value.to_text(), escape_char);
-                Ok(Value::Bool(if *negated { !matched } else { matched }))
-            }
-            Expr::Between { expr, lo, hi, negated } => {
-                let value = self.eval_pl(expr, env)?;
-                let low = self.eval_pl(lo, env)?;
-                let high = self.eval_pl(hi, env)?;
-                if value.is_null() || low.is_null() || high.is_null() { return Ok(Value::Null); }
-                let inside = cmp_val(&value, &low) != std::cmp::Ordering::Less
-                    && cmp_val(&value, &high) != std::cmp::Ordering::Greater;
-                Ok(Value::Bool(if *negated { !inside } else { inside }))
-            }
-            Expr::IsNull { expr, negated } => {
-                let value = self.eval_pl(expr, env)?;
-                Ok(Value::Bool(value.is_null() != *negated))
-            }
-            Expr::DistinctFrom { left, right, negated } => {
-                let left_value = self.eval_pl(left, env)?;
-                let right_value = self.eval_pl(right, env)?;
-                let distinct = match (&left_value, &right_value) {
-                    (Value::Null, Value::Null) => false,
-                    (Value::Null, _) | (_, Value::Null) => true,
-                    _ => cmp_val(&left_value, &right_value) != std::cmp::Ordering::Equal,
-                };
-                Ok(Value::Bool(distinct != *negated))
-            }
-            Expr::Case { base, whens, else_ } => {
-                let base_value = match base { Some(base_expr) => Some(self.eval_pl(base_expr, env)?), None => None };
-                for (when_expr, result_expr) in whens {
-                    let hit = match &base_value {
-                        Some(base) => {
-                            let when_value = self.eval_pl(when_expr, env)?;
-                            !base.is_null() && !when_value.is_null()
-                                && cmp_val(base, &when_value) == std::cmp::Ordering::Equal
-                        }
-                        None => truthy(self.eval_pl(when_expr, env)?),
-                    };
-                    if hit { return self.eval_pl(result_expr, env); }
-                }
-                match else_ {
-                    Some(else_expr) => self.eval_pl(else_expr, env),
-                    None => Ok(Value::Null),
-                }
-            }
-            Expr::Cast { expr, ty } => Ok(cast_value(&self.eval_pl(expr, env)?, ty)),
-            Expr::Bind(_) => Ok(Value::Null),
-            Expr::Subquery(query) => {
-                let substituted = substitute_vars_in_statement(query, env);
-                let (_cols, rows) = crate::mlir::select_rows(self.store, &substituted)
-                    .map_err(|message| PlException::from_ora_message(&message))?;
-                if rows.is_empty() { Ok(Value::Null) }
-                else if rows.len() > 1 { Err(PlException::new("TOO_MANY_ROWS", "")) }
-                else { Ok(rows[0].first().cloned().unwrap_or(Value::Null)) }
-            }
-            Expr::InSubquery { expr, subquery, negated } => {
-                let value = self.eval_pl(expr, env)?;
-                if value.is_null() { return Ok(Value::Null); }
-                let substituted = substitute_vars_in_statement(subquery, env);
-                let (_cols, rows) = crate::mlir::select_rows(self.store, &substituted)
-                    .map_err(|message| PlException::from_ora_message(&message))?;
-                let mut saw_null = false;
-                for row in &rows {
-                    let candidate = row.first().cloned().unwrap_or(Value::Null);
-                    if candidate.is_null() { saw_null = true; continue; }
-                    if cmp_val(&value, &candidate) == std::cmp::Ordering::Equal { return Ok(Value::Bool(!negated)); }
-                }
-                Ok(if saw_null { Value::Null } else { Value::Bool(*negated) })
-            }
-            Expr::Exists(subquery) => {
-                let substituted = substitute_vars_in_statement(subquery, env);
-                let (_cols, rows) = crate::mlir::select_rows(self.store, &substituted)
-                    .map_err(|message| PlException::from_ora_message(&message))?;
-                Ok(Value::Bool(!rows.is_empty()))
-            }
-            Expr::Quantified { op, left, subquery, all } => {
-                let left_value = self.eval_pl(left, env)?;
-                let substituted = substitute_vars_in_statement(subquery, env);
-                let (_cols, rows) = crate::mlir::select_rows(self.store, &substituted)
-                    .map_err(|message| PlException::from_ora_message(&message))?;
-                let mut saw_unknown = false;
-                for row in &rows {
-                    let candidate = row.first().cloned().unwrap_or(Value::Null);
-                    match eval_bin(op, left_value.clone(), candidate) {
-                        Value::Bool(true) if !all => return Ok(Value::Bool(true)),
-                        Value::Bool(false) if *all => return Ok(Value::Bool(false)),
-                        Value::Null => saw_unknown = true,
-                        _ => {}
-                    }
-                }
-                Ok(if saw_unknown { Value::Null } else { Value::Bool(*all) })
-            }
-            Expr::QuantifiedValues { op, left, values, all } => {
-                let left_value = self.eval_pl(left, env)?;
-                let mut saw_unknown = false;
-                for candidate in values {
-                    match eval_bin(op, left_value.clone(), candidate.clone()) {
-                        Value::Bool(true) if !*all => return Ok(Value::Bool(true)),
-                        Value::Bool(false) if *all => return Ok(Value::Bool(false)),
-                        Value::Null => saw_unknown = true,
-                        _ => {}
-                    }
-                }
-                Ok(if saw_unknown { Value::Null } else { Value::Bool(*all) })
-            }
-            Expr::Window { .. } => Ok(Value::Null),
-        }
-    }
-
-    fn eval_call_pl(&mut self, name: &str, args: &[Expr], env: &mut PlEnv) -> Result<Value, PlException> {
-        if name == "PL_ATTRIBUTE" {
-            return Ok(self.eval_attribute(args));
-        }
-        if self.store.db.routines.iter().any(|routine| routine.is_function && routine.name.eq_ignore_ascii_case(name)) {
-            let literal_args: Vec<Expr> = args.iter()
-                .map(|arg| self.eval_pl(arg, env).map(Expr::Lit))
-                .collect::<Result<Vec<_>, _>>()?;
-            return Ok(self.call_routine(name, &literal_args, env)?.unwrap_or(Value::Null));
-        }
-        if name == "NEXTVAL" || name == "CURRVAL" {
-            // Sequence calls take a column-like name, not a variable value.
-            let empty_cols: Vec<super::ast::Column> = Vec::new();
-            let empty_values: Vec<Value> = Vec::new();
-            let empty_tables: Vec<String> = Vec::new();
-            let row = RowCtx::new(&empty_cols, &empty_values, &empty_tables);
-            return Ok(eval_call(name, args, &row));
-        }
-        let literal_args: Vec<Expr> = args.iter()
-            .map(|arg| self.eval_pl(arg, env).map(Expr::Lit))
-            .collect::<Result<Vec<_>, _>>()?;
-        let empty_cols: Vec<super::ast::Column> = Vec::new();
-        let empty_values: Vec<Value> = Vec::new();
-        let empty_tables: Vec<String> = Vec::new();
-        let row = RowCtx::new(&empty_cols, &empty_values, &empty_tables);
-        Ok(eval_call(name, &literal_args, &row))
+        expression::Program::compile(expr)?.run(self, env)
     }
 
     fn eval_attribute(&self, args: &[Expr]) -> Value {
@@ -1201,8 +836,7 @@ impl<'store> PlExecutor<'store> {
 }
 
 pub fn execute_pl_block(block: &PlBlock, store: &mut Store) -> String {
-    // Numeric-only blocks run as generated machine code; anything else
-    // (and any runtime abort) falls through to the interpreter.
+    // Numeric and general-purpose blocks have distinct native ABIs.
     if let Some(result) = crate::plsql_codegen::try_execute_compiled(block) {
         return result;
     }

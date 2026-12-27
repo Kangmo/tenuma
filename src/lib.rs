@@ -12,3 +12,4 @@ pub mod native;
 pub mod numa;
 pub mod ha;
 mod jit_cache;
+mod jit_emitter;

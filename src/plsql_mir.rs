@@ -7,7 +7,7 @@
 // returns `None` for anything outside the numeric subset — SQL
 // statements, cursors, routine calls, exception handlers, non-numeric
 // variables, non-codegen-able expressions, `RETURN`/`RAISE`, nested
-// blocks — and the caller keeps those on the `PlExecutor` interpreter.
+// blocks — which use the general-purpose native compiler instead.
 //
 // `ExitLoop` is emitted during lowering and resolved to a `Jump` to the
 // innermost loop's end block by a fixup pass before the program is
@@ -29,9 +29,10 @@ pub enum MirInstr {
     JumpIfFalse { condition: Expr, target: usize },
     /// Resolved to `Jump` by the lowering fixup pass.
     ExitLoop,
-    /// Increment the shared loop-iteration counter; abort (fall back to
-    /// the interpreter) when the cap is exceeded.
-    IterationGuard,
+    /// Each loop activation gets a fresh counter. Test only after the
+    /// condition succeeds, so the terminating check costs no iteration.
+    ResetIterations(usize),
+    IterationGuard(usize),
     /// Evaluate both bounds once (truncated toward zero), remember them
     /// in the hidden low/high slots, and set the loop variable to the
     /// first iteration value.
@@ -85,6 +86,13 @@ struct Builder {
 }
 
 impl Builder {
+    fn start_loop(&mut self) -> usize {
+        let slot = self.variables.len();
+        self.variables.push(format!("\0ITERATIONS_{slot}"));
+        self.emit(MirInstr::ResetIterations(slot));
+        slot
+    }
+
     fn new_block(&mut self) -> usize {
         self.blocks.push(Vec::new());
         self.blocks.len() - 1
@@ -204,10 +212,10 @@ impl Builder {
                 if !self.check_expr(condition, false) {
                     return Err(());
                 }
+                let counter = self.start_loop();
                 let header = self.new_block();
                 self.emit(MirInstr::Jump(header));
                 self.current = header;
-                self.blocks[header].push(MirInstr::IterationGuard);
                 let jump = self.emit_jump_if_false(condition.clone());
                 let body_block = self.new_block();
                 let end_block = self.new_block();
@@ -216,6 +224,7 @@ impl Builder {
                 // to be the next block in layout order.
                 self.emit(MirInstr::Jump(body_block));
                 self.current = body_block;
+                self.emit(MirInstr::IterationGuard(counter));
                 self.loop_ends.push(end_block);
                 self.lower_statements(body)?;
                 self.loop_ends.pop();
@@ -224,10 +233,11 @@ impl Builder {
                 Ok(())
             }
             PlStmt::Loop { body } => {
+                let counter = self.start_loop();
                 let body_block = self.new_block();
                 self.emit(MirInstr::Jump(body_block));
                 self.current = body_block;
-                self.blocks[body_block].push(MirInstr::IterationGuard);
+                self.emit(MirInstr::IterationGuard(counter));
                 let end_block = self.new_block();
                 self.loop_ends.push(end_block);
                 self.lower_statements(body)?;
@@ -243,13 +253,15 @@ impl Builder {
                 reverse,
                 body,
             } => {
-                if !self.check_expr(low, true) || !self.check_expr(high, true) {
+                // The unboxed frame has a single slot per name. The general
+                // native ABI supplies a nested frame for a shadowed index.
+                if self.in_scope(variable) || !self.check_expr(low, true) || !self.check_expr(high, true) {
                     return Err(());
                 }
                 let hidden = self.hidden_counter;
                 self.hidden_counter += 1;
-                let low_slot = format!("__FOR_LOW_{}", hidden);
-                let high_slot = format!("__FOR_HIGH_{}", hidden);
+                let low_slot = format!("\0FOR_LOW_{hidden}");
+                let high_slot = format!("\0FOR_HIGH_{hidden}");
                 for slot in [&low_slot, &high_slot] {
                     if !self.variables.iter().any(|v| v == slot) {
                         self.variables.push(slot.clone());
@@ -258,8 +270,9 @@ impl Builder {
                 if !self.variables.iter().any(|v| v.eq_ignore_ascii_case(variable)) {
                     self.variables.push(variable.clone());
                 }
-                let init_block = self.new_block();
-                self.current = init_block;
+                // Initialisation belongs to the current basic block. A new
+                // block may be separated from it by an outer loop's exit.
+                let counter = self.start_loop();
                 self.emit(MirInstr::ForInit {
                     variable: variable.clone(),
                     low: low.clone(),
@@ -269,8 +282,8 @@ impl Builder {
                     high_slot: high_slot.clone(),
                 });
                 let header = self.new_block();
+                self.emit(MirInstr::Jump(header));
                 self.current = header;
-                self.blocks[header].push(MirInstr::IterationGuard);
                 let bound_slot = if *reverse { &low_slot } else { &high_slot };
                 let condition = Expr::Bin {
                     op: if *reverse { ">=" } else { "<=" }.to_string(),
@@ -285,6 +298,7 @@ impl Builder {
                 // to be the next block in layout order.
                 self.emit(MirInstr::Jump(body_block));
                 self.current = body_block;
+                self.emit(MirInstr::IterationGuard(counter));
                 self.loop_ends.push(end_block);
                 let scope_depth = self.scope.len();
                 self.scope.push(variable.to_uppercase());
@@ -327,7 +341,7 @@ impl Builder {
                 }
             }
             // SQL, SELECT INTO, calls, cursors, RETURN, RAISE and
-            // nested blocks stay on the interpreter.
+            // nested blocks use the general native ABI.
             _ => Err(()),
         }
     }
@@ -392,7 +406,7 @@ impl Builder {
         // `=` test against the selector. `lower_if` runs `check_expr`
         // on every synthesized condition, so a non-numeric selector or
         // WHEN value rejects the whole block and the caller falls back
-        // to the interpreter instead of miscompiling. The compiled
+        // to the general native ABI. The compiled
         // subset is side-effect free, so re-testing the selector per
         // branch is equivalent to evaluating it once.
         let equality_branches: Vec<(Expr, Vec<PlStmt>)> = branches

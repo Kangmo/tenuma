@@ -2,13 +2,13 @@
 //
 // Expressions that are purely numeric/boolean (integer and float literals,
 // column references, arithmetic, comparisons, AND/OR/NOT, and a small set
-// of math functions) are compiled from the MLIR expression form (mlir::expr)
+// of math functions) are compiled from the parsed expression
 // to native x86-64 code, allocated with mmap and executed directly. Anything
-// else falls back to the MLIR interpreter. The generated function takes a
+// else uses the typed scalar JIT. The generated function takes a
 // pointer to an f64 frame (one slot per distinct column, in first-use order)
 // and returns an f64 in xmm0; booleans are 1.0/0.0. Division by zero and
 // other non-finite results are detected by the caller and re-evaluated by the
-// interpreter, which applies Oracle's NULL-propagation rules.
+// typed JIT, which applies Oracle's NULL-propagation rules.
 
 use crate::jit_cache::{Cache, Code};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -32,7 +32,7 @@ pub(crate) enum NumType { Int, Float, Bool }
 /// Static numeric type of an expression, or None when the expression is not
 /// codegen-able. Column references have unknown type: they are allowed in
 /// arithmetic (resolved at run time) but division with two unknown/Int
-/// operands is rejected so integer division keeps interpreter semantics.
+/// operands is rejected so integer division keeps integer semantics.
 pub(crate) fn codegen_type(expr: &Expr) -> Option<NumType> {
     match expr {
         Expr::Lit(Value::Int(_)) => Some(NumType::Int),
@@ -282,7 +282,7 @@ fn lookup_compiled(expr: &Expr) -> Option<Arc<Code>> {
 /// Try to evaluate a numeric/boolean expression with generated machine code.
 /// Returns None when the expression is not codegen-able, a variable cannot be
 /// resolved to a number, or the result is non-finite (e.g. division by
-/// zero) — the caller then falls back to the MLIR interpreter.
+/// zero) — the caller then uses the typed JIT.
 pub fn eval_jit(expr: &Expr, row: &RowCtx) -> Option<Value> {
     Prepared::new(expr)?.run(row)
 }

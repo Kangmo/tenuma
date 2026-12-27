@@ -739,3 +739,6 @@ Reindexed Rust sources and traced Store::candidates and replace_rows, execute_op
 
 ## M31 single-member recovery
 Traced single-argument selection through docker-setup.sh, launch, primary, verify_masks and kill_member. The server is PID 1 with its own ext4-backed host directory. Only the captured ID is killed, restarted and removed. The writer FIFO stays open through the crash. The client's private rows and a second session's committed rows are compared before SIGKILL. On recovery both exact rows and the generation must match. A second cycle checks a write committed after recovery. The single-member branch exits before launching a standby. The existing two-member path is unchanged when given two arguments.
+
+## M33
+Traced execute_pl_block through numeric MIR or native block publication, generated calls, typed expressions, cursor cleanup and handler exits. Each machine call borrows the frame synchronously. Immutable boxed operands and RX storage have the same owner, branch offsets are checked and the code-cache locks are released before entry. Expression branches preserve one output and discard temporary state on errors. SQL aggregates bind the group and evaluate their arguments through prepared native expressions. No opcode loop remains. The SQL pipeline still dispatches OpKind until M34.

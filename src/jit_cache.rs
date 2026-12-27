@@ -17,7 +17,7 @@ pub(crate) struct Code {
 }
 
 impl Code {
-    fn publish(bytes: &[u8], variables: Vec<String>) -> Option<Self> {
+    pub(crate) fn publish(bytes: &[u8], variables: Vec<String>) -> Option<Self> {
         let page = *PAGE_SIZE;
         if bytes.is_empty() || page == 0 {
             return None;
@@ -51,6 +51,10 @@ impl Code {
             }
             Some(code)
         }
+    }
+
+    pub(crate) fn size(&self) -> usize {
+        self.size
     }
 
     pub(crate) fn entry(&self) -> *const () {

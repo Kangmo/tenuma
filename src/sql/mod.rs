@@ -250,9 +250,9 @@ pub fn eval_bin(op: &str, l: Value, r: Value) -> Value {
     }
 }
 
-fn arg_text(args: &[Expr], row: &RowCtx, f: impl Fn(&str) -> String) -> Value {
+fn arg_text(args: &[Value], f: impl Fn(&str) -> String) -> Value {
     match args.first() {
-        Some(a) => { let v = eval(a, row); if v.is_null() { Value::Null } else { Value::Text(f(&v.to_text())) } }
+        Some(a) => { let v = a.clone(); if v.is_null() { Value::Null } else { Value::Text(f(&v.to_text())) } }
         None => Value::Null,
     }
 }
@@ -280,28 +280,37 @@ fn sequence_name_arg(args: &[Expr]) -> Option<String> {
 
 /// Scalar functions (aggregates are evaluated in group context — see eval_agg).
 pub fn eval_call(name: &str, args: &[Expr], row: &RowCtx) -> Value {
+    if matches!(name, "NEXTVAL" | "CURRVAL") {
+        return scalar_builtin(name, &[], sequence_name_arg(args));
+    }
+    let values: Vec<_> = args.iter().map(|arg| eval(arg, row)).collect();
+    scalar_builtin(name, &values, None)
+}
+
+// The generated scalar ABI passes evaluated values, never argument trees.
+fn scalar_builtin(name: &str, args: &[Value], sequence: Option<String>) -> Value {
     match name {
-        "COALESCE" | "NVL" => { for a in args { let v = eval(a, row); if !v.is_null() { return v; } } Value::Null }
-        "UPPER" => arg_text(args, row, |s| s.to_uppercase()),
-        "LOWER" => arg_text(args, row, |s| s.to_lowercase()),
-        "TRIM" => arg_text(args, row, |s| s.trim().to_string()),
+        "COALESCE" | "NVL" => { for a in args { let v = a.clone(); if !v.is_null() { return v; } } Value::Null }
+        "UPPER" => arg_text(args, |s| s.to_uppercase()),
+        "LOWER" => arg_text(args, |s| s.to_lowercase()),
+        "TRIM" => arg_text(args, |s| s.trim().to_string()),
         "LENGTH" => match args.first() {
-            Some(a) => { let v = eval(a, row); if v.is_null() { Value::Null } else { Value::Int(v.to_text().chars().count() as i64) } }
+            Some(a) => { let v = a.clone(); if v.is_null() { Value::Null } else { Value::Int(v.to_text().chars().count() as i64) } }
             None => Value::Null,
         },
-        "ABS" => match args.first().map(|a| eval(a, row)) {
+        "ABS" => match args.first().cloned() {
             Some(Value::Int(n)) => Value::Int(n.abs()),
             Some(Value::Float(f)) => Value::Float(f.abs()),
             _ => Value::Null,
         },
-        "MOD" => match (args.get(0).map(|a| eval(a, row)), args.get(1).map(|a| eval(a, row))) {
+        "MOD" => match (args.get(0).cloned(), args.get(1).cloned()) {
             (Some(Value::Int(a)), Some(Value::Int(b))) if b != 0 => Value::Int(a % b),
             (Some(Value::Float(a)), Some(Value::Float(b))) if b != 0.0 => Value::Float(a % b),
             _ => Value::Null,
         },
         "ROUND" => {
-            let x = args.get(0).map(|a| eval(a, row)).unwrap_or(Value::Null);
-            let n = args.get(1).map(|a| eval(a, row)).unwrap_or(Value::Int(0));
+            let x = args.get(0).cloned().unwrap_or(Value::Null);
+            let n = args.get(1).cloned().unwrap_or(Value::Int(0));
             let places = match n { Value::Int(k) => k.clamp(0, 15) as usize, _ => 0 };
             match x {
                 Value::Int(k) => Value::Int(k),
@@ -314,9 +323,9 @@ pub fn eval_call(name: &str, args: &[Expr], row: &RowCtx) -> Value {
         }
         "SUBSTR" => {
             // Oracle SUBSTR is 1-based; negative start counts from the end.
-            let s = args.get(0).map(|a| eval(a, row)).unwrap_or(Value::Null);
-            let start = args.get(1).map(|a| eval(a, row)).unwrap_or(Value::Int(1));
-            let len = args.get(2).map(|a| eval(a, row));
+            let s = args.get(0).cloned().unwrap_or(Value::Null);
+            let start = args.get(1).cloned().unwrap_or(Value::Int(1));
+            let len = args.get(2).cloned();
             match (s, start) {
                 (Value::Text(t), Value::Int(st)) => {
                     let chars: Vec<char> = t.chars().collect();
@@ -334,21 +343,21 @@ pub fn eval_call(name: &str, args: &[Expr], row: &RowCtx) -> Value {
             // DECODE(expr, s1, r1, ..., [default]): NULL matches NULL here
             // (unlike `=`), per Oracle DECODE semantics.
             if args.len() < 2 { return Value::Null; }
-            let target = eval(&args[0], row);
+            let target = args[0].clone();
             let mut pairs = args[1..].chunks_exact(2);
             for pair in &mut pairs {
-                let candidate = eval(&pair[0], row);
+                let candidate = pair[0].clone();
                 let hit = match (&target, &candidate) {
                     (Value::Null, Value::Null) => true,
                     _ => !target.is_null() && !candidate.is_null()
                         && cmp_val(&target, &candidate) == std::cmp::Ordering::Equal,
                 };
-                if hit { return eval(&pair[1], row); }
+                if hit { return pair[1].clone(); }
             }
-            if pairs.remainder().len() == 1 { eval(&pairs.remainder()[0], row) } else { Value::Null }
+            if pairs.remainder().len() == 1 { pairs.remainder()[0].clone() } else { Value::Null }
         }
         "NULLIF" => {
-            let (a, b) = (args.get(0).map(|e| eval(e, row)), args.get(1).map(|e| eval(e, row)));
+            let (a, b) = (args.get(0).cloned(), args.get(1).cloned());
             match (a, b) {
                 (Some(x), Some(y)) if !x.is_null() && !y.is_null()
                     && cmp_val(&x, &y) == std::cmp::Ordering::Equal => Value::Null,
@@ -357,26 +366,26 @@ pub fn eval_call(name: &str, args: &[Expr], row: &RowCtx) -> Value {
             }
         }
         "NVL2" => {
-            let first = args.get(0).map(|e| eval(e, row)).unwrap_or(Value::Null);
+            let first = args.get(0).cloned().unwrap_or(Value::Null);
             if first.is_null() {
-                args.get(2).map(|e| eval(e, row)).unwrap_or(Value::Null)
+                args.get(2).cloned().unwrap_or(Value::Null)
             } else {
-                args.get(1).map(|e| eval(e, row)).unwrap_or(Value::Null)
+                args.get(1).cloned().unwrap_or(Value::Null)
             }
         }
-        "FLOOR" => match args.get(0).map(|e| eval(e, row)) {
+        "FLOOR" => match args.get(0).cloned() {
             Some(Value::Int(n)) => Value::Int(n),
             Some(Value::Float(f)) => Value::Int(f.floor() as i64),
             _ => Value::Null,
         },
-        "CEIL" => match args.get(0).map(|e| eval(e, row)) {
+        "CEIL" => match args.get(0).cloned() {
             Some(Value::Int(n)) => Value::Int(n),
             Some(Value::Float(f)) => Value::Int(f.ceil() as i64),
             _ => Value::Null,
         },
         "TRUNC" => {
-            let x = args.get(0).map(|e| eval(e, row)).unwrap_or(Value::Null);
-            let places = args.get(1).map(|e| eval(e, row)).and_then(|v| match v { Value::Int(n) => Some(n), _ => None }).unwrap_or(0);
+            let x = args.get(0).cloned().unwrap_or(Value::Null);
+            let places = args.get(1).cloned().and_then(|v| match v { Value::Int(n) => Some(n), _ => None }).unwrap_or(0);
             match x {
                 Value::Int(n) => Value::Int(n),
                 Value::Float(f) => {
@@ -386,22 +395,22 @@ pub fn eval_call(name: &str, args: &[Expr], row: &RowCtx) -> Value {
                 _ => Value::Null,
             }
         }
-        "POWER" => match (args.get(0).map(|e| eval(e, row)), args.get(1).map(|e| eval(e, row))) {
+        "POWER" => match (args.get(0).cloned(), args.get(1).cloned()) {
             (Some(Value::Int(a)), Some(Value::Int(b))) => Value::Float((a as f64).powi(b as i32)),
             (Some(Value::Float(a)), Some(Value::Float(b))) => Value::Float(a.powf(b)),
             (Some(Value::Int(a)), Some(Value::Float(b))) => Value::Float((a as f64).powf(b)),
             (Some(Value::Float(a)), Some(Value::Int(b))) => Value::Float(a.powi(b as i32)),
             _ => Value::Null,
         },
-        "SQRT" => match args.get(0).map(|e| eval(e, row)) {
+        "SQRT" => match args.get(0).cloned() {
             Some(Value::Int(n)) if n >= 0 => Value::Float((n as f64).sqrt()),
             Some(Value::Float(f)) if f >= 0.0 => Value::Float(f.sqrt()),
             _ => Value::Null,
         },
         "LPAD" | "RPAD" => {
-            let text = args.get(0).map(|e| eval(e, row)).unwrap_or(Value::Null);
-            let width = args.get(1).map(|e| eval(e, row)).and_then(|v| match v { Value::Int(n) => Some(n as usize), _ => None }).unwrap_or(0);
-            let pad = args.get(2).map(|e| eval(e, row)).map(|v| v.to_text()).unwrap_or_else(|| " ".to_string());
+            let text = args.get(0).cloned().unwrap_or(Value::Null);
+            let width = args.get(1).cloned().and_then(|v| match v { Value::Int(n) => Some(n as usize), _ => None }).unwrap_or(0);
+            let pad = args.get(2).cloned().map(|v| v.to_text()).unwrap_or_else(|| " ".to_string());
             match text {
                 Value::Text(t) => {
                     let chars: Vec<char> = t.chars().collect();
@@ -415,12 +424,12 @@ pub fn eval_call(name: &str, args: &[Expr], row: &RowCtx) -> Value {
             }
         }
         "INSTR" => {
-            let (hay, needle) = (args.get(0).map(|e| eval(e, row)), args.get(1).map(|e| eval(e, row)));
+            let (hay, needle) = (args.get(0).cloned(), args.get(1).cloned());
             match (hay, needle) {
                 (Some(Value::Text(h)), Some(Value::Text(n))) => {
                     // 1-based; start defaults to 1, occurrence defaults to 1.
-                    let start = args.get(2).map(|e| eval(e, row)).and_then(|v| match v { Value::Int(x) => Some(x), _ => None }).unwrap_or(1);
-                    let occ = args.get(3).map(|e| eval(e, row)).and_then(|v| match v { Value::Int(x) => Some(x), _ => None }).unwrap_or(1);
+                    let start = args.get(2).cloned().and_then(|v| match v { Value::Int(x) => Some(x), _ => None }).unwrap_or(1);
+                    let occ = args.get(3).cloned().and_then(|v| match v { Value::Int(x) => Some(x), _ => None }).unwrap_or(1);
                     let hay_chars: Vec<char> = h.chars().collect();
                     let needle_chars: Vec<char> = n.chars().collect();
                     let mut found = 0;
@@ -439,9 +448,9 @@ pub fn eval_call(name: &str, args: &[Expr], row: &RowCtx) -> Value {
         }
         "REPLACE" => {
             let (src, from, to) = (
-                args.get(0).map(|e| eval(e, row)),
-                args.get(1).map(|e| eval(e, row)),
-                args.get(2).map(|e| eval(e, row)),
+                args.get(0).cloned(),
+                args.get(1).cloned(),
+                args.get(2).cloned(),
             );
             match (src, from, to) {
                 (Some(Value::Text(s)), Some(Value::Text(f)), Some(Value::Text(t))) if !f.is_empty() => Value::Text(s.replace(&f, &t)),
@@ -452,7 +461,7 @@ pub fn eval_call(name: &str, args: &[Expr], row: &RowCtx) -> Value {
         "GREATEST" | "LEAST" => {
             let mut best: Option<Value> = None;
             for a in args {
-                let v = eval(a, row);
+                let v = a.clone();
                 if v.is_null() { continue; }
                 best = Some(match best {
                     None => v,
@@ -464,15 +473,15 @@ pub fn eval_call(name: &str, args: &[Expr], row: &RowCtx) -> Value {
             }
             best.unwrap_or(Value::Null)
         }
-        "CHR" => match args.get(0).map(|e| eval(e, row)) {
+        "CHR" => match args.get(0).cloned() {
             Some(Value::Int(n)) => char::from_u32(n as u32).map(|c| Value::Text(c.to_string())).unwrap_or(Value::Null),
             _ => Value::Null,
         },
-        "ASCII" => match args.get(0).map(|e| eval(e, row)) {
+        "ASCII" => match args.get(0).cloned() {
             Some(Value::Text(t)) => t.chars().next().map(|c| Value::Int(c as i64)).unwrap_or(Value::Null),
             _ => Value::Null,
         },
-        "INITCAP" => arg_text(args, row, |s| {
+        "INITCAP" => arg_text(args, |s| {
             let mut out = String::new();
             let mut cap = true;
             for c in s.chars() {
@@ -483,17 +492,17 @@ pub fn eval_call(name: &str, args: &[Expr], row: &RowCtx) -> Value {
             }
             out
         }),
-        "TO_CHAR" => match args.get(0).map(|e| eval(e, row)) {
+        "TO_CHAR" => match args.get(0).cloned() {
             Some(v) if !v.is_null() => Value::Text(v.to_text()),
             _ => Value::Null,
         },
-        "TO_NUMBER" => match args.get(0).map(|e| eval(e, row)) {
+        "TO_NUMBER" => match args.get(0).cloned() {
             Some(Value::Text(t)) => t.trim().parse::<i64>().ok().map(Value::Int)
                 .or_else(|| t.trim().parse::<f64>().ok().map(Value::Float)).unwrap_or(Value::Null),
             Some(v) => v,
             None => Value::Null,
         },
-        "TO_DATE" => match args.get(0).map(|e| eval(e, row)) {
+        "TO_DATE" => match args.get(0).cloned() {
             Some(v) if !v.is_null() => Value::Text(v.to_text()),
             _ => Value::Null,
         },
@@ -501,9 +510,9 @@ pub fn eval_call(name: &str, args: &[Expr], row: &RowCtx) -> Value {
         "UID" => Value::Int(0),
         "TRANSLATE" => {
             let (src, from, to) = (
-                args.get(0).map(|e| eval(e, row)),
-                args.get(1).map(|e| eval(e, row)),
-                args.get(2).map(|e| eval(e, row)),
+                args.get(0).cloned(),
+                args.get(1).cloned(),
+                args.get(2).cloned(),
             );
             match (src, from, to) {
                 (Some(Value::Text(s)), Some(Value::Text(f)), Some(Value::Text(t))) => {
@@ -520,8 +529,8 @@ pub fn eval_call(name: &str, args: &[Expr], row: &RowCtx) -> Value {
         }
         "EXTRACT" => {
             // args[0] is the literal part tag written by the parser.
-            let part = match args.first() { Some(Expr::Lit(Value::Text(t))) => t.to_uppercase(), _ => return Value::Null };
-            let text = match args.get(1).map(|e| eval(e, row)) { Some(Value::Text(t)) if !t.is_empty() => t, _ => return Value::Null };
+            let part = match args.first() { Some(Value::Text(t)) => t.to_uppercase(), _ => return Value::Null };
+            let text = match args.get(1).cloned() { Some(Value::Text(t)) if !t.is_empty() => t, _ => return Value::Null };
             let (year, month, day) = match parse_ymd(&text) { Some(d) => d, None => return Value::Null };
             match part.as_str() {
                 "YEAR" => Value::Int(year),
@@ -538,7 +547,7 @@ pub fn eval_call(name: &str, args: &[Expr], row: &RowCtx) -> Value {
             }
         }
         "NEXT_DAY" => {
-            let (date, day) = (args.get(0).map(|e| eval(e, row)), args.get(1).map(|e| eval(e, row)));
+            let (date, day) = (args.get(0).cloned(), args.get(1).cloned());
             match (date, day) {
                 (Some(Value::Text(t)), Some(Value::Text(day_name))) => {
                     let (y, m, d) = match parse_ymd(&t) { Some(v) => v, None => return Value::Null };
@@ -558,7 +567,7 @@ pub fn eval_call(name: &str, args: &[Expr], row: &RowCtx) -> Value {
                 _ => Value::Null,
             }
         }
-        "LAST_DAY" => match args.get(0).map(|e| eval(e, row)) {
+        "LAST_DAY" => match args.get(0).cloned() {
             Some(Value::Text(t)) => match parse_ymd(&t) {
                 Some((y, m, _)) => Value::Text(format!("{:04}-{:02}-{:02}", y, m, days_in_month(y, m))),
                 None => Value::Null,
@@ -567,9 +576,9 @@ pub fn eval_call(name: &str, args: &[Expr], row: &RowCtx) -> Value {
         },
         // Charset conversion is a no-op in this clone: the text is returned
         // unchanged (both charsets are treated as UTF-8).
-        "CONVERT" => args.get(0).map(|e| eval(e, row)).unwrap_or(Value::Null),
+        "CONVERT" => args.get(0).cloned().unwrap_or(Value::Null),
         "ADD_MONTHS" => {
-            let (date, months) = (args.get(0).map(|e| eval(e, row)), args.get(1).map(|e| eval(e, row)));
+            let (date, months) = (args.get(0).cloned(), args.get(1).cloned());
             match (date, months) {
                 (Some(Value::Text(t)), Some(Value::Int(n))) => {
                     let (y, m, d) = match parse_ymd(&t) { Some(v) => v, None => return Value::Null };
@@ -582,7 +591,7 @@ pub fn eval_call(name: &str, args: &[Expr], row: &RowCtx) -> Value {
             }
         }
         "MONTHS_BETWEEN" => {
-            let (first, second) = (args.get(0).map(|e| eval(e, row)), args.get(1).map(|e| eval(e, row)));
+            let (first, second) = (args.get(0).cloned(), args.get(1).cloned());
             match (first, second) {
                 (Some(Value::Text(a)), Some(Value::Text(b))) => {
                     let (y1, m1, d1) = match parse_ymd(&a) { Some(v) => v, None => return Value::Null };
@@ -595,7 +604,7 @@ pub fn eval_call(name: &str, args: &[Expr], row: &RowCtx) -> Value {
                 _ => Value::Null,
             }
         }
-        "NEXTVAL" => match sequence_name_arg(args) {
+        "NEXTVAL" => match sequence {
             Some(name) => SEQUENCES.with(|seqs| {
                 let mut seqs = seqs.borrow_mut();
                 match seqs.get_mut(&name) {
@@ -610,7 +619,7 @@ pub fn eval_call(name: &str, args: &[Expr], row: &RowCtx) -> Value {
             }),
             None => Value::Null,
         },
-        "CURRVAL" => match sequence_name_arg(args) {
+        "CURRVAL" => match sequence {
             Some(name) => SEQUENCES.with(|seqs| match seqs.borrow().get(&name) {
                 Some((_, Some(last), _)) => Value::Int(*last),
                 _ => Value::Null, // no NEXTVAL yet: ORA-08002 in real Oracle
@@ -618,7 +627,7 @@ pub fn eval_call(name: &str, args: &[Expr], row: &RowCtx) -> Value {
             None => Value::Null,
         },
         "REGEXP_LIKE" => {
-            let (text, pattern) = (args.get(0).map(|e| eval(e, row)), args.get(1).map(|e| eval(e, row)));
+            let (text, pattern) = (args.get(0).cloned(), args.get(1).cloned());
             match (text, pattern) {
                 (Some(Value::Text(t)), Some(Value::Text(pat))) => {
                     regex::Regex::new(&pat).map(|re| Value::Bool(re.is_match(&t))).unwrap_or(Value::Null)
@@ -627,10 +636,10 @@ pub fn eval_call(name: &str, args: &[Expr], row: &RowCtx) -> Value {
             }
         }
         "REGEXP_SUBSTR" => {
-            let (text, pattern) = (args.get(0).map(|e| eval(e, row)), args.get(1).map(|e| eval(e, row)));
+            let (text, pattern) = (args.get(0).cloned(), args.get(1).cloned());
             let (pos, occurrence) = (
-                args.get(2).map(|e| eval(e, row)).and_then(|v| match v { Value::Int(n) => Some(n.max(1) as usize), _ => None }).unwrap_or(1),
-                args.get(3).map(|e| eval(e, row)).and_then(|v| match v { Value::Int(n) => Some(n.max(1) as usize), _ => None }).unwrap_or(1),
+                args.get(2).cloned().and_then(|v| match v { Value::Int(n) => Some(n.max(1) as usize), _ => None }).unwrap_or(1),
+                args.get(3).cloned().and_then(|v| match v { Value::Int(n) => Some(n.max(1) as usize), _ => None }).unwrap_or(1),
             );
             match (text, pattern) {
                 (Some(Value::Text(t)), Some(Value::Text(pat))) => {
@@ -644,7 +653,7 @@ pub fn eval_call(name: &str, args: &[Expr], row: &RowCtx) -> Value {
             }
         }
         "REGEXP_COUNT" => {
-            let (text, pattern) = (args.get(0).map(|e| eval(e, row)), args.get(1).map(|e| eval(e, row)));
+            let (text, pattern) = (args.get(0).cloned(), args.get(1).cloned());
             match (text, pattern) {
                 (Some(Value::Text(t)), Some(Value::Text(pat))) => {
                     regex::Regex::new(&pat).map(|re| Value::Int(re.find_iter(&t).count() as i64)).unwrap_or(Value::Null)
@@ -654,9 +663,9 @@ pub fn eval_call(name: &str, args: &[Expr], row: &RowCtx) -> Value {
         }
         "REGEXP_REPLACE" => {
             let (text, pattern, replacement) = (
-                args.get(0).map(|e| eval(e, row)),
-                args.get(1).map(|e| eval(e, row)),
-                args.get(2).map(|e| eval(e, row)),
+                args.get(0).cloned(),
+                args.get(1).cloned(),
+                args.get(2).cloned(),
             );
             match (text, pattern, replacement) {
                 (Some(Value::Text(t)), Some(Value::Text(pat)), Some(Value::Text(rep))) => {
@@ -797,80 +806,19 @@ pub fn has_agg(e: &Expr) -> bool {
     }
 }
 
-pub fn eval_group_expr(e: &Expr, rows: &[Vec<Value>], cols: &[Column], tables: &[String]) -> Value {
-    match e {
-        Expr::Call { name, args, distinct } if is_agg(name) => eval_agg(name, args, *distinct, rows, cols, tables),
-        Expr::Bin { op, left, right } => {
-            let l = eval_group_expr(left, rows, cols, tables);
-            let r = eval_group_expr(right, rows, cols, tables);
-            eval_bin(op, l, r)
-        }
-        Expr::Un { op, inner } => { let v = eval_group_expr(inner, rows, cols, tables); eval_un(op, v) }
-        _ => {
-            let first = rows.first().cloned().unwrap_or_default();
-            eval(e, &RowCtx::new(cols, &first, tables))
-        }
-    }
+use plsql::expression::Program as TypedCode;
+
+fn grouped(e:&Expr, rows:&[Vec<Value>], cols:&[Column], tables:&[String], keys:Option<&[Expr]>) -> Value {
+    let row = RowCtx::new(cols,rows.first().map_or(&[],Vec::as_slice),tables);
+    TypedCode::cached(e).sql(&row,&mut Vec::new(),Some(rows),keys)
 }
 
-/// Grouped evaluation under a grouping set: aggregates fold over the
-/// group, `GROUPING(x)` is 1 when `x` is outside the active set, and a
-/// bare column outside the active set yields NULL (the first row's
-/// value when it is a grouping key of this set).
+pub fn eval_group_expr(e: &Expr, rows: &[Vec<Value>], cols: &[Column], tables: &[String]) -> Value {
+    grouped(e,rows,cols,tables,None)
+}
+
 pub fn eval_group_expr_masked(e: &Expr, rows: &[Vec<Value>], cols: &[Column], tables: &[String], active_set: &[Expr]) -> Value {
-    match e {
-        Expr::Call { name, args, distinct } if name.eq_ignore_ascii_case("GROUPING") => {
-            let grouped = args.first().map(|arg| active_set.iter().any(|key| format!("{:?}", key) == format!("{:?}", arg))).unwrap_or(false);
-            Value::Int(if grouped { 0 } else { 1 })
-        }
-        Expr::Call { name, args, distinct } if is_agg(name) => eval_agg(name, args, *distinct, rows, cols, tables),
-        Expr::Bin { op, left, right } => {
-            let l = eval_group_expr_masked(left, rows, cols, tables, active_set);
-            let r = eval_group_expr_masked(right, rows, cols, tables, active_set);
-            eval_bin(op, l, r)
-        }
-        Expr::Un { op, inner } => {
-            let v = eval_group_expr_masked(inner, rows, cols, tables, active_set);
-            eval_un(op, v)
-        }
-        Expr::Col(name) => {
-            let active = active_set.iter().any(|key| matches!(key, Expr::Col(k) if k.eq_ignore_ascii_case(name)));
-            if active {
-                let first = rows.first().cloned().unwrap_or_default();
-                eval(e, &RowCtx::new(cols, &first, tables))
-            } else { Value::Null }
-        }
-        Expr::In { expr, list, negated } => {
-            let v = eval_group_expr_masked(expr, rows, cols, tables, active_set);
-            let values: Vec<Expr> = list.iter().map(|x| Expr::Lit(eval_group_expr_masked(x, rows, cols, tables, active_set))).collect();
-            eval(&Expr::In { expr: Box::new(Expr::Lit(v)), list: values, negated: *negated }, &RowCtx::new(cols, &[], tables))
-        }
-        Expr::Like { expr, pattern, escape, negated } => {
-            let v = eval_group_expr_masked(expr, rows, cols, tables, active_set);
-            let pat = eval_group_expr_masked(pattern, rows, cols, tables, active_set);
-            let esc = escape.as_ref().map(|x| Box::new(Expr::Lit(eval_group_expr_masked(x, rows, cols, tables, active_set))));
-            eval(&Expr::Like { expr: Box::new(Expr::Lit(v)), pattern: Box::new(Expr::Lit(pat)), escape: esc, negated: *negated }, &RowCtx::new(cols, &[], tables))
-        }
-        Expr::Between { expr, lo, hi, negated } => {
-            let v = eval_group_expr_masked(expr, rows, cols, tables, active_set);
-            let lo = eval_group_expr_masked(lo, rows, cols, tables, active_set);
-            let hi = eval_group_expr_masked(hi, rows, cols, tables, active_set);
-            eval(&Expr::Between { expr: Box::new(Expr::Lit(v)), lo: Box::new(Expr::Lit(lo)), hi: Box::new(Expr::Lit(hi)), negated: *negated }, &RowCtx::new(cols, &[], tables))
-        }
-        Expr::IsNull { expr, negated } => {
-            let v = eval_group_expr_masked(expr, rows, cols, tables, active_set);
-            Value::Bool(if *negated { !v.is_null() } else { v.is_null() })
-        }
-        Expr::DistinctFrom { left, right, negated } => {
-            let l = eval_group_expr_masked(left, rows, cols, tables, active_set);
-            let r = eval_group_expr_masked(right, rows, cols, tables, active_set);
-            eval(&Expr::DistinctFrom { left: Box::new(Expr::Lit(l)), right: Box::new(Expr::Lit(r)), negated: *negated }, &RowCtx::new(cols, &[], tables))
-        }
-        _ => {
-            let first = rows.first().cloned().unwrap_or_default();
-            eval(e, &RowCtx::new(cols, &first, tables))
-        }
-    }
+    grouped(e,rows,cols,tables,Some(active_set))
 }
 
 pub fn truthy_group_expr_masked(e: &Expr, rows: &[Vec<Value>], cols: &[Column], tables: &[String], active_set: &[Expr]) -> bool {
@@ -881,20 +829,12 @@ pub fn truthy_group_expr(e: &Expr, rows: &[Vec<Value>], cols: &[Column], tables:
     truthy(eval_group_expr(e, rows, cols, tables))
 }
 
-/// Evaluate an expression by lowering it to MLIR (see `mlir::expr`) and
-/// running the lowered program. All scalar evaluation in the engine — SQL
-/// and PL/SQL alike — goes through this path; the x86-64 JIT in
-/// `codegen` consumes the same lowered form for numeric expressions.
+/// Constants are data. Computations use either unboxed numeric code or
+/// the general typed native ABI, including NULL and nonfinite numeric exits.
 pub fn eval(expr: &Expr, row: &RowCtx) -> Value {
-    // A literal already is its result. Do not allocate executable pages per
-    // distinct value in a bulk load.
     if let Expr::Lit(value) = expr { return value.clone(); }
-    // Numeric/boolean expressions run as generated x86-64 machine code;
-    // everything else (and any non-finite JIT result) uses the MLIR
-    // interpreter over the same lowered form.
     if let Some(value) = crate::codegen::eval_jit(expr, row) { return value; }
-    let program = crate::mlir::expr::lower(expr);
-    crate::mlir::expr::run(&program, row)
+    TypedCode::cached(expr).sql(row,&mut Vec::new(),None,None)
 }
 
 /// CAST conversion: NUMBER -> Int/Float, VARCHAR2/CHAR -> Text, DATE keeps
@@ -921,11 +861,12 @@ pub(crate) fn cast_value(v: &Value, ty: &str) -> Value {
     }
 }
 
-/// Prepare once per operator. A NULL or text row can still select the
-/// interpreter even when numeric rows in the same scan use native code.
+/// Prepare each ABI at most once per operator. A later row can use a
+/// different ABI when the column changes from numeric to text or NULL.
 pub(crate) struct PreparedExpr {
     native: Option<crate::codegen::Prepared>,
-    fallback: mlir::expr::Program,
+    ir: mlir::expr::Program,
+    typed: Option<TypedCode>,
     scratch: Vec<Value>,
     bound: bool,
 }
@@ -934,7 +875,8 @@ impl PreparedExpr {
     pub(crate) fn new(expr: &Expr) -> Self {
         Self {
             native: crate::codegen::Prepared::new(expr),
-            fallback: mlir::expr::lower(expr),
+            ir: mlir::expr::lower(expr),
+            typed: None,
             scratch: Vec::new(),
             bound: false,
         }
@@ -943,11 +885,15 @@ impl PreparedExpr {
     pub(crate) fn evaluate(&mut self, row: &RowCtx) -> Value {
         if !self.bound {
             if let Some(native) = &mut self.native { native.bind(row); }
-            self.fallback.bind(row);
+            self.ir.bind(row);
             self.bound = true;
         }
-        self.native.as_mut().and_then(|native| native.run(row))
-            .unwrap_or_else(|| mlir::expr::run_in(&self.fallback, row, &mut self.scratch))
+        if let Some(value) = self.native.as_mut().and_then(|native| native.run(row)) {
+            return value;
+        }
+        let code=self.typed.get_or_insert_with(|| TypedCode::from_ir(&self.ir)
+            .expect("SQL JIT publication failed"));
+        code.sql(row,&mut self.scratch,None,None)
     }
 
     pub(crate) fn matches(&mut self, row: &RowCtx) -> bool {

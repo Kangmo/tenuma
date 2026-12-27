@@ -282,3 +282,7 @@ interaction the client expects. Live `oracle -srvr` capture is a dead end
 
 ## M32
 The same-DDL SQLite rate was lower, but the local engine builds automatic lookups. Adding explicit SQLite secondary indexes reversed the result. Report both controls and distinguish vendor metrics.
+
+## M33
+- A shared counter and an implicit fallthrough to the wrong basic block broke nested FOR. Native status handling exposed both. Emit explicit edges and one resettable counter per loop. Restore shadowed cursor bindings on all block exits. See plsql-exp.md.
+- Rebuilding Expr literals for every builtin would keep a dependency on the old evaluation API. Pass the computed slice straight into scalar_builtin. Keep sequence names as metadata.

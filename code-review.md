@@ -11,3 +11,4 @@
 - M30 resident execution reviewed before commit. Allocation failures, references, version checks, expression fallback, join semantics and HA isolation are documented in oracle-rust-review.md and history-oracle-rust.md.
 - 383fc65 M30 reviewed after commit. Verified the operator graph and direct SQL, PL/SQL and HA call paths. All 87 release checks and both Docker environments passed.
 - M31 single-node crash probe reviewed. Checked process ownership, live transaction before SIGKILL, both exit codes, exact contents on both cold starts, and cleanup.
+- M33 reviewed before commit. Native branches, mapping lifetime, nested loops, rethrows and cursor scope are covered in oracle-rust-review.md and plsql-review.md. Post-commit trace pending.
