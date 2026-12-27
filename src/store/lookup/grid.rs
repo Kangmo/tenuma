@@ -1,5 +1,5 @@
 //! Dense two-column equality probes. Retain only the bounds and the
-//! standard direct or grouped positions. Never retain a second row copy.
+//! direct, consecutive or scattered positions. Never retain a second row copy.
 use super::{buckets::Buckets, Value};
 
 pub(super) struct Grid {
@@ -77,9 +77,34 @@ impl Grid {
                 hit: 0,
             }
         } else {
-            Buckets::grouped(0, area, rows.len(), slot)?
+            grid.runs(&pairs, area)
+                .or_else(|| Buckets::grouped(0, area, rows.len(), slot))?
         };
         Some((grid, buckets))
+    }
+
+    fn runs(&self, pairs: &[[i32; 2]], area: usize) -> Option<Buckets> {
+        // Try only grids known to have duplicates. The exclusive end of
+        // every run fits u32 once the full row count has been checked.
+        if pairs.len() <= area {
+            return None;
+        }
+        u32::try_from(pairs.len()).ok()?;
+        let mut ranges = vec![0..0; area];
+        let mut start = 0;
+        let mut distinct = 0;
+        for run in pairs.chunk_by(|a, b| a == b) {
+            let slot = self.position(run[0])?;
+            if !ranges[slot].is_empty() {
+                // Split key. Scatter all rows to preserve source order.
+                return None;
+            }
+            let end = start + run.len() as u32;
+            ranges[slot] = start..end;
+            start = end;
+            distinct += 1;
+        }
+        Some(Buckets::Runs { ranges, distinct })
     }
 
     fn position(&self, pair: [i32; 2]) -> Option<usize> {

@@ -44,7 +44,7 @@ impl OrderingPlan {
             } else {
                 f64::INFINITY
             };
-            for &position in positions {
+            for position in positions {
                 #[cfg(test)]
                 tests::ORDER_VISITS.with(|n| n.set(n.get() + 1));
                 let row = &source.table.rows[position];

@@ -165,7 +165,7 @@ impl Groups {
 pub(super) fn scan(
     table: &Table,
     owners: &[String],
-    hits: Option<&[usize]>,
+    hits: Option<crate::store::Hits<'_>>,
     condition: Option<&Expr>,
     next: Option<&Op>,
 ) -> (Vec<Vec<Value>>, Vec<i64>, bool) {

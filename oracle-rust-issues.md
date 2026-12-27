@@ -484,3 +484,21 @@ strings and use the current unmetered cost runner for borrowed output.
   The exact cause of the variation remains unknown. Preserve all
   durability barriers and collect stage timings on a slow case.
   Resolved no. All nine independent recovery runs matched.
+
+### M39ac2l retest of I16 and I28
+
+- I16 remains open. Run costs.sh rows on 74fc78a and the consecutive
+  pair build for 1,024 rows on CPUs 2 and 44. In two orders, preparing
+  the output on first use took 3.11% and 3.65% longer, and reusing the
+  output took 2.31% and 1.59% longer. Full-table UPDATE was within
+  0.25%. Frame::candidate now tests the outer tag before the slice
+  pointer. Whole-table scans skip the second test. The frame also moved
+  the output field. Neither change by itself establishes the cause.
+- I28 no longer reproduced on these two frozen traces. In 96 balanced
+  pairs, one-worker SQL exceeded 84f44f4 by 1.47% and 74fc78a by 2.58%.
+  The gain includes reduced initial ORDER_LINE indexing. Keep separate
+  controls for worker cleanup and for scans without a paired index.
+- I27 remains open. B/4 again had the lowest mixed rate, 38.62
+  requests/s with 218.43 ms p99. The five other cases reached
+  45.66–46.46. No serialization conflicts occurred. Collect stage
+  timings on the slow run itself before changing publication.

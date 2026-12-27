@@ -1,6 +1,6 @@
 //! Lazy, in-memory access paths. The weak handle is a version token:
 //! Arc::make_mut invalidates it even when there are no live readers.
-use super::{Db, Replacement, Store, Undo};
+use super::{positions, Db, Hits, Positions, Replacement, Store, Undo};
 use crate::sql::ast::{Expr, Table, Value};
 mod buckets;
 mod grid;
@@ -51,12 +51,12 @@ struct OrderedGroup {
 }
 
 pub(crate) struct ProbeGroup<'a> {
-    positions: &'a [usize],
+    positions: Hits<'a>,
     ordered: &'a mut Vec<OrderedGroup>,
 }
 
 impl<'a> ProbeGroup<'a> {
-    pub(crate) fn into_positions(self) -> &'a [usize] {
+    pub(crate) fn into_positions(self) -> Hits<'a> {
         self.positions
     }
 
@@ -66,21 +66,22 @@ impl<'a> ProbeGroup<'a> {
         &mut self,
         column: usize,
         ascending: bool,
-        verify: impl FnOnce(&[usize]) -> bool,
+        verify: impl FnOnce(Positions<'_>) -> bool,
     ) -> bool {
         const MAX_PROOFS: usize = 32;
-        if self.positions.len() < MIN_ROWS {
-            return verify(self.positions);
+        let candidates = positions(0, Some(self.positions));
+        if candidates.len() < MIN_ROWS {
+            return verify(candidates);
         }
         let proof = OrderedGroup {
-            first_row: self.positions[0],
+            first_row: candidates.clone().next().unwrap(),
             column,
             ascending,
         };
         if self.ordered.contains(&proof) {
             return true;
         }
-        let valid = verify(self.positions);
+        let valid = verify(candidates);
         if valid && self.ordered.len() < MAX_PROOFS {
             self.ordered.push(proof);
         }
@@ -128,10 +129,10 @@ impl Index {
                 .and_then(|other| grid.offset(probe.first.key, other.key))
                 .and_then(|slot| self.buckets.get_offset(slot))
         } else {
-            self.buckets.get(probe.first.key)
+            self.buckets.get(probe.first.key).map(Hits::Slice)
         };
         ProbeGroup {
-            positions: hits.unwrap_or_default(),
+            positions: hits.unwrap_or(Hits::Slice(&[])),
             ordered: &mut self.ordered,
         }
     }
@@ -256,9 +257,9 @@ impl Lookups {
         });
     }
 
-    /// None requires a scan. An empty slice is a proven index miss.
+    /// None requires a scan. An empty group is a proven index miss.
     /// A borrow prevents eviction or mutation until the last position is read.
-    pub(crate) fn probe(&mut self, table: &Arc<Table>, probe: Option<&Probe>) -> Option<&[usize]> {
+    pub(crate) fn probe(&mut self, table: &Arc<Table>, probe: Option<&Probe>) -> Option<Hits<'_>> {
         self.probe_group(table, probe)
             .map(ProbeGroup::into_positions)
     }
@@ -518,7 +519,10 @@ mod tests {
         let probe = Probe::bind(store.db.table("SAMPLE").unwrap(), &condition).unwrap();
         fn lookup<'a>(store: &'a mut Store, probe: &Probe) -> Option<&'a [usize]> {
             let table = store.db.version("SAMPLE").unwrap();
-            store.lookups.probe(table, Some(probe))
+            match store.lookups.probe(table, Some(probe))? {
+                Hits::Slice(rows) => Some(rows),
+                Hits::Run { .. } => panic!("single-column probe returned a pair run"),
+            }
         }
         assert_eq!(lookup(&mut store, &probe), Some(&[17][..]));
         let bucket = |store: &mut Store| {

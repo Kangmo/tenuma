@@ -125,3 +125,4 @@ The CLI has usage and startup, a local SQL session (line input, results/errors, 
 - [x] M39ac2j. Alternate numeric, NULL and typed values before and after strict preparation. Verify standalone, batch, window and PRIOR input use and bounded operand size.
 - [x] M39ac2j. Compare both frozen warehouse traces to the two prior layouts and Clang. Verify client, publication, crash and node gates.
 - [x] M39ac2k. Exercise local and shared preparation, mixed scalar exits and repeated row projections in both binary orders. Check release execution on both traces, independent commits, shared replies and failover.
+- [x] M39ac2l. Compare CLI source order, sort, holes, key and payload changes, rollback, split and appended keys with native paired probes. Check prepared, mapped client and recovery results.

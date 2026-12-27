@@ -990,3 +990,15 @@ suppressed and prove rejection with an actual 64 KiB slot.
   generated code. The precise timing cause is still unproven.
 - Resolution. Rejected the experiment. Use both binary orders and
   keep the same release build and execution boundary for decisions.
+
+### M39ac2l — A consecutive group can start away from zero
+
+- A projected run beginning at row three contains four rows, although
+  its exclusive table end is seven. Native streaming uses the original
+  count to size the header and finish it after the last row.
+- Keep the count relative to the run, and verify total and remaining
+  separately after consuming the first candidate. Preserve a distinct
+  empty hit for a proven miss. Passing no index would scan the table.
+- The live rollback case initially kept its updates. Standalone writes
+  auto-commit in this mode. Issue BEGIN before staging both changes and
+  verify the actual values after rollback.

@@ -26,9 +26,10 @@ fn bind(store: &Store, condition: &str) -> Option<Probe> {
     Probe::bind(store.db.table("lines").unwrap(), where_expr.as_ref()?)
 }
 
-fn hits<'a>(store: &'a mut Store, probe: &Probe) -> &'a [usize] {
+fn hits(store: &mut Store, probe: &Probe) -> Vec<usize> {
     let table = store.db.version("lines").unwrap();
-    store.lookups.probe(table, Some(probe)).unwrap()
+    let hits = store.lookups.probe(table, Some(probe)).unwrap();
+    positions(0, Some(hits)).collect()
 }
 
 #[test]
@@ -149,7 +150,7 @@ fn compact_pairs_match_scans_at_signed_bounds_and_reject_overflow() {
             let actual = grid
                 .offset(first, second)
                 .and_then(|slot| buckets.get_offset(slot));
-            assert_eq!(actual.unwrap_or_default(), expected);
+            assert_eq!(positions(0, actual).collect::<Vec<_>>(), expected);
         }
     }
     table.rows[1][0] = Value::Int(i64::from(i32::MAX));
@@ -176,7 +177,10 @@ fn grid_lookahead_preserves_short_rows_and_the_last_group() {
                 .offset((-2f64).to_bits(), (group as f64).to_bits())
                 .unwrap();
             let expected: Vec<_> = (group..count).step_by(2).collect();
-            assert_eq!(buckets.get_offset(slot).unwrap(), expected);
+            assert_eq!(
+                positions(0, Some(buckets.get_offset(slot).unwrap())).collect::<Vec<_>>(),
+                expected
+            );
         }
         rows.last_mut().unwrap().truncate(1);
         assert!(Grid::build(&rows, PRIMARY, 0).is_none());
@@ -184,4 +188,35 @@ fn grid_lookahead_preserves_short_rows_and_the_last_group() {
         rows.last_mut().unwrap().clear();
         assert!(Grid::build(&rows, PRIMARY, 0).is_none());
     }
+}
+
+#[test]
+fn adjacent_pairs_need_no_per_row_directory_but_split_pairs_do() {
+    let mut rows: Vec<_> = [(2, 2, 2), (-1, 1, 1), (1, 1, 4), (2, 1, 2)]
+        .into_iter()
+        .flat_map(|(id, region, count)| {
+            std::iter::repeat_n(vec![Value::Int(id), Value::Int(region)], count)
+        })
+        .collect();
+    let (grid, mut buckets) = Grid::build(&rows, 0, 1).unwrap();
+    assert_eq!(buckets.len(), 4);
+    let key = |grid: &Grid| grid.offset(1f64.to_bits(), 1f64.to_bits()).unwrap();
+    assert!(matches!(
+        buckets.get_offset(key(&grid)),
+        Some(Hits::Run { start: 3, len: 4 })
+    ));
+    assert!(buckets
+        .get_offset(grid.offset(0f64.to_bits(), 2f64.to_bits()).unwrap())
+        .is_none());
+    assert!(buckets.get_offset(usize::MAX).is_none());
+    assert!(matches!(buckets, Buckets::Runs { .. }));
+
+    rows.push(rows[3].clone());
+    let (grid, mut buckets) = Grid::build(&rows, 0, 1).unwrap();
+    assert!(matches!(buckets, Buckets::Grouped { .. }));
+    let group = buckets.get_offset(key(&grid)).unwrap();
+    assert_eq!(
+        positions(0, Some(group)).collect::<Vec<_>>(),
+        [3, 4, 5, 6, 9]
+    );
 }

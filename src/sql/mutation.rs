@@ -390,7 +390,10 @@ impl Update {
         // An unrelated key proof can evict the probe index. Finish all
         // proofs before taking the slice used by the native loop.
         if !rules.keys.is_empty()
-            && !matches!(store.lookups.probe(target, probe.as_ref()), Some([]))
+            && !store
+                .lookups
+                .probe(target, probe.as_ref())
+                .is_some_and(|hits| hits.len() == 0)
         {
             for key in &rules.keys {
                 if let [column] = key.as_slice() {

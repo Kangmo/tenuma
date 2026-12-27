@@ -1610,7 +1610,7 @@ I23 review and remaining gaps
   fewer allocation bytes during binding. Both ABIs passed. Replays
   checked every output, generation and final table. I16, I27 and I28
   remain open. Physical multi-node behavior remains unverified.
-- M39ac2l COMPOSITION / GAP. ORDER_LINE still accounts for about 0.3 ms
+- M39ac2l COMPOSITION / HAVE. ORDER_LINE previously accounted for about 0.3 ms
   of first-use index construction. Compare the C first_line operation
   to a run-aware index builder without assuming a fixed line count or
   moving initial index work outside timed execution.
@@ -1623,3 +1623,31 @@ I23 review and remaining gaps
   syncs together occupied about 5.2 seconds per 400 commits. Keep
   publication ordering, crash coverage and all existing barriers.
   Resolve the I27 variation on a slow run before changing scheduling.
+
+### M39ac2l — adjacent equality groups, 2026-12-28
+
+Use C first_line as the comparison. Verify adjacency on the current rows. Never bake in five lines, sort input or assume dense keys. After the direct proof, try a checked [start,end) directory for repeated pairs on dense grids. Reuse the gathered coordinate array, bound the directory by grid area and reject a second run for a slot. Preserve the stable scatter path for split groups and wide tables. Send bounds through the existing position iterator to native projection, mutation, order proofs and general scans. No row-number scratch or per-probe allocation. Keep index creation inside execute.
+
+- COMPOSITION / HAVE. Grid validation, stable grouped fallback, append promotion, version tokens, residual and shared reply checks.
+- NEW / HAVE. Test uneven groups, negative keys, holes, nonzero start, split runs, total versus remaining, key edits, append and rollback. Require bounds in place of per-row vectors.
+- COMPOSITION / HAVE. Compare cost, two verified prepared traces, matched Clang and SQL, warmed probes, shared clients, durable commits and recovery on each layout. Retain only with measured benefit.
+
+#### Projection control for M39ac2l
+
+- COMPOSITION / HAVE. Inspect release Frame::candidate and compare the current three shapes with a cursor that resolves the full scan and consecutive hits into an absolute range on entry. Keep the initial count independent of cursor progress. Use the same scratch build for each alternative and stop if the measurement fails to support a change.
+
+#### Gap Registry after M39ac2l
+
+- NEW / HAVE. Consecutive runs, source-order fallback, version changes
+  and relative totals verified. The two prepared traces saved 88,008
+  execution bytes apiece. The isolated index build won 142/144 pairs.
+- COMPOSITION / HAVE. Prepared, Clang, client, transaction, placement
+  and crash controls completed. The alternative 32-byte cursor lost
+  36/36 first-use and 36/36 reused projection comparisons. Reject it.
+- M39ac2m COMPOSITION / GAP. I16 persists. Separate output formatting
+  and row context setup from candidate iteration with identical full
+  scans. Profile numeric and borrowed text columns together. Recheck
+  the worker and indexed C controls before accepting another layout.
+- M40 EXISTS / GAP. I27 recurred with the last B/4 case at 38.62
+  requests/s. Capture publication timings on a slow run. Physical
+  multi-node placement and host-loss resilience remain open.

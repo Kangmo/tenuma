@@ -2022,3 +2022,26 @@ the warmed scan regression.
   The released code remains at the M39ac2j implementation. The
   extra tag comparison was not sufficient to explain I16. No
   product-code change from the trial was accepted.
+
+### M39ac2l pre-commit trace, 2026-12-28
+
+- Grid::build validates exact signed coordinates, checked dimensions and
+  the area cap before dispatching. The direct case still precedes the
+  run attempt. Adjacent, nonempty chunks partition the gathered pairs.
+  The checked u32 row count bounds every exclusive end. A second visit
+  to any cell returns to stable scatter after dropping the directory.
+  A key missing either axis, a hole and a zero-length hit cannot produce
+  an out-of-range position.
+- Index::group, Lookups::probe and ProbeGroup supply an explicit empty
+  hit on a miss. No index still means full scan. A run starting at zero
+  cannot be mistaken for an empty slot. Primary-only evidence for
+  distinct_numeric_column and packed_values excludes two-column grids.
+- Frame::candidate and resident::scan both receive absolute positions.
+  The header retains the original hit count through exhaustion. The order
+  proof reads the first row from a clone only for at least 64 candidates,
+  then verifies the entire source. A hit still runs the native residual.
+- Update::execute checks misses before key proofs and reacquires the
+  group afterward. Detach tests both coordinates. Append promotes the
+  grid to primary buckets, changed keys trigger invalidation and rollback
+  retains the old snapshot. No client receives a table pointer. The
+  existing shared reply copy and acknowledgement path is unchanged.

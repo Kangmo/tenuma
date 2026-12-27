@@ -4174,3 +4174,202 @@ physical placement checks and guest resets. The analytical harness
 completed its five queries. These checks establish coverage for
 the experiment. The performance conclusions use the prepared probes
 and replays only. The retained product is the compact build.
+
+## Consecutive pair indexes, 2026-12-28
+
+The C reference can derive an order's first line from its position.
+Both exports have 2,200 adjacent groups of five rows in ORDER_LINE.
+SQL checks the current version and records the start and exclusive
+end for each group. Widths may vary, keys can arrive in any order
+and empty cells are legal. A key split across runs still needs the
+stable scatter. The native loops keep the same residual checks.
+
+### Allocation during prepared execution
+
+Each execution avoided one allocation, one free and 88,008 bytes.
+That is 11,000 eight-byte positions and one directory sentinel.
+The range directory uses the same eight bytes per cell as the old
+starting offsets. Cumulative bytes requested include scratch and
+output. They do not measure the peak resident set.
+
+| Seed | Workers | Prior bytes | Bytes | Saved | Reduction |
+|---|---:|---:|---:|---:|---:|
+| A | 1 | 1,102,628 | 1,014,620 | 88,008 | 7.98% |
+| A | 4 | 1,254,924 | 1,166,916 | 88,008 | 7.01% |
+| B | 1 | 1,101,884 | 1,013,876 | 88,008 | 7.99% |
+| B | 4 | 1,254,260 | 1,166,252 | 88,008 | 7.02% |
+
+### Prepared SQL and the C reference
+
+Each seed contains 600 adapted warehouse requests. Use the
+[Clang harness](tests/benchmark/tpcc/reference.sh) and the same
+[frozen trace replay](tests/benchmark/tpcc/replay.rs) as the prior
+release. Clang uses -O3, native tuning, full LTO and profile feedback.
+SQL parses and compiles the single-use batch before timing execution.
+The execute interval includes initial indexing, results and cleanup.
+These are resident requests/s outside the official TPC-C protocol.
+Durable client commits are measured separately.
+
+Across 720 runs, both SQL executables verified every reply and table,
+and both C modes matched the read and final-state controls. Rates
+and times below are medians. CPU is the first of consecutive logical
+CPUs. The change column compares each pair to 74fc78a before taking
+the median. SQL won 151 of 180 comparisons with a median gain of
+3.27%. The one, two and four worker gains were 2.17%, 6.05% and
+2.34% with 56, 58 and 37 wins out of 60 respectively.
+
+| Seed | Workers | CPU | Prior SQL | SQL | Paired change | Wins | Prepare ms | Execute ms | Scan C | Indexed C | Indexed / SQL |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 258,888 | 263,101 | +1.59% | 15/15 | 22.698 | 2.280 | 224,295 | 1,188,721 | 4.52× |
+| A | 1 | 44 | 260,233 | 264,957 | +1.71% | 11/15 | 22.661 | 2.265 | 229,755 | 1,178,754 | 4.45× |
+| A | 2 | 2 | 341,801 | 360,598 | +5.05% | 13/15 | 16.646 | 1.664 | 319,492 | 1,020,538 | 2.83× |
+| A | 2 | 44 | 339,732 | 358,288 | +5.93% | 15/15 | 16.391 | 1.675 | 315,900 | 1,031,525 | 2.88× |
+| A | 4 | 2 | 562,827 | 568,555 | +0.31% | 8/15 | 12.043 | 1.055 | 282,374 | 732,098 | 1.29× |
+| A | 4 | 44 | 639,297 | 648,828 | +1.93% | 9/15 | 11.486 | 0.925 | 313,391 | 938,095 | 1.45× |
+| B | 1 | 2 | 259,481 | 267,000 | +3.03% | 15/15 | 22.720 | 2.247 | 222,954 | 1,194,056 | 4.47× |
+| B | 1 | 44 | 261,290 | 268,392 | +2.73% | 15/15 | 22.564 | 2.236 | 228,775 | 1,184,982 | 4.42× |
+| B | 2 | 2 | 339,664 | 363,673 | +6.52% | 15/15 | 16.490 | 1.650 | 330,905 | 1,052,004 | 2.89× |
+| B | 2 | 44 | 340,006 | 361,685 | +6.19% | 15/15 | 16.325 | 1.659 | 336,801 | 1,033,270 | 2.86× |
+| B | 4 | 2 | 558,924 | 567,032 | +2.27% | 9/15 | 12.131 | 1.058 | 271,324 | 715,429 | 1.26× |
+| B | 4 | 44 | 625,966 | 647,908 | +3.78% | 11/15 | 11.551 | 0.926 | 355,406 | 950,799 | 1.47× |
+
+A separate 576-run experiment rotated all six execution orders four
+times per cell. At one worker the new release beat 84f44f4 by 1.47%
+(82/96) and 74fc78a by 2.58% (89/96). At four workers those differences
+were 1.49% (60/96) and 0.94% (52/96). Four-worker improvements vary
+by placement. Seed B on CPUs 44–47 lost 0.22% against 74fc78a here.
+The one-worker regression tracked in I28 did not recur in this sample.
+
+| Seed | Workers | CPU | vs 84f44f4 | Wins | vs 74fc78a | Wins |
+|---|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | +1.65% | 20/24 | +1.97% | 21/24 |
+| A | 4 | 2 | +5.19% | 17/24 | +0.06% | 12/24 |
+| A | 1 | 44 | +1.90% | 22/24 | +1.59% | 22/24 |
+| A | 4 | 44 | +2.11% | 18/24 | +1.27% | 17/24 |
+| B | 1 | 2 | +1.18% | 20/24 | +3.34% | 22/24 |
+| B | 4 | 2 | +0.15% | 13/24 | +0.67% | 12/24 |
+| B | 1 | 44 | +1.37% | 20/24 | +3.16% | 24/24 |
+| B | 4 | 44 | +0.02% | 12/24 | -0.22% | 11/24 |
+
+### Client timing with consecutive indexes
+
+The negotiated service and protocol are unchanged. A separate Linux
+client reads the eight-byte header and views each eligible result in
+the same read-only 2 MiB slot. The ordinary client uses a reusable
+receive buffer. Both compute CRC32 over every byte and compare entire
+warmup replies. Total time includes SQL, delivery, checking the data
+and sending the mapping acknowledgement. Payload time measures
+receiving into the buffer or constructing the view, before CRC32.
+Medians cover 96 pairs per size on CPUs 3 and 44, both connection
+orders and all 24 execution orders per placement and connection order.
+The server ran on CPU 2.
+
+| Reply bytes | Socket µs | Negotiated µs | Paired latency | Wins | Socket payload µs | Negotiated payload µs |
+|---:|---:|---:|---:|---:|---:|---:|
+| 6,020 | 30.95 | 31.35 | +0.39% | 38/96 | 4.49 | 4.48 |
+| 96,036 | 69.55 | 60.73 | −13.34% | 96/96 | 18.32 | 0.30 |
+| 384,084 | 204.35 | 172.06 | −16.08% | 95/96 | 59.73 | 0.31 |
+| 1,536,277 | 716.58 | 546.60 | −23.68% | 96/96 | 267.25 | 0.33 |
+
+The 6,020-byte control stays on the socket in both modes. For the
+other sizes the mapping won 287 of 288 comparisons. One server copy
+remains to keep speculative output private until the reply is ready.
+
+In both build profiles a client withheld its acknowledgement for
+64 rows (192,212 bytes). A separate session committed a change to a
+pair key. A second mapped reader held the new 65 rows (195,215 bytes).
+The writer then updated all 65 payloads in an open transaction.
+SIGKILL and restart retained the committed change alone. Both original
+views were byte-identical before and after the restart, and a fresh
+mapping returned the committed 65 rows.
+
+### Hot scan controls
+
+Two runs in opposite execution orders compared 24 pairs each at
+1,024 rows against 74fc78a. Negative values mean less elapsed time.
+The group and point controls improved, while projecting all rows into
+first-use and reused buffers cost more. The isolated projection loss
+is tracked under I16.
+
+| Prepared operation | First order | Reversed order |
+|---|---:|---:|
+| prepared_points | -1.88% | -2.80% |
+| prepared_replies | -1.39% | -1.47% |
+| prepared_dense | -2.08% | -2.42% |
+| prepared_groups | -4.13% | -4.86% |
+| prepared_project | +3.11% | +3.65% |
+| prepared_reuse | +2.31% | +1.59% |
+| prepared_first | +0.12% | -0.04% |
+| prepared_update | -0.24% | -0.18% |
+
+### Independent durable transactions and recovery
+
+Each row covers 400 individually committed writes and 200 reads, in
+the warehouse harness's fixed phase order. These requests include
+client traffic, synchronous publication and durable flushes. Every
+restart verified all nine tables at generation 402. The final B run
+again slowed without serialization conflicts. The data cannot separate
+run order, scheduling and storage latency.
+
+| Seed | Clients | Requests/s | Conflicts | p50 ms | p99 ms |
+|---|---:|---:|---:|---:|---:|
+| A | 1 | 46.46 | 0 | 29.75 | 42.39 |
+| A | 2 | 45.86 | 0 | 60.08 | 81.13 |
+| A | 4 | 45.66 | 0 | 76.37 | 158.10 |
+| B | 1 | 45.95 | 0 | 30.05 | 41.36 |
+| B | 2 | 45.83 | 0 | 59.51 | 82.90 |
+| B | 4 | 38.62 | 0 | 93.49 | 218.43 |
+
+In the separate atomic batch test, both mapped and ordinary connections
+matched every reply and all recovered tables after SIGKILL. The
+4,047,926 and 4,048,076 byte recovery results each took 497 ordinary
+socket reads. With a negotiated slot each took one eight-byte socket
+read following descriptor setup. The small header announces length
+and delivery mode. The result stays in the mapping.
+
+The release also passed the host Docker kill and CPU placement checks,
+the two-container failover test with one virtual NUMA node each, and
+guest resets during open and staged writes and after acknowledgement.
+The physical host exposed only node 0. The five analytical queries
+completed without engine errors. These checks establish neither
+multi-socket scaling nor official TPC scores.
+
+### Isolated first index build
+
+A separate diagnostic placed the same timer around the ORDER_LINE
+index builder in 74fc78a and the range version. Both scratch libraries
+used rustc optimization level 2 and one code generation unit. Each
+execution checked the replay and reported one build of 2,200 keys for
+11,000 rows. The clock stopped before printing. The release rates
+above contain no diagnostic code. The table gives median microseconds
+and median paired changes across 18 pairs per cell.
+
+| Seed | Workers | CPU | Prior µs | Range µs | Change | Wins |
+|---|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 282.5 | 206.7 | −27.34% | 18/18 |
+| A | 4 | 2 | 249.2 | 172.4 | −31.45% | 18/18 |
+| A | 1 | 44 | 278.3 | 203.7 | −26.61% | 18/18 |
+| A | 4 | 44 | 255.2 | 180.2 | −28.48% | 18/18 |
+| B | 1 | 2 | 282.0 | 202.2 | −29.23% | 18/18 |
+| B | 4 | 2 | 245.3 | 169.6 | −30.84% | 17/18 |
+| B | 1 | 44 | 276.9 | 199.5 | −27.59% | 18/18 |
+| B | 4 | 44 | 253.5 | 174.9 | −30.90% | 17/18 |
+
+The range version won 142/144 pairs. Pooled medians fell from 272.6
+to 197.8 µs. The median paired reduction was 28.45%. Other workers
+can overlap this work, so the saving need not translate directly into
+the same wall-clock reduction for a batch.
+
+### Cursor layout control
+
+In the same diagnostic build, an alternative converted every full
+scan and consecutive hit into an absolute range at entry. A separate
+two-way source retained the original count or an indexed slice.
+The cursor shrank from 40 to 32 bytes. The count and exhaustion
+tests passed. Over 36 comparisons rotating all six build orders on
+both CPUs, this alternative lost every first and reused projection
+against the range implementation by median margins of 17.57% and
+17.39%. The optimization was discarded. The diagnostic range build
+itself took 1.41% longer than the prior diagnostic for first projection
+and 1.17% less for reuse. That differs from the release controls.
+This experiment does not establish the cause of the release slowdown.

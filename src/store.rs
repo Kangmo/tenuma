@@ -435,16 +435,33 @@ impl Store {
     }
 }
 
-/// A source-order cursor over either the table or an index bucket.
-/// The native projection can finish on the last hit without probing EOF.
-pub(crate) struct Positions<'a> {
-    indices: std::ops::Range<usize>,
-    hits: Option<&'a [usize]>,
+/// Consecutive grid hits need neither a position array nor a probe buffer.
+#[derive(Clone, Copy)]
+pub(crate) enum Hits<'a> {
+    Slice(&'a [usize]),
+    Run { start: u32, len: u32 },
 }
 
-pub(crate) fn positions(len: usize, hits: Option<&[usize]>) -> Positions<'_> {
+impl Hits<'_> {
+    pub(crate) fn len(self) -> usize {
+        match self {
+            Self::Slice(rows) => rows.len(),
+            Self::Run { len, .. } => len as usize,
+        }
+    }
+}
+
+/// A source-order cursor over either the table or an index bucket.
+/// The native projection can finish on the last hit without probing EOF.
+#[derive(Clone)]
+pub(crate) struct Positions<'a> {
+    indices: std::ops::Range<usize>,
+    hits: Option<Hits<'a>>,
+}
+
+pub(crate) fn positions(len: usize, hits: Option<Hits<'_>>) -> Positions<'_> {
     Positions {
-        indices: 0..hits.map_or(len, <[usize]>::len),
+        indices: 0..hits.map_or(len, Hits::len),
         hits,
     }
 }
@@ -460,7 +477,11 @@ impl Iterator for Positions<'_> {
 
     fn next(&mut self) -> Option<usize> {
         let i = self.indices.next()?;
-        Some(self.hits.map_or(i, |positions| positions[i]))
+        Some(match self.hits {
+            None => i,
+            Some(Hits::Slice(rows)) => rows[i],
+            Some(Hits::Run { start, .. }) => start as usize + i,
+        })
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -477,11 +498,15 @@ fn candidate_cursor_keeps_original_bound_and_remaining_count() {
     assert_eq!(full.next(), Some(0));
     assert_eq!((full.total(), full.len()), (3, 2));
     assert_eq!(full.collect::<Vec<_>>(), [1, 2]);
-    let mut bucket = positions(10, Some(&[3, 8]));
+    let mut bucket = positions(10, Some(Hits::Slice(&[3, 8])));
     assert_eq!(bucket.next(), Some(3));
     assert_eq!((bucket.total(), bucket.len()), (2, 1));
     assert_eq!(bucket.next(), Some(8));
     assert_eq!((bucket.total(), bucket.len()), (2, 0));
     assert_eq!(bucket.next(), None);
-    assert_eq!(positions(10, Some(&[])).total(), 0);
+    assert_eq!(positions(10, Some(Hits::Slice(&[]))).total(), 0);
+    let mut run = positions(10, Some(Hits::Run { start: 4, len: 3 }));
+    assert_eq!(run.next(), Some(4));
+    assert_eq!((run.total(), run.len()), (3, 2));
+    assert_eq!(run.collect::<Vec<_>>(), [5, 6]);
 }

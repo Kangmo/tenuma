@@ -1,6 +1,6 @@
 //! Version-local equality candidates. All layouts return table order so
 //! the same native residual predicate can check every candidate.
-use super::Value;
+use super::{Hits, Value};
 use std::collections::HashMap;
 
 #[cfg(test)]
@@ -14,6 +14,11 @@ pub(super) enum Buckets {
         first: i64,
         count: usize,
         hit: usize,
+    },
+    // Only a paired grid can use these table-relative bounds.
+    Runs {
+        ranges: Vec<std::ops::Range<u32>>,
+        distinct: usize,
     },
     Grouped {
         first: i64,
@@ -127,7 +132,7 @@ impl Buckets {
     pub(super) fn len(&self) -> usize {
         match self {
             Self::Direct { count, .. } => *count,
-            Self::Grouped { distinct, .. } => *distinct,
+            Self::Runs { distinct, .. } | Self::Grouped { distinct, .. } => *distinct,
             Self::Hashed(map) => map.len(),
         }
     }
@@ -135,12 +140,24 @@ impl Buckets {
     pub(super) fn get(&mut self, key: u64) -> Option<&[usize]> {
         let first = match self {
             Self::Direct { first, .. } | Self::Grouped { first, .. } => *first,
+            Self::Runs { .. } => return None,
             Self::Hashed(map) => return map.get(&key).map(Vec::as_slice),
         };
-        self.get_offset(usize::try_from(integer(key)? - first).ok()?)
+        self.slice_at(usize::try_from(integer(key)? - first).ok()?)
     }
 
-    pub(super) fn get_offset(&mut self, slot: usize) -> Option<&[usize]> {
+    pub(super) fn get_offset(&mut self, slot: usize) -> Option<Hits<'_>> {
+        if let Self::Runs { ranges, .. } = self {
+            let run = ranges.get(slot)?;
+            return (!run.is_empty()).then(|| Hits::Run {
+                start: run.start,
+                len: run.end - run.start,
+            });
+        }
+        self.slice_at(slot).map(Hits::Slice)
+    }
+
+    fn slice_at(&mut self, slot: usize) -> Option<&[usize]> {
         match self {
             Self::Direct { count, hit, .. } => {
                 if slot >= *count {
@@ -156,7 +173,7 @@ impl Buckets {
                 let end = *starts.get(slot + 1)?;
                 (start < end).then(|| &positions[start..end])
             }
-            Self::Hashed(_) => None,
+            Self::Runs { .. } | Self::Hashed(_) => None,
         }
     }
 
@@ -177,7 +194,7 @@ impl Buckets {
                     return Some(());
                 }
             }
-            Self::Grouped { .. } => {}
+            Self::Runs { .. } | Self::Grouped { .. } => {}
         }
         // A broken progression or mutable group needs growable buckets.
         // Convert once. Subsequent appends visit only their new rows.
