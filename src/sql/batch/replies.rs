@@ -1,7 +1,8 @@
 //! One append-only UTF-8 buffer per worker. A reply becomes readable only
-//! after the worker records its end and the entire batch succeeds.
+//! after the worker records its range and the entire batch succeeds.
 use crate::capacity::Capacity;
 use crate::mlir::{ReplyText, REPLY_TOO_LARGE};
+use std::ops::Range;
 
 /// Caller-owned storage for Batch::execute_into. Retains capacity until
 /// dropped or trimmed. No references into a table survive execution.
@@ -18,7 +19,9 @@ impl ReplyBuffers {
             + self
                 .lanes
                 .iter()
-                .map(|lane| lane.text.capacity() + lane.ends.capacity() * size_of::<usize>())
+                .map(|lane| {
+                    lane.text.capacity() + lane.ranges.capacity() * size_of::<Range<usize>>()
+                })
                 .sum::<usize>();
         if retained > IDLE_BYTES {
             *self = Self::default();
@@ -29,13 +32,15 @@ impl ReplyBuffers {
 #[derive(Default)]
 pub(super) struct Lane {
     pub(super) text: ReplyText,
-    ends: Vec<usize>,
+    ranges: Vec<Range<usize>>,
 }
 
 impl Lane {
     pub(super) fn reset(&mut self, count: usize, limit: Option<usize>) -> Result<(), String> {
-        self.ends.clear();
-        self.ends.try_reserve(count).map_err(|_| REPLY_TOO_LARGE)?;
+        self.ranges.clear();
+        self.ranges
+            .try_reserve(count)
+            .map_err(|_| REPLY_TOO_LARGE)?;
         // The mixed prepared trace averages about 39 bytes per reply.
         const TYPICAL_BYTES: usize = 40;
         self.text
@@ -44,22 +49,16 @@ impl Lane {
     }
 
     pub(super) fn record(&mut self, budget: Option<&Capacity>) -> Result<(), String> {
-        let end = self.text.as_str().len();
-        let start = self.ends.last().copied().unwrap_or(0);
-        if budget.is_some_and(|bytes| !bytes.consume(end - start)) {
+        let range = self.text.take_range();
+        if budget.is_some_and(|bytes| !bytes.consume(range.len())) {
             return Err(REPLY_TOO_LARGE.into());
         }
-        self.ends.push(end);
+        self.ranges.push(range);
         Ok(())
     }
 
     pub(super) fn get(&self, ordinal: usize) -> &str {
-        let start = if ordinal == 0 {
-            0
-        } else {
-            self.ends[ordinal - 1]
-        };
-        &self.text.as_str()[start..self.ends[ordinal]]
+        &self.text.as_str()[self.ranges[ordinal].clone()]
     }
 }
 

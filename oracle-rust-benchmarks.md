@@ -1629,3 +1629,107 @@ a finished String there would add a pass. Validate size, offsets and
 seals, scope descriptors to each client and bound outstanding mappings
 until disconnect. Measure descriptor and mapping costs against the
 current stream first. No descriptor protocol is enabled.
+
+## Fused unordered projection, 2026-12-27
+
+M39ab2b.1 uses the same verified inputs and C executables as the
+[pooled reply comparison](#pooled-prepared-batch-replies-2026-12-27).
+Each trace has 600 requests, comprising 4,851 SQL statements on A and
+4,852 on B. The C controls use Clang with native tuning, full LTO and
+profile optimization. SQL preparation and C index construction precede
+the timed execution. Both validate all reads and nine final tables.
+Only SQL includes text formatting and undo. These are volatile mixed
+requests per second on a TPC-C-derived trace. Durable recovery is tested
+separately. This workload does not measure audited tpmC.
+
+Each group below uses 15 alternating pairs against the 8eb7775 SQL
+executable. The last column is the median change within pairs, which
+can differ from the change between the two medians. First group on
+CPUs 2, 2–3 and 2–5, then interleaved repeats there and on 44, 44–45
+and 44–47. The last four CPUs share one last-level cache.
+
+| Seed | Workers | SQL prepare ms | SQL execute ms | Prepared SQL ops/s | C scan ops/s | Indexed C ops/s | Paired SQL change |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 25.271 | 4.065 | 147,588 | 210,797 | 1,051,971 | +1.85% |
+| A | 2 | 20.437 | 3.046 | 196,971 | 280,728 | 850,611 | -1.30% |
+| A | 4 | 14.690 | 1.689 | 355,307 | 259,590 | 707,173 | +4.22% |
+| B | 1 | 24.740 | 3.964 | 151,381 | 224,184 | 1,113,611 | +0.59% |
+| B | 2 | 19.410 | 2.724 | 220,231 | 318,401 | 906,670 | +2.27% |
+| B | 4 | 13.315 | 1.594 | 376,484 | 271,369 | 710,807 | +6.73% |
+| A | 1 | 24.462 | 3.640 | 164,827 | 217,278 | 1,189,707 | -0.07% |
+| A | 2 | 17.589 | 2.395 | 250,481 | 267,111 | 1,021,511 | +1.84% |
+| A | 4 | 13.192 | 1.493 | 401,819 | 262,988 | 737,465 | +1.82% |
+| B | 1 | 24.228 | 3.654 | 164,222 | 225,673 | 1,189,494 | +0.92% |
+| B | 2 | 17.651 | 2.434 | 246,495 | 310,735 | 1,045,498 | +0.82% |
+| B | 4 | 13.305 | 1.478 | 405,970 | 254,412 | 732,960 | +2.86% |
+| A | 1 | 23.844 | 3.606 | 166,388 | 227,621 | 1,220,651 | +0.04% |
+| A | 2 | 17.131 | 2.376 | 252,510 | 296,292 | 1,016,949 | +1.39% |
+| A | 4 | 12.401 | 1.475 | 406,906 | 284,225 | 894,087 | -0.77% |
+| B | 1 | 24.283 | 3.700 | 162,150 | 230,123 | 1,186,829 | +0.25% |
+| B | 2 | 17.393 | 2.412 | 248,720 | 307,748 | 987,437 | +1.04% |
+| B | 4 | 12.564 | 1.457 | 411,726 | 311,316 | 843,475 | +0.02% |
+
+The new build won 171 of 270 pairs. On four workers indexed C still
+ran 1.81–2.20 times as fast. The first gains of 4.22% and 6.73% were
+smaller on repeat, with nearly flat results on the shared cache.
+Placement, clock speed and other work on this host were not isolated.
+
+Unordered direct projections now write hits in the generated scan.
+The first build still entered a terminal callback and called the
+iterator indirectly. A site counter and disassembly confirmed both.
+The retained build uses one callback per candidate or one on empty
+input. The sampled candidate body has no indirect call. The upper
+bound on the count reserves enough decimal digits. Patching the
+rightmost digits and advancing the visible start leaves all fields
+in place. Ordered projections still require their positions.
+
+On 16 full projections of 1,024 rows each, cold allocation requests
+fell from 26 to 17 and cumulative bytes from 1,542,963 to 1,526,771.
+Warm bytes fell from 17,329 to 977, with no reallocations. The linker
+probe counted one memset for 20 bytes across the 16 statements,
+down from 17 for 68 bytes in the first fused version. It cannot see
+inlined stores. The warm syscall trace showed two munmap calls in
+total. Text conversion and field copies remain. On mixed A with one
+worker the 1,903 allocation requests now total 1,379,305 bytes, up
+38,840 bytes. The second endpoint costs 8 bytes per statement, or
+38,808 bytes on A. The execution trace showed 24 munmap calls.
+
+### Scratch row validity probe
+
+Run the independent CPU probe from the repository root after a release
+library build. Set TRACE to a verified fixture directory with load.sql.
+
+```sh
+rustc --edition=2021 -O tests/benchmark/tpcc/row_layout.rs \
+  -L dependency=target/release/deps --extern oracle_rust=target/release/liboracle_rust.rlib \
+  -o work/row-layout
+tool="$PWD/work/row-layout"
+(cd "$TRACE" && taskset -c 2 "$tool")
+```
+
+The probe borrows cells from 1,000 STOCK rows with 17 non-NULL columns.
+It repeats column positions for wider shapes. Each sample resets, fills
+and consumes one scratch row 20,000 times. Reported values are median
+ns/row across 11 rounds with reversed case order. Checks compare cell
+addresses and consumption sums. At 64 columns, nullable references use
+512 bytes. A leading mask and references use 520 bytes. Reset alone
+took 4.95 versus 0.76 ns on CPU 2.
+
+| 64 columns, CPU 2 | Nullable references | Dynamic mask, scan all | Dynamic mask, visit set bits | Known mask, visit set bits |
+|---|---:|---:|---:|---:|
+| Dense | 129.88 | 136.42 | 142.26 | 125.76 |
+| One in eight | 38.68 | 39.69 | 23.24 | 18.81 |
+| All NULL | 24.64 | 20.04 | 1.78 | 1.52 |
+
+CPU 44 confirmed the sparse result at 42.56 versus 25.30 ns for a
+dynamic mask with set-bit traversal. Dense timings there were noisy
+and also showed no dynamic-mask gain. A fixed shape needs a proof
+that the same fields are present on every row. The probe supports
+testing a sparse materialized operator next. It does not establish a
+universal row format, SQL throughput or cross-process pointer validity.
+
+Repeated 15-pair checks against 8eb7775 at size 1,024 on CPUs 2 and
+44 showed elapsed changes of +2.44% and +3.45% cold, +2.90% and
++4.70% warm, −1.60% and −2.74% for ordered first and −6.17% and
+−5.22% for UPDATE. Faster mixed throughput does not imply faster wide
+results. See I15 and I16 for the older controls.

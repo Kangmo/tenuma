@@ -60,7 +60,7 @@ struct Direct;
 struct Frame<'a, 'b> {
     projection: Projection<'b>,
     columns: &'b [String],
-    positions: &'a mut dyn Iterator<Item = usize>,
+    positions: crate::store::Positions<'a>,
     predicate: Predicate,
     ordering: Option<Box<OrderingPlan>>,
     first_in_order: bool,
@@ -83,24 +83,84 @@ static SITES: [Site; MAX_COLUMNS + 1] = [const { Site::new() }; MAX_COLUMNS + 1]
 
 static ORDERED: [Site; MAX_COLUMNS + 1] = [const { Site::new() }; MAX_COLUMNS + 1];
 
+impl Frame<'_, '_> {
+    #[inline]
+    fn candidate(&mut self) -> Option<(usize, bool)> {
+        let index = self.positions.next()?;
+        #[cfg(test)]
+        tests::VISITS.with(|n| n.set(n.get() + 1));
+        let table = self.projection.table;
+        let mut ctx = RowCtx::new(&table.cols, &table.rows[index], &[]);
+        ctx.rownum = index as i64 + 1;
+        let matched = match &mut self.predicate {
+            Predicate::Scalar(p) => p.matches(&ctx),
+            Predicate::Bound(p) => p.matches(ctx.vals),
+        };
+        Some((index, matched))
+    }
+
+    // A width-specific native site handles a whole row while the source
+    // cells are hot. The generated back edge still drives every candidate.
+    fn stream<const WIDTH: usize>(&mut self) -> crate::jit_emitter::Eval {
+        #[cfg(test)]
+        tests::STREAM_CALLS.with(|n| n.set(n.get() + 1));
+        if let Some((position, true)) = self.candidate() {
+            if self.count == 0 {
+                self.output
+                    .start_stream(self.columns, self.positions.total())?;
+            }
+            self.count += 1;
+            self.output.begin_row(WIDTH);
+            for column in 0..WIDTH {
+                let value = self.projection.field(&position, column);
+                self.output.field(column, value, column + 1 == WIDTH)?;
+            }
+        }
+        if self.positions.len() != 0 {
+            return Ok(true);
+        }
+        let count = self.count as usize;
+        if count == 0 {
+            self.output.start(self.columns, 0)?;
+        } else if self.positions.total() != 1 {
+            self.output.finish_stream(self.positions.total(), count)?;
+        }
+        Ok(false)
+    }
+}
+
+fn compile_stream(width: usize) -> Result<MachineCode<Direct>, PlException> {
+    let mut code = Emitter::<Direct>::new();
+    let head = code.label();
+    let done = code.label();
+    code.bind(head);
+    macro_rules! bind_width {
+        ($($n:literal),+) => {
+            match width {
+                $($n => code.call(done, |frame: &mut Frame| frame.stream::<$n>()),)+
+                _ => unreachable!("validated direct projection width"),
+            }
+        }
+    }
+    bind_width!(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16);
+    code.if_false(done);
+    code.jump(head);
+    code.bind(done);
+    code.finish()
+}
+
 fn compile(width: usize, ordered: bool) -> Result<MachineCode<Direct>, PlException> {
+    if width > 0 && !ordered {
+        return compile_stream(width);
+    }
     let mut code = Emitter::<Direct>::new();
     let head = code.label();
     let done = code.label();
     let finish = code.label();
     code.bind(head);
     code.call(done, move |frame: &mut Frame| {
-        let Some(index) = frame.positions.next() else {
+        let Some((index, matched)) = frame.candidate() else {
             return Ok(false);
-        };
-        #[cfg(test)]
-        tests::VISITS.with(|n| n.set(n.get() + 1));
-        let table = frame.projection.table;
-        let mut ctx = RowCtx::new(&table.cols, &table.rows[index], &[]);
-        ctx.rownum = index as i64 + 1;
-        let matched = match &mut frame.predicate {
-            Predicate::Scalar(p) => p.matches(&ctx),
-            Predicate::Bound(p) => p.matches(ctx.vals),
         };
         if matched {
             if width == 0 {
@@ -123,7 +183,7 @@ fn compile(width: usize, ordered: bool) -> Result<MachineCode<Direct>, PlExcepti
             Ok(true)
         });
     } else {
-        project(&mut code, done, width, ordered);
+        project_ordered(&mut code, done, width);
     }
     code.bind(done);
     code.finish()
@@ -131,22 +191,15 @@ fn compile(width: usize, ordered: bool) -> Result<MachineCode<Direct>, PlExcepti
 
 // The emitted projection loop visits only rows that survive ordering and
 // FETCH. Every output site has a fixed column and separator position.
-fn project(
-    code: &mut Emitter<Direct>,
-    done: crate::jit_emitter::Label,
-    width: usize,
-    ordered: bool,
-) {
+fn project_ordered(code: &mut Emitter<Direct>, done: crate::jit_emitter::Label, width: usize) {
     code.call(done, move |frame: &mut Frame| {
-        if ordered {
-            let order = frame.ordering.as_ref().unwrap();
-            super::pipeline::order_rows(
-                frame.selected,
-                &order.keys,
-                order.first_only,
-                &frame.projection,
-            );
-        }
+        let order = frame.ordering.as_ref().unwrap();
+        super::pipeline::order_rows(
+            frame.selected,
+            &order.keys,
+            order.first_only,
+            &frame.projection,
+        );
         frame.output.start(frame.columns, frame.selected.len())?;
         Ok(true)
     });
@@ -379,12 +432,12 @@ impl<'a> Plan<'a> {
         let first_in_order = ordering
             .as_ref()
             .is_some_and(|order| order.first_in_order(&projection, hits));
-        let mut positions = crate::store::positions(table.rows.len(), hits);
+        let positions = crate::store::positions(table.rows.len(), hits);
         let mut frame = Frame {
             projection,
             first_in_order,
             columns: self.columns,
-            positions: &mut positions,
+            positions,
             predicate,
             ordering,
             selected,

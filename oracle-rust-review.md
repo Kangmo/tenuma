@@ -1237,3 +1237,37 @@ process killed with an open transaction in the Docker harness.
   one-request helper still calls the same length-prefixed receiver.
   The pipelined test sends several frames before reading and verifies
   the committed generation independently on a second connection's error.
+
+## M39ab2b.1 — Streaming native projection
+
+- Reviewed plan binding through the width and ordering kernel cache.
+  Width zero stays on COUNT. Ordered sites retain stable positions and
+  the live monotonicity proof. The generator selects one of 16 typed
+  projection sites. The shared candidate helper still assigns ROWNUM
+  from the source position and applies the original residual predicate.
+- The projected field helper borrows the table until a cell is formatted
+  or cloned for the owned result. The JIT back edge advances every
+  candidate once. An error exits before finalization and the batch
+  discards all workers' changes. Only successful statements record ranges.
+- The largest candidate count bounds the number of decimal digits. The
+  extra prefix never exceeds 19 ASCII bytes on a 64-bit target. For a
+  nonempty result the provisional prefix is the candidate count. Replacing
+  its rightmost digits preserves UTF-8 boundaries and suffix positions.
+  Unused prefix bytes stay outside the recorded range. A zero hit count
+  emits only the empty header. Saturation cannot create a reachable
+  oversized allocation since String capacity is bounded by isize::MAX.
+- Checked field writer errors, lane reuse, per-worker limits, aggregate
+  separators and the HA byte count. An unfinished reply is never sent.
+  The next execution resets the visible start, physical length and limit.
+  The idle trim includes both endpoints of every retained range.
+- Rechecked the concrete store cursor in direct reads, resident scans and
+  mutation loops. The range end is fixed for the whole iterator lifetime.
+  The indexed case only dereferences offsets below the bucket length.
+  Mutations still stage updates separately while the cursor borrows the
+  immutable version. The native site now observes exhaustion on the
+  current candidate, including a residual miss on the last position.
+- The separate layout experiment retains an immutable owner while both
+  scratch layouts borrow its cells. Assert the same referenced addresses,
+  mask bounds and per-sample sums. The known-shape control depends on
+  the non-NULL fixture and stable column positions. It cannot be applied
+  to arbitrary SQL without a proof of that property.

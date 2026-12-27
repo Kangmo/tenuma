@@ -44,12 +44,28 @@ impl Output<'_> {
         Ok(())
     }
 
+    pub fn start_stream(&mut self, names: &[String], candidates: usize) -> Result<(), PlException> {
+        if let Self::Reply(text) = self {
+            text.stream_header(names, candidates).map_err(too_large)?;
+        }
+        Ok(())
+    }
+
+    pub fn finish_stream(&mut self, candidates: usize, count: usize) -> Result<(), PlException> {
+        if let Self::Reply(text) = self {
+            text.finish_count(candidates, count).map_err(too_large)?;
+        }
+        Ok(())
+    }
+
+    #[inline]
     pub fn begin_row(&mut self, width: usize) {
         if let Self::Rows(rows) = self {
             rows.push(Vec::with_capacity(width));
         }
     }
 
+    #[inline]
     pub fn field(
         &mut self,
         column: usize,

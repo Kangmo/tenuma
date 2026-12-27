@@ -137,3 +137,4 @@ reverse engineer it; build an Oracle DBMS server binary from scratch in Rust.
 - Reuse intermediate results by reference without copying their payload. Use scatter/gather I/O to communicate discontiguous buffers without an application-side concatenation copy.
 - Check kernel receive code and whether network hardware can place scattered payload buffers directly into application memory without an intervening socket payload copy.
 - Investigate reducing copies on the local Unix socket path as well as the hardware receive path.
+- Evaluate shared memory between the SQL server process and its client to reduce copying of local payloads.

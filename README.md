@@ -290,7 +290,11 @@ in INSERT VALUES, including decimal exponents. An expression such as
 `-(3+2)` still requires the broader batch entry point used by HA.
 
 `execute_into` returns a vector of borrowed UTF-8 replies in SQL order.
-Each worker appends to a private buffer and records the end of each reply.
+Each worker appends to a private buffer and records each visible range.
+For direct filtered queries without ordering, the generated scan writes
+each hit immediately. It writes the maximum row count on the first hit
+and patches only the digits if fewer rows qualify. Ordered queries keep
+positions for sorting and FETCH. Typed callers still own their rows.
 The next call resets the lengths, leaving the allocations available for
 reuse. Finish reading the slices before borrowing the buffers again.
 Drop the pool to release retained capacity. Use `execute()` when the

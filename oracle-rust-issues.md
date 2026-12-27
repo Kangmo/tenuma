@@ -212,3 +212,16 @@ I3 and the reload portion of I5 concern the legacy JSON path. The HA service per
 - Cause partially identified. The pooled cold projection grows a contiguous allocation and requests 1,542,963 cumulative bytes versus 805,169 previously. Warm execution requests 17,329. The update does not show comparable growth. Isolate the extra projection sample before UPDATE, code layout, row copies and replacement staging before attributing its timing.
 - Proposed solution. Measure fused projection, first-use reservation and warmed selection scratch separately. Compare an isolated update with the same preceding work and inspect the generated mutation calls. Preserve exact values and undo semantics.
 - Resolved no. Track with M39ab2b and M39ab3.
+
+### M39ab2b.1 retest of I15 and I16, 2026-12-27
+
+- I15 remains open. Repeat the 15 pairs on CPUs 2 and 44 against
+  401cbff. First-row time was 5.73% and 2.93% higher. Ordering still
+  uses the original position list and exact comparison.
+- I16 remains open for projection. Compared with 728d127, cold projection
+  was 7.14% and 7.53% slower and UPDATE was 0.33% and 0.86% faster.
+  Against 8eb7775 warm projection was 2.90% and 4.70% slower. Fusing
+  saves scratch but interleaves predicate and formatter work. Isolate
+  that effect from the callback and output writer in M39ab3. UPDATE
+  recovered on both masks without changing its algorithm. The cause
+  of the earlier UPDATE regression is unproven.

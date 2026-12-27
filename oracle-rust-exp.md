@@ -587,3 +587,26 @@ String. Assert that the caller's live scratch still owns that pointer
 and has enough capacity between invocations. Both old-reader negative
 controls then failed. The complete-frame test compares addresses while
 both borrows remain live.
+
+## M39ab2b.1 — A count before the first projected row
+
+The unordered path needed a second pass because the row count precedes
+column names. A 128-hit test captured a vector of 128 positions. The
+current candidate set bounds the final count. Reserve only its possible
+extra digits, then right-align the real count on completion. Exclude
+unused digits from the visible reply and account for any added digits
+before publication. A single-reply boundary test is necessary because
+the shared batch counter alone can reject excess bytes and conceal a
+mistake in the field writer.
+
+The first fused site still entered a callback after the last hit. The
+counter measured 65 invocations for 64 candidates and disassembly showed
+an indirect iterator call. A concrete exact-size cursor exposes both the
+original count and remaining positions. Close the result at the final
+candidate, including a rejected last row. Use the candidate count as
+the provisional prefix so a complete scan needs no rewrite or padding.
+
+Clearing one bitmap word was much cheaper than resetting 64 references.
+Updating that word for every dense cell cost more than the saved writes.
+Visiting only set bits helped sparse rows on both CPUs. Time reset,
+population and consumption together before picking a representation.

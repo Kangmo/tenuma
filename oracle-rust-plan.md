@@ -778,3 +778,56 @@ fragmented reuse and vectored submission. The current wired NIC reports
 no TCP data split and only one XSK zero-copy segment. Remote SQL, any
 opt-in descriptor protocol, M39ab2b typed layout and M39ab3 cache and
 synchronization work remain open. No hardware settings changed.
+
+#### M39ab2b.1 — Stream unordered projection from native scan sites
+
+- EXISTS / GAP. The C point lookup projects the matched cell while the
+  native SQL scan pushes a position and later revisits it. Preserve
+  the current predicate and live index probe. Emit a native loop with a
+  width-specialized projection on each hit. Assert the unordered typed
+  and reply paths leave the position vector empty. Keep the stable
+  ordering and COUNT kernels independent.
+- COMPOSITION / GAP. Write the SELECT header on the first match. Bound
+  the maximum digit width by the live candidate count. Patch only the
+  decimal field after the loop and exclude unused leading bytes from
+  the borrowed range and the payload charge. Verify exact and one-byte
+  short budgets over multiple statements, different digit widths,
+  Unicode and rollback. Never move the rest of a formatted result.
+- EXISTS / PARTIAL. Compare cold and warm projection and the two prepared
+  traces against M39ab2a and Clang. Exercise every direct width, full
+  scans and indexed candidates. Evaluate compact validity masks separately
+  for operators requiring materialized rows. Do not make direct text
+  results build typed intermediate rows to use the new representation.
+
+#### M39ab5 — Shared memory for local clients
+
+- COMPOSITION / GAP. Compare the current vectored Unix stream with a
+  negotiated shared-memory reply path. Write directly to a bounded
+  mapping, keep the standard stream for existing clients and benchmark
+  the crossover on small and large payloads. Keep the SQL wire format.
+- NEW / GAP. Validate descriptors, offsets, lengths and ownership before
+  reading. Prevent writes by the peer while data is being read. Account
+  for mappings per session. Test concurrent readers, backpressure, slow
+  consumers, process death on both sides, cleanup and commit uncertainty.
+  Exclude live tables and unrelated pooled bytes from the shared mapping.
+
+##### M39ab2b.1 follow-up — End the loop on the last candidate
+
+The first fused build reduced warm projection scratch but lost 2–3%
+on single-worker point-heavy replays. Its candidate helper still calls
+the iterator indirectly. Instrument actual entries per generated site.
+Require one invocation for an indexed hit or residual miss and one per
+candidate on a scan. Preserve empty input and count-width behavior.
+Expose the existing store iterator as a concrete exact-size type so the
+scan can finish the header on the final candidate. Remeasure before
+selecting a final build.
+
+M39ab2b.1 EXISTS / HAVE for fused full and indexed unordered projection,
+count correction, limits and rollback. COMPOSITION / HAVE for the row
+layout experiment. The leading mask wins on sparse rows when scanning
+set bits. Dynamic masks did not improve the dense control. M39ab2b
+remains PARTIAL for typed intermediates and shared result ownership.
+M39ab3 GAP includes I15 and I16, contiguous access, worker placement
+and ownership-based synchronization. M39ab5 GAP includes the local
+transport comparison and a safe publication protocol. M39ac cold index
+costs, M40d2 memory limits and production qualification remain open.

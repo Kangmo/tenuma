@@ -424,6 +424,53 @@ impl Store {
     }
 }
 
-pub(crate) fn positions(len: usize, hits: Option<&[usize]>) -> impl Iterator<Item=usize> + '_ {
-    (0..hits.map_or(len, <[usize]>::len)).map(move |i| hits.map_or(i, |positions| positions[i]))
+/// A source-order cursor over either the table or an index bucket.
+/// The native projection can finish on the last hit without probing EOF.
+pub(crate) struct Positions<'a> {
+    indices: std::ops::Range<usize>,
+    hits: Option<&'a [usize]>,
+}
+
+pub(crate) fn positions(len: usize, hits: Option<&[usize]>) -> Positions<'_> {
+    Positions {
+        indices: 0..hits.map_or(len, <[usize]>::len),
+        hits,
+    }
+}
+
+impl Positions<'_> {
+    pub(crate) fn total(&self) -> usize {
+        self.indices.end
+    }
+}
+
+impl Iterator for Positions<'_> {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        let i = self.indices.next()?;
+        Some(self.hits.map_or(i, |positions| positions[i]))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.indices.size_hint()
+    }
+}
+
+impl ExactSizeIterator for Positions<'_> {}
+
+#[test]
+fn candidate_cursor_keeps_original_bound_and_remaining_count() {
+    let mut full = positions(3, None);
+    assert_eq!((full.total(), full.len()), (3, 3));
+    assert_eq!(full.next(), Some(0));
+    assert_eq!((full.total(), full.len()), (3, 2));
+    assert_eq!(full.collect::<Vec<_>>(), [1, 2]);
+    let mut bucket = positions(10, Some(&[3, 8]));
+    assert_eq!(bucket.next(), Some(3));
+    assert_eq!((bucket.total(), bucket.len()), (2, 1));
+    assert_eq!(bucket.next(), Some(8));
+    assert_eq!((bucket.total(), bucket.len()), (2, 0));
+    assert_eq!(bucket.next(), None);
+    assert_eq!(positions(10, Some(&[])).total(), 0);
 }

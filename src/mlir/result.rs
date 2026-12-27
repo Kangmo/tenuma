@@ -8,6 +8,8 @@ pub(crate) const REPLY_TOO_LARGE: &str = "ORA-04030: SQL reply byte limit exceed
 pub(crate) struct ReplyText {
     text: String,
     limit: usize,
+    // Visible start of the current statement, after any unused count digits.
+    start: usize,
 }
 
 impl Default for ReplyText {
@@ -27,6 +29,7 @@ impl ReplyText {
 
     pub(crate) fn reset(&mut self, limit: Option<usize>, hint: usize) -> fmt::Result {
         self.text.clear();
+        self.start = 0;
         self.limit = limit.unwrap_or(usize::MAX);
         self.reserve(hint.min(self.limit))
     }
@@ -53,6 +56,7 @@ impl ReplyText {
     pub(crate) fn new(limit: Option<usize>) -> Self {
         Self {
             text: String::new(),
+            start: 0,
             limit: limit.unwrap_or(usize::MAX),
         }
     }
@@ -84,6 +88,42 @@ impl ReplyText {
         } else {
             write_header(self, cols, count)
         }
+    }
+
+    /// A nonempty scan can emit its candidate count as the widest
+    /// possible prefix. Extra digits are provisional until finish_count.
+    pub(super) fn stream_header(&mut self, cols: &[String], candidates: usize) -> fmt::Result {
+        debug_assert_eq!(self.start, self.text.len());
+        if candidates >= 10 {
+            self.limit = self.limit.saturating_add(candidates.ilog10() as usize);
+        }
+        self.header(cols, candidates)
+    }
+
+    pub(super) fn finish_count(&mut self, candidates: usize, count: usize) -> fmt::Result {
+        debug_assert!(count > 0 && count <= candidates);
+        let extra = count.ilog10() as usize;
+        if self.limit != usize::MAX {
+            self.limit -= extra;
+            if self.text.len() > self.limit {
+                return Err(fmt::Error);
+            }
+        }
+        if count != candidates {
+            let end = self.start + 1 + candidates.ilog10() as usize;
+            self.start = end - 1 - extra;
+            // Both substrings have equal byte length. Leave the unused
+            // leading digits outside the visible range, without moving rows.
+            self.text
+                .replace_range(self.start..end, itoa::Buffer::new().format(count));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn take_range(&mut self) -> std::ops::Range<usize> {
+        let end = self.text.len();
+        let start = std::mem::replace(&mut self.start, end);
+        start..end
     }
 
     // Direct machine code emits one field at a time. Choose a concrete

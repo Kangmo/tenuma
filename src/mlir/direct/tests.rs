@@ -5,6 +5,7 @@ use crate::sql::{
 use crate::store::Store;
 
 thread_local! {
+    pub(super) static STREAM_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -92,4 +93,171 @@ fn nulls_multiple_keys_and_empty_matches_keep_full_selection() {
         "1 rows selected.\nID | PRIORITY\n50.000000000000000 | NULL\n"
     );
     assert_eq!(visits, 3 * 64);
+}
+
+#[test]
+fn unordered_projection_streams_full_and_indexed_hits_without_positions() {
+    let mut store = jobs();
+    for (condition, hits, visits) in [
+        ("id>=0", 128, 128),
+        ("zone=1 and id<3", 3, 64),
+        ("zone=2 and id>=63", 1, 64),
+        ("zone=2 and id<0", 0, 64),
+    ] {
+        let query = format!("select id,priority from jobs where {condition}");
+        let parsed = parse_batch(&[&query], 1).unwrap();
+        let plan = super::Plan::bind(&parsed[0], &store).unwrap();
+        let mut rows = Vec::new();
+        let mut selected = Vec::new();
+        VISITS.set(0);
+        plan.run(&mut store, &mut selected, super::Output::Rows(&mut rows))
+            .unwrap();
+        assert_eq!(rows.len(), hits);
+        assert_eq!(VISITS.get(), visits, "{condition}");
+        assert_eq!(
+            selected.capacity(),
+            0,
+            "{condition} buffered {} positions",
+            selected.len()
+        );
+        let plan = super::Plan::bind(&parsed[0], &store).unwrap();
+        let mut text = super::ReplyText::default();
+        plan.reply_into(&mut store, &mut selected, &mut text)
+            .unwrap();
+        assert_eq!(
+            selected.capacity(),
+            0,
+            "{condition} buffered {} positions",
+            selected.len()
+        );
+    }
+}
+
+#[test]
+fn streamed_counts_charge_only_visible_digits_and_roll_back_on_overflow() {
+    let mut store = jobs();
+    let mut queries = vec!["update jobs set priority=7 where zone=1 and id=0".to_owned()];
+    let mut expected = vec!["1 row updated".to_owned()];
+    for count in [0, 1, 9, 10, 63, 64, 99, 100, 127, 128] {
+        queries.push(format!("select id from jobs where rownum<={count}"));
+        let mut reply = format!("{count} rows selected.\n");
+        if count > 0 {
+            reply.push_str("ID\n");
+        }
+        for n in 0..count {
+            reply.push_str(&format!("{}.000000000000000\n", n / 2));
+        }
+        expected.push(reply);
+    }
+    let sql: Vec<_> = queries.iter().map(String::as_str).collect();
+    let parsed = parse_batch(&sql, 1).unwrap();
+    let bytes = expected.join("\n").len();
+    let mut pool = crate::sql::batch::ReplyBuffers::default();
+    for limit in [bytes - 1, bytes, bytes + 1] {
+        store.reply_limit = Some(limit);
+        let result = Batch::prepare_executable(&mut store, &parsed, 1)
+            .unwrap()
+            .execute_into(&mut pool);
+        if limit < bytes {
+            assert_eq!(result.unwrap_err(), crate::mlir::REPLY_TOO_LARGE);
+            assert!(matches!(
+                store.db.table("jobs").unwrap().rows[0][2],
+                crate::sql::ast::Value::Int(0)
+            ));
+        } else {
+            assert_eq!(result.unwrap(), expected);
+        }
+    }
+}
+
+#[test]
+fn every_direct_width_streams_repeated_text_null_and_wide_cells() {
+    let mut store = Store::memory();
+    run_sql_with(
+        "create table mixed(id int,v varchar2(30),n int)",
+        &mut store,
+    );
+    assert_eq!(
+        run_sql_with(
+            "insert into mixed values(1,'서울',9007199254740993),(2,'',null)",
+            &mut store
+        ),
+        "2 rows inserted"
+    );
+    for width in 1..=super::MAX_COLUMNS {
+        let names: Vec<_> = ["V", "N"].into_iter().cycle().take(width).collect();
+        let query = format!("select {} from mixed where id>0", names.join(","));
+        let mut expected = format!("2 rows selected.\n{}\n", names.join(" | "));
+        for fields in [["서울", "9007199254740993"], ["", "NULL"]] {
+            let row: Vec<_> = fields.into_iter().cycle().take(width).collect();
+            expected.push_str(&row.join(" | "));
+            expected.push('\n');
+        }
+        let (results, visits) = prepared(&mut store, &[&query]);
+        assert_eq!(visits, 2);
+        assert_eq!(results, [expected], "width {width}");
+    }
+}
+
+#[test]
+fn final_count_digits_obey_the_single_reply_limit_after_reuse() {
+    let mut store = jobs();
+    let mut pool = crate::sql::batch::ReplyBuffers::default();
+    for n in [100, 1, 10, 0, 99, 128] {
+        let query = format!("select id from jobs where rownum<={n}");
+        store.reply_limit = None;
+        let expected = run_sql_with(&query, &mut store);
+        assert!(expected.starts_with(&format!("{n} rows selected.\n")));
+        let parsed = parse_batch(&[&query], 1).unwrap();
+        for limit in [expected.len() - 1, expected.len()] {
+            store.reply_limit = Some(limit);
+            let result = Batch::prepare_executable(&mut store, &parsed, 1)
+                .unwrap()
+                .execute_into(&mut pool);
+            if limit == expected.len() {
+                assert_eq!(result.unwrap(), [expected.as_str()]);
+            } else {
+                assert_eq!(result.unwrap_err(), crate::mlir::REPLY_TOO_LARGE);
+            }
+        }
+    }
+}
+
+#[test]
+fn last_candidate_finishes_the_projection_in_the_same_native_site() {
+    let mut store = jobs();
+    for (predicate, count, visits) in [
+        ("zone=1 and id>=63", 1, 64),
+        ("zone=2 and id<0", 0, 64),
+        ("zone=77", 0, 0),
+        ("id>=0", 128, 128),
+    ] {
+        let sql = format!("select id from jobs where {predicate}");
+        STREAM_CALLS.set(0);
+        let (replies, actual) = prepared(&mut store, &[&sql]);
+        assert_eq!(actual, visits);
+        assert!(replies[0].starts_with(&format!("{count} rows selected.\n")));
+        assert_eq!(STREAM_CALLS.get(), visits.max(1), "{predicate}");
+    }
+    let mut points = Store::memory();
+    run_sql_with(
+        "create table keys(id number primary key,v int)",
+        &mut points,
+    );
+    let values = (1..=128)
+        .map(|i| format!("({i},1)"))
+        .collect::<Vec<_>>()
+        .join(",");
+    assert_eq!(
+        run_sql_with(&format!("insert into keys values {values}"), &mut points),
+        "128 rows inserted"
+    );
+    for (predicate, count) in [("id=4", 1), ("id=4 and v<0", 0)] {
+        STREAM_CALLS.set(0);
+        let query = format!("select v from keys where {predicate}");
+        let (output, visits) = prepared(&mut points, &[&query]);
+        assert_eq!(visits, 1);
+        assert!(output[0].starts_with(&format!("{count} rows selected.\n")));
+        assert_eq!(STREAM_CALLS.get(), 1, "{predicate}");
+    }
 }
