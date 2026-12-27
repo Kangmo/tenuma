@@ -1885,3 +1885,12 @@ table share one destination, validated in source order. Publication
 only occurs after the last branch succeeds. Existing arity and
 case-folding semantics remain unchanged. Reviewed the HA failed
 transaction state and the generation and value checks across restart.
+
+Post-commit 84f44f4. Traced 44 roots. Checked the apparent links from
+Update::bind to Insert::prepare and Emitter::bind. Source uses the
+passed expression closure and Probe::bind. write_slots collects a
+fallible iterator, independent of Templates::collect. Reviewed slot
+lifetimes at the two Worker callbacks, shared row construction through
+all four callers and borrowed published rows at RETURNING. The
+malformed target never reaches the write kernel. Capture 73 shows
+both peers still at five after cold recovery. No new defect discovered.
