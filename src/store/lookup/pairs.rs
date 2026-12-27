@@ -158,3 +158,30 @@ fn compact_pairs_match_scans_at_signed_bounds_and_reject_overflow() {
     table.rows[1].truncate(1);
     assert!(Grid::build(&table.rows, 0, 1).is_none());
 }
+
+#[test]
+fn grid_lookahead_preserves_short_rows_and_the_last_group() {
+    const PRIMARY: usize = 7;
+    for count in [2, 7, 8, 9, 16, 17, 65, 129] {
+        let mut rows = Vec::new();
+        for position in 0..count {
+            let mut row = vec![Value::Null; PRIMARY + 1];
+            row[0] = Value::Int((position % 2) as i64);
+            row[PRIMARY] = Value::Int(-2);
+            rows.push(row);
+        }
+        let (grid, mut buckets) = Grid::build(&rows, PRIMARY, 0).unwrap();
+        for group in 0..2 {
+            let slot = grid
+                .offset((-2f64).to_bits(), (group as f64).to_bits())
+                .unwrap();
+            let expected: Vec<_> = (group..count).step_by(2).collect();
+            assert_eq!(buckets.get_offset(slot).unwrap(), expected);
+        }
+        rows.last_mut().unwrap().truncate(1);
+        assert!(Grid::build(&rows, PRIMARY, 0).is_none());
+        assert!(Grid::build(&rows, 0, PRIMARY).is_none());
+        rows.last_mut().unwrap().clear();
+        assert!(Grid::build(&rows, PRIMARY, 0).is_none());
+    }
+}

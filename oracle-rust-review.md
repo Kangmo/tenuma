@@ -1344,3 +1344,22 @@ on both seeds, including a separate single-CPU oversubscription run.
   Neither positions nor a version pointer escapes the scoped lookup.
   Verified the emitter exit on errors and the sole group release caller.
   No additional correctness defect. Track I16 and I17 independently.
+
+## M39ac1 — Two-key grid read ahead
+
+- Checked Grid::build via lookup_index and the native direct, pipeline
+  and mutation callers. Each successful prior iteration pushes exactly
+  one pair. The next row index plus eight cannot overflow because the
+  outer slice contains nonzero-size Vec values and its storage fits
+  isize::MAX bytes. Both the prospective row and column are checked
+  using get. A missing cell only suppresses a cache hint. The existing
+  current-row checks still reject incomplete or inexact keys and invoke
+  the same fallback. The processor may ignore the hint.
+- The x86-64 target guarantees SSE. The pointer is derived from a live
+  shared reference without offset arithmetic. No value is read through
+  the pointer in Rust and the hint cannot write memory or publish a
+  result. Other targets retain the original loop. Extrema, area checks,
+  scatter, stable slot order, transaction undo and snapshot lifetimes
+  are unchanged. The new regression test checks both coordinate orders
+  on incomplete rows and independently enumerates expected positions
+  across the tail and lookahead boundary.

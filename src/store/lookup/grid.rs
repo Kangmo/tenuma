@@ -34,6 +34,20 @@ impl Grid {
         let mut high = [i32::MIN; 2];
         let mut pairs = Vec::with_capacity(rows.len());
         for row in rows {
+            // Rows have separate allocations. Hint the next primary key
+            // while processing this one. Eight rows gave the lowest
+            // gather time across both tested CPU sets and workloads.
+            #[cfg(target_arch = "x86_64")]
+            {
+                use std::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
+                const LOOKAHEAD: usize = 8;
+                let ahead = pairs.len() + LOOKAHEAD;
+                if let Some(cell) = rows.get(ahead).and_then(|next| next.get(primary)) {
+                    // SAFETY: x86-64 guarantees SSE. The cell belongs
+                    // to the borrowed table for the entire build.
+                    unsafe { _mm_prefetch::<_MM_HINT_T0>(std::ptr::from_ref(cell).cast()) }
+                }
+            }
             let pair = [
                 coordinate(row.get(primary)?)?,
                 coordinate(row.get(column)?)?,

@@ -653,3 +653,9 @@ Rotating four engines and reversing every second trial changes which
 one runs first overall but can still bias the relative order of one
 pair. Inspect the sequence of the exact pair under review. Use equal
 numbers of old-first and new-first runs for the SQL-only repeat.
+
+The cold grid probe failed with E0133 despite SSE being an x86-64
+baseline feature. Rust's target_feature call rules require a compatible
+caller or an explicit safety argument. Restrict the hint to x86-64 and
+use a checked reference to the actual future cell. Never use the hint
+as evidence that a row exists or that its key can be indexed.

@@ -2000,3 +2000,144 @@ and 21.15% longer, about 11 µs instead of 9 µs. Neither formatter uses
 the index. The prepared two-column projection took 11.31% and 11.37%
 less time, while the prepared update took 1.68% and 1.46% longer. See
 I16 and I17. These are separate operations with different inputs.
+
+## Cold two-key index reads, 2026-12-27
+
+M39ac1 follows the C comparison from the previous section. C addresses
+a contiguous line array. SQL must verify each coordinate on the current
+table, whose rows are separate allocations. The SQL index builder now
+hints the primary cell eight rows ahead on x86-64. An incomplete future
+row simply skips the hint. No SQL statement, candidate or key is skipped.
+
+In an isolated build of 0fc54f4, one dispatch per grid chose a constant
+lookahead distance. Zero was the unhinted control. The five other
+variants each emitted a PREFETCHT0. Twelve rotations per workload,
+placement and worker count reversed order halfway through. All 576
+fresh-process replays checked every result. The table shows median µs
+to read the 11,000 ORDER_LINE pairs and update the two bounds, including
+scratch allocation. Directory construction and statement execution are
+outside this diagnostic timer. The physical host reported one NUMA node.
+CPUs 2–5 span two L3 domains. CPUs 44–47 share one. Cache event counters
+were unavailable. These measurements do not establish a cache miss rate.
+
+| Seed | Workers | First CPU | No hint | 4 ahead | 8 ahead | 16 ahead | 32 ahead | 64 ahead |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 294.3 | 180.8 | 145.6 | 158.7 | 162.9 | 167.6 |
+| A | 1 | 44 | 300.6 | 185.1 | 146.5 | 165.4 | 165.5 | 187.9 |
+| A | 4 | 2 | 306.1 | 189.8 | 150.9 | 167.4 | 172.7 | 174.5 |
+| A | 4 | 44 | 319.6 | 199.2 | 159.9 | 178.5 | 181.4 | 184.6 |
+| B | 1 | 2 | 286.5 | 178.4 | 142.2 | 160.6 | 168.9 | 171.6 |
+| B | 1 | 44 | 284.0 | 179.5 | 143.2 | 160.8 | 165.9 | 171.7 |
+| B | 4 | 2 | 301.6 | 184.7 | 151.2 | 168.1 | 172.4 | 176.4 |
+| B | 4 | 44 | 315.9 | 202.0 | 162.6 | 182.2 | 188.5 | 209.6 |
+
+Eight rows gave the lowest median gather time in every group. At
+four workers this is only one part of the elapsed time. The binder
+assigns 2,100 STOCK statements to one worker, 1,000 ITEM statements
+to a second, 900 ORDERS, CUSTOMER and HISTORY statements to a third,
+and 851 or 852 DISTRICT, ORDER_LINE and WAREHOUSE statements to a fourth.
+The change can help that fourth worker without shortening the longest
+worker's execution. The SQL scheduler retains same-table order for
+snapshot and read-after-write correctness.
+
+### Release execution
+
+The release branch uses a fixed distance and no diagnostic clock or
+environment switch. Disassembly of the optimized lookup shows the
+row and column guards before one PREFETCHT0. Before the change the
+same check found no such instruction. The previous binary is 0fc54f4.
+The Clang 21.1.8 controls use the same optimized 257a9c2 reference,
+including full LTO and profile feedback. Each measurement reloads the
+same fixture, including the mutations from the five driver phases only
+during execution. Checked all read results and nine final tables after
+execution, plus all SQL replies. SQL preparation includes parsing,
+binding and native publication. SQL execution includes the first index
+build, worker lifetime, undo and formatted replies. C prepares its
+initial order index and dependency schedule before the timed interval
+and returns typed values. All rates are volatile mixed requests/s.
+Changes use paired medians over 15 trials. The last column is the ratio
+of the indexed C and current SQL throughput medians.
+
+| Seed | Workers | CPU | Previous SQL | Current SQL | Change | Wins | Prepare ms | Execute ms | Scan C | Indexed C | Ratio |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 170,100 | 176,560 | +3.74% | 15/15 | 24.259 | 3.398 | 224,773 | 1,170,576 | 6.63× |
+| A | 1 | 44 | 171,428 | 178,146 | +4.14% | 15/15 | 24.112 | 3.368 | 225,991 | 1,187,002 | 6.66× |
+| A | 2 | 2 | 255,999 | 268,856 | +5.61% | 13/15 | 17.542 | 2.232 | 293,761 | 1,042,809 | 3.88× |
+| A | 2 | 44 | 258,755 | 271,974 | +5.13% | 15/15 | 17.325 | 2.206 | 331,872 | 995,946 | 3.66× |
+| A | 4 | 2 | 391,188 | 374,241 | +0.79% | 8/15 | 13.184 | 1.603 | 270,874 | 738,401 | 1.97× |
+| A | 4 | 44 | 410,596 | 415,344 | +1.14% | 11/15 | 12.422 | 1.445 | 315,815 | 933,416 | 2.25× |
+| B | 1 | 2 | 170,543 | 177,366 | +3.88% | 14/15 | 24.319 | 3.383 | 216,257 | 1,187,686 | 6.70× |
+| B | 1 | 44 | 171,201 | 178,504 | +4.21% | 15/15 | 24.194 | 3.361 | 228,882 | 1,185,288 | 6.64× |
+| B | 2 | 2 | 256,634 | 272,682 | +6.06% | 15/15 | 17.861 | 2.200 | 314,091 | 1,052,021 | 3.86× |
+| B | 2 | 44 | 257,281 | 271,699 | +5.46% | 15/15 | 17.339 | 2.208 | 327,982 | 1,074,620 | 3.96× |
+| B | 4 | 2 | 391,900 | 393,339 | +7.56% | 10/15 | 13.474 | 1.525 | 269,251 | 737,209 | 1.87× |
+| B | 4 | 44 | 411,016 | 419,390 | +1.36% | 10/15 | 12.486 | 1.431 | 346,448 | 922,516 | 2.20× |
+
+The build won 156 of 180 SQL pairs. On A at CPUs 2–5 the current
+median was 374,241 versus 391,188 even though eight of the fifteen
+pairs improved. The paired statistic and the change in the medians
+answer different questions. Four-worker SQL exceeded scan C on all
+four comparisons. Indexed C was still 1.87–2.25 times faster.
+
+On A the allocation control was unchanged from 0fc54f4. One worker
+allocated 1,854 times and grew 48 buffers. Four workers allocated 1,883
+times and grew 48 buffers. Neither published code during execution. The
+one-worker system trace showed 24 unmaps. Four workers issued 100
+system calls including thread creation, synchronization and teardown.
+In separate 30-pair 1,024-row controls, standalone formatting time
+changed +1.21% and −0.26% on CPUs 2 and 44. Prepared first row time
+changed +0.40% and +0.54%, reused projection +0.36% and +0.32%, and
+full-table update +0.56% and +0.27%. These controls do not construct a
+two-column grid. I15, I16 and I17 remain open.
+
+### Balanced prefetch repeat
+
+Repeating just the release SQL pair fifteen times in each order gave
+median paired throughput changes of +4.09%, +5.18% and +0.95% at
+one, two and four workers. These are 120 pairs per worker count.
+One worker won all 120 pairs, two won 118, and four won 77. At four
+workers the improvement is modest and placement sensitive.
+
+| Seed | Workers | CPU | Previous SQL | Current SQL | Paired change | Wins |
+|---|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 167,971 | 174,647 | +4.07% | 30/30 |
+| A | 1 | 44 | 172,043 | 178,643 | +4.11% | 30/30 |
+| A | 2 | 2 | 259,518 | 273,428 | +5.33% | 30/30 |
+| A | 2 | 44 | 261,241 | 272,847 | +4.47% | 28/30 |
+| A | 4 | 2 | 403,631 | 405,212 | +0.82% | 17/30 |
+| A | 4 | 44 | 413,477 | 419,089 | +0.99% | 23/30 |
+| B | 1 | 2 | 170,703 | 178,038 | +4.31% | 30/30 |
+| B | 1 | 44 | 172,121 | 179,018 | +4.05% | 30/30 |
+| B | 2 | 2 | 259,433 | 274,234 | +5.36% | 30/30 |
+| B | 2 | 44 | 258,649 | 273,206 | +5.37% | 30/30 |
+| B | 4 | 2 | 403,105 | 408,209 | +0.25% | 16/30 |
+| B | 4 | 44 | 413,840 | 416,437 | +1.28% | 21/30 |
+
+### Warm rows, new index per execution
+
+A separate single-worker control retained the same number of initial
+orders from each of the ten districts on A. The query counted rows with
+ol_o_id=1 and ol_d_id=1. Every reply returned five. Each batch was
+prepared before its timer and built its own index. The table data and
+reply capacity stayed warm. Each process discarded one warmup, then
+reported the upper middle of 64 times. Twelve alternating pairs per CPU
+gave the following paired changes in elapsed time. Negative is faster.
+
+| Rows | CPU 2 | CPU 44 |
+|---:|---:|---:|
+| 100 | +0.11% | −0.51% |
+| 500 | −1.29% | −2.99% |
+| 1,000 | −3.84% | −4.31% |
+| 5,000 | −7.38% | −7.11% |
+| 10,000 | −7.82% | −7.30% |
+
+Keep the checked hint. This is evidence for the tested CPU, allocation
+pattern and two-column workload. The processor may ignore the hint.
+
+The independent durable control recovered all nine tables at generation
+402 for each seed and each of one, two and four clients. Every run
+verified 400 commits and 200 reads. With four clients the two runs saw
+818 and 802 definite serialization conflicts, including retries, and
+completed 44.14 and 30.14 mixed requests/s respectively. These single
+observations include publication and client interaction. Do not compare
+them with the volatile C benchmark.

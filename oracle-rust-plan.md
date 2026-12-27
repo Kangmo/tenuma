@@ -959,3 +959,27 @@ physical multi-node testing and production qualification remain open.
 I17 EXISTS / GAP for standalone numeric formatting. Isolate placement,
 writer and conversion costs. Avoid changing the faster prepared projection
 path based only on the standalone measurement.
+
+M39ac1 trial decision. Eight rows minimized median key extraction time
+in all eight combinations of workload, worker count and CPU mask.
+Use a checked primary-cell reference from the row eight positions ahead
+on x86-64. Keep the existing conversion and fill order unchanged. An
+absent future cell must only skip the hint. Check short, incomplete and
+wide rows, repeated slots, original scan order and missing keys. Verify
+the emitted instruction in the release lookup and remeasure fresh SQL
+against 0fc54f4 with preparation separate. Leave non-x86 code unchanged.
+
+M39ac1 EXISTS / HAVE. Retain eight-row lookahead after the checked
+instruction, both placements, matched prepared comparisons, small
+warm tables and snapshot tests. The diagnostic variant switch and
+timers are excluded from the engine.
+
+- M39ac2 EXISTS / GAP. Measure elapsed and CPU time for each worker,
+  especially the 2,100-statement STOCK group. Separate destruction of
+  single-use expression data, primary-key probes, validation, mutation,
+  undo and output. Preserve per-key SQL order and full rollback. Measure
+  first-use and reused indexes separately, including append invalidation.
+- M40d2 COMPOSITION / GAP. Bound intermediate memory and execution time.
+  Investigate durable contention separately from volatile throughput.
+  I15, I16, I17, language coverage, physical multi-node qualification
+  and recovery beyond one host remain open.
