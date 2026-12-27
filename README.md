@@ -67,6 +67,31 @@ SQL
 - The standby refreshes from committed storage on a 25 ms polling interval. After losing a process, the survivor takes the kernel writer lock and reconciles the published generation before listening. Restart a dead member with its prior ID to rejoin. After both exit, either can recover first. Reconnect after a lost connection and check business keys before replaying any writes. A lost commit response can mean the commit already succeeded.
 - Use trusted local clients, a directory accessible only to the service account and a filesystem with reliable file locks, atomic rename and fsync. No network election, host redundancy, recovery from destroyed shared storage or protection against a hung writer. The shared commit marker is required for recovery. A corrupt replica can be read from the other copy. Restore damaged storage before relying on redundancy again. Both copies failing validation stops startup.
 
+### Limit concurrent HA work
+
+Set these environment variables on **each** member before starting it.
+Invalid settings fail startup before any database files are created.
+
+| Setting | Default | Meaning |
+|---|---:|---|
+| `ORACLE_MAX_SESSIONS` | 64 | Maximum simultaneous local connections, at least 1 |
+| `ORACLE_BATCH_THREADS` | 63 | Shared budget for additional batch threads, zero permits only single-worker batches |
+| `ORACLE_IO_TIMEOUT_SECS` | 300 | Inactivity timeout per blocking socket read or write, at least 1 second |
+
+A batch requesting four workers runs on its session thread plus three
+reserved threads. Capacity is reserved before parsing and released when
+execution finishes. Each batch still accepts 1–64 workers. Excess requests
+fail with ORA-00020 and abort any open transaction. Issue `ROLLBACK`
+before reusing that session. A full listener closes new connections and
+attempts to send ORA-00018. A client may see a disconnect if it writes
+during rejection.
+
+A socket timeout drops the session and its unfinished transaction.
+A disconnected caller must verify commit status before retrying.
+These settings bound threads and idle I/O. They do not set a query
+deadline, limit total memory, or prevent a client from slowly sending
+data within the timeout. Size them for the available CPU and RAM.
+
 ### Back up and restore a committed generation
 
 Use a trusted service account. Put the backup on a separate failure domain

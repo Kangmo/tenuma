@@ -425,3 +425,76 @@ fn native_batch_publishes_once_and_rolls_back_every_table_on_error() {
     recovered.check("select v from a where id=1", "7.000");
     recovered.check("select v from b where id=1", "4.000");
 }
+
+#[test]
+fn session_and_worker_admission_preserve_active_transactions() {
+    let dir = Cluster::new("admission");
+    let mut primary = Member(
+        Command::new(ORACLE)
+            .arg("--ha")
+            .arg(&dir.0)
+            .args(["--member", "0"])
+            .env("ORACLE_MAX_SESSIONS", "1")
+            .env("ORACLE_BATCH_THREADS", "1")
+            .env("ORACLE_IO_TIMEOUT_SECS", "1")
+            .spawn()
+            .unwrap(),
+    );
+    let mut session = dir.primary("0", &mut primary);
+    session.check("create table t(id int)", "created");
+    let mut extra = Client::connect(&dir.0).unwrap();
+    let mut len = [0; 8];
+    extra.0.read_exact(&mut len).unwrap();
+    let size = u64::from_be_bytes(len);
+    assert!(size < 1024);
+    let mut message = vec![0; size as usize];
+    extra.0.read_exact(&mut message).unwrap();
+    assert!(message.starts_with(b"ORA-00018"));
+    let stmt = "insert into t values (1)";
+    let batch = |workers| format!("@batch {workers} {}\n{stmt}", stmt.len() + 1);
+    session.check("BEGIN", "Begin");
+    session.check("insert into t values (2)", "inserted");
+    session.check(&batch(3), "ORA-00020");
+    session.check("COMMIT", "ORA-02091");
+    session.check("ROLLBACK", "Rollback");
+    session.count(0);
+    session.check(&batch(2), "inserted");
+    session.check("BEGIN", "Begin");
+    session.check("insert into t values (3)", "inserted");
+    assert_eq!(session.0.read(&mut [0; 1]).unwrap(), 0);
+    let mut after = dir.primary("0", &mut primary);
+    after.count(1);
+    after.check(&batch(2), "inserted");
+    after.count(2);
+}
+
+#[test]
+fn invalid_admission_limit_does_not_start_a_writer() {
+    for (key, bad) in [
+        ("ORACLE_MAX_SESSIONS", "0"),
+        ("ORACLE_BATCH_THREADS", "-2"),
+        ("ORACLE_IO_TIMEOUT_SECS", "never"),
+    ] {
+        let dir = Cluster::new("invalid-admission");
+        let mut member = Member(
+            Command::new(ORACLE)
+                .arg("--ha")
+                .arg(&dir.0)
+                .args(["--member", "0"])
+                .env(key, bad)
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Some(status) = member.0.try_wait().unwrap() {
+                assert!(!status.success());
+                break;
+            }
+            assert!(!dir.0.join("primary.sock").exists());
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    }
+}

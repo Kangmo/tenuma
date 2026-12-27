@@ -1,5 +1,6 @@
 // Single-host failover. All members must see the same local directory,
 // kernel locks and socket. Only the lock holder may publish or listen.
+mod admission;
 mod backup;
 mod wire;
 pub use backup::copy_snapshot;
@@ -22,6 +23,7 @@ const MAX_REQUEST: u64 = 16 * 1024 * 1024;
 
 struct Engine {
     _writer: File,
+    limits: admission::Limits,
     member: u8,
     storage: Storage,
     committed: RwLock<Arc<Snapshot>>,
@@ -76,6 +78,7 @@ pub fn serve(root: &Path, member: u8) -> io::Result<()> {
             "use an existing HA directory and member 0 or 1",
         ));
     }
+    let limits = admission::Limits::load()?;
     let identity = lock_file(&root.join(format!("member-{member}.lock")))?;
     identity.try_lock().map_err(io::Error::other)?;
     let writer = lock_file(&root.join("writer.lock"))?;
@@ -117,16 +120,29 @@ pub fn serve(root: &Path, member: u8) -> io::Result<()> {
     eprintln!("primary member={member} generation={}", current.generation);
     let engine = Arc::new(Engine {
         _writer: writer,
+        limits,
         member,
         storage,
         committed: RwLock::new(Arc::new(current)),
         publication: Mutex::new(publication),
     });
     for stream in listener.incoming() {
-        let stream = stream?;
+        let mut stream = stream?;
+        let Some(slot) = engine.limits.sessions.reserve(1) else {
+            // A stalled client must never block the accept loop.
+            if stream.set_nonblocking(true).is_ok() {
+                let _ = reply(
+                    &mut stream,
+                    "ORA-00018: maximum number of sessions exceeded",
+                );
+            }
+            continue;
+        };
         let engine = Arc::clone(&engine);
         if let Err(error) = std::thread::Builder::new().spawn(move || {
-            if let Err(error) = handle(stream, &engine) {
+            // Release capacity before dropping the socket that signals EOF.
+            let _slot = slot;
+            if let Err(error) = handle(&mut stream, &engine) {
                 eprintln!("oracle: client disconnected: {error}");
             }
         }) {
@@ -136,7 +152,10 @@ pub fn serve(root: &Path, member: u8) -> io::Result<()> {
     Ok(())
 }
 
-fn handle(stream: UnixStream, engine: &Engine) -> io::Result<()> {
+fn handle(stream: &mut UnixStream, engine: &Engine) -> io::Result<()> {
+    let timeout = Some(engine.limits.timeout);
+    stream.set_read_timeout(timeout)?;
+    stream.set_write_timeout(timeout)?;
     let mut input = BufReader::new(stream);
     let mut session = Session::default();
     let mut line = String::new();
@@ -155,8 +174,11 @@ fn handle(stream: UnixStream, engine: &Engine) -> io::Result<()> {
         } else {
             session.execute(line.trim(), engine)
         };
-        let socket = input.get_mut();
-        socket.write_all(&(result.len() as u64).to_be_bytes())?;
-        socket.write_all(result.as_bytes())?;
+        reply(input.get_mut(), &result)?;
     }
+}
+
+fn reply(socket: &mut UnixStream, result: &str) -> io::Result<()> {
+    socket.write_all(&(result.len() as u64).to_be_bytes())?;
+    socket.write_all(result.as_bytes())
 }

@@ -42,3 +42,5 @@
 - M39g reviewed packed numeric comparisons, executable mapping lifetime, loop bounds, key binding and invalidation. Differential checks cover all four predicates, every tail length from zero to ten, negative and fractional input, zero and duplicate values.
 - ad9150b post-commit. Refreshed the graph and traced packed_values through the table version, group bucket and numeric conversion. Rechecked both caller paths, index retention and tail memory bounds. No new defect.
 - M39h reviewed generated exits and sort invocation, resolved columns and numeric first-row selection. Tested ordering with aliases, NULL placement, ties, mixed keys, invalid ordinals and the explicit WITH TIES path.
+- 9b16057 post-commit. Traced order_rows, cmp_val and the generated resident stage. Verified that filters preserve row order, the comparison is shared, empty input is safe and first ties are stable.
+- M40c traced session and worker reservations through validation, parsing, execution, statement abort, idle rollback and disconnect. Verified the four-session ceiling with 64 refusals and checked that no private writes survived.

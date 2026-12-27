@@ -8,6 +8,7 @@ use crate::mlir::direct::Plan;
 use crate::store::Partition;
 use std::collections::VecDeque;
 mod parallel;
+pub(crate) use parallel::check_limits;
 
 const MAX_WORKERS: usize = 64;
 const NOT_LOCAL: &str = "ORA-02070: batch requires independent resident table operations";

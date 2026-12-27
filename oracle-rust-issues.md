@@ -147,6 +147,19 @@ I3 and the reload portion of I5 concern the legacy JSON path. The HA service per
   PUT_LINE path; accept boolean values in the MIR frame.
 - **Resolved:** no (cosmetic; results are otherwise identical).
 
+### I10 — Resource budgets within a session
+
+- Milestone M40c, open.
+- Reproduce by inspecting the request path from HA handle through Session::batch.
+  A valid statement can return many rows and the service materializes the reply
+  before sending its length. Socket inactivity settings apply to reads and writes.
+- Root cause. Neither the request byte limit nor a worker reservation bounds
+  intermediate data, response size, retained snapshots or execution time.
+- Proposed solution. Account for allocations and elapsed execution across the
+  entire transaction, implement cancellation at safe points and verify rollback
+  and continued service under pressure.
+- Resolved no. Limit the service to trusted clients and provision for peak RAM.
+
 ## Resolved issues (kept for history)
 
 | Issue | Milestone | Fix |

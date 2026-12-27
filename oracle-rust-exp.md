@@ -330,3 +330,6 @@ A fast hash probe can still return the entire table. Stock quantity counts repea
 
 ## M39h
 Ordered requests bypassed the resident loop and repeatedly bound a full operator pipeline. Column slots and sort keys can be bound at the same time. Keep NULL placement and tie order in a single comparator. Preserve the previous stable sort for mixed values because pairwise numeric and textual coercion can disagree across three values.
+
+## M40c
+Limiting each batch to 64 lanes left the aggregate session and worker thread count unbounded. Reserve session slots before spawning, and additional threads before parsing. The first lane always runs on the caller. Kernel I/O timeouts on Linux surfaced as WouldBlock (errno 11) during the stalled-client test. Release the slot before EOF and discard open transaction state on that exit. The first build also showed the validator had parent-only visibility. Expose that one check within the crate so admission and the batch API enforce the same bounds.

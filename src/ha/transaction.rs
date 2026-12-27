@@ -92,8 +92,8 @@ impl Transaction {
 
 #[derive(Default)]
 pub(super) struct Session {
-    // Only positions and weak handles cross transaction boundaries. A
-    // different committed table version cannot match a previous lookup.
+    // Positions and packed values are guarded by weak version handles.
+    // A different committed table version cannot match a previous lookup.
     lookups: Lookups,
     transaction: Option<Transaction>,
     aborted: bool,
@@ -172,6 +172,14 @@ impl Session {
             if lines.len() > MAX_STATEMENTS {
                 return Err("ORA-00096: too many statements in batch".into());
             }
+            sql::batch::check_limits(lines.len(), workers)?;
+            // The calling session handles the first lane. Parsing, binding
+            // and execution join all additional threads between stages.
+            let _threads = engine
+                .limits
+                .batch_threads
+                .reserve(workers - 1)
+                .ok_or("ORA-00020: batch worker capacity exceeded")?;
             let parsed = sql::batch::parse_batch(&lines, workers)?;
             let plan = sql::batch::Batch::prepare(&mut tx.store, &parsed, workers)?;
             let replies = plan.execute()?;

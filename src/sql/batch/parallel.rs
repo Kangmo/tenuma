@@ -1,7 +1,7 @@
 use super::MAX_WORKERS;
 use std::thread;
 
-pub(super) fn check_limits(len: usize, workers: usize) -> Result<(), String> {
+pub(crate) fn check_limits(len: usize, workers: usize) -> Result<(), String> {
     if len == 0 || !(1..=MAX_WORKERS).contains(&workers) {
         return Err("ORA-00096: expected nonempty batch and 1..64 workers".into());
     }

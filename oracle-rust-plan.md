@@ -207,3 +207,18 @@ M40b. Opt-in --connect DIR --batch-workers N. Use an explicitly sized request wi
 M39g. The handwritten stock-level loop scans quantities without per-row operator calls. The frozen trace repeats 100 low-stock counts on 1,000 rows. Bind numeric equality and range operands once and emit a packed x86-64 comparison and count loop for dense probes. Reuse version tokens from resident indexes and the W^X code publisher. Preserve selective probes and typed scalar execution for mixed data. Test odd and even lengths, thresholds, table version changes and mixed values. Compare whole SQL replay with the previous and Clang executables.
 
 M39h. The C reference uses latest-order and pending-order lookups. On SQL, 251 ordered reads still open the general pipeline. Reuse resolve_order and the existing stable sort comparator for projected filtered rows. Generate a final ordered stage in the resident loop. For simple comparable top-one inputs retain the first best row. Continue using the full pipeline for ties, percentage, offsets, expressions and aggregate ordering. Verify aliases, NULL placement, invalid keys, stable ties and all replies. Repeat paired measurements.
+
+M40c. Bound active local sessions and additional worker threads with two
+process-wide counters. Reject excess connections without spawning a
+thread. Reserve N−1 additional threads before parsing a batch of width N
+because the caller handles one lane. A failed reservation follows existing
+SQL transaction error handling. Drop reservations on all return and unwind
+paths. Apply finite socket read and write inactivity timeouts, with rollback
+on disconnect. Read configuration before acquiring writer state. Exercise
+overload, invalid configuration, idle rollback, reuse and Docker recovery.
+
+| Follow-up | Component | Generation | Remaining acceptance check |
+|---|---|---|---|
+| M39i | EXISTS | PARTIAL | Reduce the measured 19.31 ms of SQL preparation on four workers. Reuse compatible bound plans while preserving parameter isolation and schema changes. Verify all outputs on the original and a second trace. |
+| M40d | EXISTS | GAP | Bound per-session query resources and cancellation. Prove no partial transaction on memory pressure, timeout or cancellation. See I10. |
+| M40e | COMPOSITION | GAP | Measure independent replicated commits under concurrent clients, with a latency distribution and a recovery oracle for acknowledged effects. |
