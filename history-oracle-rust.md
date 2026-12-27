@@ -75,3 +75,10 @@ issues, I1–I9), and `oracle-rust-handoff.md` written for the CTO.
 - Implemented memory by default, explicit -d, local single-session --sql, typed transaction/savepoint snapshots with shared Arc tables and automatic statement completion. Both benchmarks use volatile stores. Policy setup precedes allocations and worker creation. Rechecked req and plan. Existing wire protocol and advanced SQL limitations remain separate.
 - Verified disposable two-node QEMU guest (Ubuntu 7.0.0-56, no network or host disks) with SQL inserting a 1 MiB value. /proc/PID/numa_maps reported 388/385 heap pages interleaved and 769/773 on node 1 under bind with CPU 1. Pinning to CPU 0 rejected node 1 with status 2. Work evidence in work/resident. Capture 1 is the new SQL session.
 - Fresh dded94b baseline in separate directories: TPC-H load 42.332 s, Q5 1946.826 ms, total 2157.864 ms. TPC-C load 8.370 s, 600/600 at 8.17 txn/s. Remaining M25 targets are DML copies, selective scans and equality joins.
+
+## 2026-12-27 11:38 KST — M25 preflight
+- Re-read req/plan and experience. Traced build_base and validate_candidate with the graph and inspected parser.rs, STOP_KWS, sql/mod.rs, mlir.rs, mlir/expr.rs, codegen.rs and the loose existing join tests. Interactive fixture joined NULL to NULL in FULL USING and produced 12 rows instead of 2 in NATURAL. Capture full baseline query values separately from benchmark timings using the original release library.
+
+## 2026-12-27 11:40 KST — M25a equality joins
+- Printed JoinSpec in a scratch Rust driver to isolate parser misbinding. Four red cases reproduced NULL matching, wrong composite/NATURAL matches and empty scans. Reused resolved owners and cmp_val, kept ON residuals, qualified equality hash candidates, stable bucket order, fallback for mixed keys, Seed for precomputed input. Exact interactive cases now give six FULL rows including two unmatched NULLs, two NATURAL matches and zero filtered rows. Capture 2 shows the FULL case.
+- All original SQL, PL/SQL and listener tests still green. TPC-H control values captured for five queries via original release library in work/resident/before-full. DML and scan work remains.

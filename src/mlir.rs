@@ -12,6 +12,7 @@
 // queries (UNION / INTERSECT / MINUS / EXCEPT, with ALL multiset semantics).
 
 pub mod expr;
+mod join;
 
 use crate::sql as sqlmod;
 use crate::sql::ast::{Column, ColTy, Expr, JoinSpec, Statement, Table, TableConstraints, Value};
@@ -53,20 +54,20 @@ pub fn execute_ops(store: &mut Store, ops: &mut Vec<Op>) -> RunResult {
     let mut tables: Vec<String> = Vec::new();
     /// ROWNUM per current row (scan position, 1-based, before WHERE).
     let mut rownums: Vec<i64> = Vec::new();
-    for mut op in ops.drain(..) {
+    for op in ops.drain(..) {
         match op.kind {
             OpKind::Seed => {
-                current = op.rows.clone();
-                col_defs = op.col_defs.clone();
-                tables = op.tables.clone();
+                current = op.rows;
+                col_defs = op.col_defs;
+                tables = op.tables;
                 rownums = (1..=current.len() as i64).collect();
             }
             OpKind::Scan => {
                 if !op.rows.is_empty() {
                     // Base rows precomputed by build_base (scan + joins).
-                    current = op.rows.clone();
-                    col_defs = op.col_defs.clone();
-                    tables = op.tables.clone();
+                    current = op.rows;
+                    col_defs = op.col_defs;
+                    tables = op.tables;
                 } else if op.table.eq_ignore_ascii_case("DUAL") {
                     current = vec![vec![Value::Text("X".into())]];
                     col_defs = vec![Column { name: "DUMMY".into(), ty: ColTy::Text, len: 1, ..Default::default() }];
@@ -272,40 +273,40 @@ pub(crate) fn build_base(store: &Store, tables: &[String], joins: &[JoinSpec]) -
                 rt.cols.iter().position(|rc| rc.name.eq_ignore_ascii_case(&c.name)).map(|ri| (li, ri))
             }).collect()
         } else { Vec::new() };
-        let is_natural = spec.kind.starts_with("NATURAL");
+        let pairs = if spec.kind.starts_with("NATURAL") {
+            natural_pairs
+        } else {
+            lhs_idx.zip(rhs_idx).into_iter().collect()
+        };
+        let probe = pairs.first().copied().or_else(|| {
+            join::equality(spec.on_expr.as_ref()?, &combined_defs, &combined_tabs, left_w)
+        });
+        let index = probe.and_then(|pair| join::Index::build(&rows, &rt.rows, pair));
         let mut next: Vec<Vec<Value>> = Vec::new();
         let mut right_used = vec![false; rt.rows.len()];
         for lrow in &rows {
             let mut matched = false;
-            for (ri, rrow) in rt.rows.iter().enumerate() {
-                let ok = if is_natural {
-                    !natural_pairs.is_empty() && natural_pairs.iter().all(|&(a, b)| {
-                        match (lrow.get(a), rrow.get(b)) {
-                            (Some(x), Some(y)) => x.to_text() == y.to_text(),
-                            _ => false,
-                        }
-                    })
-                } else if let Some(on) = &spec.on_expr {
-                    let mut combined_row = lrow.clone();
-                    combined_row.extend(rrow.iter().cloned());
-                    crate::sql::truthy_expr(on, &crate::sql::RowCtx { cols: &combined_defs, vals: &combined_row, tables: &combined_tabs, rownum: 0 })
-                } else {
-                    match (lhs_idx, rhs_idx) {
-                        (Some(a), Some(b)) => match (lrow.get(a), rrow.get(b)) {
-                            // NULL never joins (Oracle: NULL = NULL is UNKNOWN).
-                            (Some(x), Some(y)) => x.to_text() == y.to_text(),
-                            _ => false,
-                        },
-                        _ => true, // CROSS / no usable condition
-                    }
-                };
-                if ok {
-                    let mut row = lrow.clone();
-                    row.extend(rrow.iter().cloned());
-                    next.push(row);
-                    matched = true;
-                    right_used[ri] = true;
+            let visit = |ri: usize| {
+                let rrow = &rt.rows[ri];
+                if !pairs.iter().all(|&(a, b)| {
+                    matches!((lrow.get(a), rrow.get(b)), (Some(x), Some(y))
+                        if !x.is_null() && !y.is_null() && sqlmod::cmp_val(x,y).is_eq())
+                }) { return; }
+                let mut row = Vec::with_capacity(lrow.len() + rrow.len());
+                row.extend_from_slice(lrow);
+                row.extend_from_slice(rrow);
+                if let Some(on) = &spec.on_expr {
+                    let ctx = sqlmod::RowCtx::new(&combined_defs, &row, &combined_tabs);
+                    if !sqlmod::truthy_expr(on, &ctx) { return; }
                 }
+                next.push(row);
+                matched = true;
+                right_used[ri] = true;
+            };
+            if let Some(index) = &index {
+                index.matches(lrow).iter().copied().for_each(visit);
+            } else {
+                (0..rt.rows.len()).for_each(visit);
             }
             if !matched && (spec.kind == "LEFT" || spec.kind == "FULL" || spec.kind == "NATURAL_LEFT" || spec.kind == "NATURAL_FULL") {
                 let mut row = lrow.clone();
@@ -323,8 +324,8 @@ pub(crate) fn build_base(store: &Store, tables: &[String], joins: &[JoinSpec]) -
             }
         }
         rows = next;
-        col_defs.extend(rt.cols.iter().cloned());
-        tabs.extend(std::iter::repeat(rhs_name).take(rt.cols.len()));
+        col_defs = combined_defs;
+        tabs = combined_tabs;
     }
     Ok((rows, col_defs, tabs))
 }
@@ -844,7 +845,7 @@ pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, 
                     // Window functions need the whole post-WHERE row set:
                     // run Scan+Filter, compute window values, then project.
                     let mut pre = Vec::new();
-                    let mut scan = new_op(OpKind::Scan);
+                    let mut scan = new_op(OpKind::Seed);
                     scan.table = tables.first().cloned().unwrap_or_else(|| "DUAL".into());
                     scan.rows = rows;
                     scan.col_defs = col_defs.clone();
@@ -887,7 +888,7 @@ pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, 
                     return Ok((out_cols, execute_ops(store, &mut post).rows));
                 }
             let mut ops = Vec::new();
-            let mut scan = new_op(OpKind::Scan);
+            let mut scan = new_op(OpKind::Seed);
             scan.table = tables.first().cloned().unwrap_or_else(|| "DUAL".into());
             scan.rows = rows;
             scan.col_defs = col_defs.clone();

@@ -35,7 +35,7 @@ const KNOWN_FUNCTIONS: &[&str] = &[
 /// Keywords that can never be a bare column/table alias.
 const STOP_KWS: &[&str] = &[
     "FROM","WHERE","GROUP","HAVING","ORDER","LIMIT","FETCH","FOR","UNION","INTERSECT",
-    "MINUS","EXCEPT","JOIN","INNER","LEFT","RIGHT","FULL","CROSS","ON","USING","ASC","DESC",
+    "MINUS","EXCEPT","JOIN","INNER","LEFT","RIGHT","FULL","CROSS","NATURAL","ON","USING","ASC","DESC",
     "AND","OR","NOT","IN","LIKE","BETWEEN","IS","NULL","ESCAPE","START","WITH","CONNECT",
     "SET","VALUES","INTO","AS","SELECT","INSERT","UPDATE","DELETE","CREATE","DROP","ALTER",
     "COMMIT","ROLLBACK","DESCRIBE","DESC","SHOW","TABLE","INDEX","DATABASE","ADD","COLUMN",
@@ -982,7 +982,7 @@ impl Parser {
                     } else if using_cols.len() > 1 {
                         // Multi-column USING: AND of qualified equalities
                         // between the previous table and the new right table.
-                        let left_owner = tables.last().cloned().unwrap_or_default();
+                        let left_owner = tables.iter().rev().nth(1).cloned().unwrap_or_default();
                         let mut exprs: Vec<Expr> = using_cols.iter().map(|c| Expr::Bin {
                             op: "=".into(),
                             left: Box::new(Expr::Col(format!("{}.{}", left_owner, c))),

@@ -1,2 +1,3 @@
 # Commit review ledger
-- M24 resident storage and placement — pre-commit reviewed in oracle-rust-review.md. Post-commit trace pending.
+- 844b762 M24 resident storage and placement — reviewed in oracle-rust-review.md. No new defect reproduced.
+- M25a equality joins — pre-commit reviewed. Post-commit trace pending.

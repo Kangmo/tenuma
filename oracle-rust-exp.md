@@ -244,3 +244,8 @@ interaction the client expects. Live `oracle -srvr` capture is a dead end
 - Four db.json truncations in a three-action rollback probe → mutate and commit both saved, begin always encoded all tables → separate SQL statement completion from explicit typed snapshots → trace file operations and check retained metadata as well as row counts.
 - The historical raw-client script waits for a greeting → the current M9 listener removed this wire format → test CONNECT on loopback, use --sql for real statements → check the current dispatch path before trusting historical handoff claims.
 - The first disposable guest exited at init → BusyBox rejected a relative applet installation path → use /bin/busybox before mounting /proc and /sys → validate boot output before interpreting NUMA results.
+
+## 2026-12-27 M25a
+- A 3×4 NATURAL join yielded 12 rows and USING (id,k) could compare R.ID with R.ID → parser trace showed an alias swallowing NATURAL and tables.last() already naming the RHS → reserve NATURAL and identify the preceding table. Check exact row pairs rather than presence of labels.
+- Empty join or SAMPLE 0 yielded the primary table → Scan treated an empty materialized input as a missing one → pass the existing Seed operation. NULL pairs joined through text rendering → reject NULL keys before comparing.
+- Borrowed textual lookup failed lifetime checking → a probe can live less long than the index → tie the result to both borrows. Keep probe keys borrowed.

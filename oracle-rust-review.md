@@ -694,3 +694,9 @@ Mental trace:
 
 ## M24 — pre-commit trace
 Traced CLI options → configure → Store/Server construction → seed and inherited connection worker. Verified kernel masks are derived from allowed IDs, syscall lengths in bits versus bytes and rollback of CPU affinity on a failed bind. Traced exec_stmt DDL/DML and PL/SQL callers through finish_statement, table_mut and explicit snapshots. File-backed decoding wraps each table once. No volatile call reaches a codec or filesystem. Checked conflict and invalid-node errors, table aliasing and unchanged-table identity. Existing file format limitations and client-first handshake remain. No new unsafe row access.
+
+## M24 post-commit 844b762
+Reindexed 21 src files, traced configure and all nine finish_statement callers through save, and manually checked the two src/bin callers excluded by the indexer. Read SQL and PL/SQL call sites and Store snapshot/codec paths. No new placement or snapshot defect reproduced. Follow-up M25 targets pre-existing join correctness problems and statement copies.
+
+## M25a pre-commit
+Traced parser table_ref and both USING paths through build_base, exec_update_from, exec_delete_using, select_rows and execute_ops. Probe positions come from enumerated right rows. Index construction checks key bounds before access, NULLs do not match, and mixed types fall back. Qualified ON retains its full expression. Moved Seed inputs avoid a second copy and preserve empty relations. No new unsafe code.
