@@ -2590,3 +2590,13 @@ I38–I40 remain open.
   snapshot rollback, key swaps, NULL, CHECK and foreign-key rejection.
   No new unsafe code or changes to native bounds or storage formats.
   The separate parent-edit defect I41 also reproduces on 674e9a9.
+
+### M39ac2z — 4f85067 post-commit review
+
+Reviewed 52 graph roots and capture 94. Standalone and worker
+UPDATEs reach the same live cardinality check. Rechecked generated
+candidate dispatch, required fields, distinct numeric index rules,
+row and cell swap bounds, statement error handling and reverse undo.
+Both tests use real data and the unchanged text pointer is compared
+without dereferencing an old address. No new defect found. I41 and
+I42 are pre-existing and do not depend on the optimization.
