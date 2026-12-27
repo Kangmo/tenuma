@@ -32,3 +32,5 @@
 - M39d reviewed shared binders, generated site ordering, remaining general sites and register/frame lifetime. Independent literal, update visibility, nullable and empty result tests passed.
 - 8845612 post-commit. Indexed Worker::compile to 35 callees over two hops. Confirmed that direct and UPDATE sites own expression frames while candidate positions are read at execution. Earlier inserts remain visible.
 - M39e reviewed partition ownership, failure unwinding, undo order, append rollback and the lifetime of other readers. Verified after sequential and parallel writes against the frozen data.
+- d400f8c post-commit. Indexed Partition::take and inspected the guard's Drop invocation and restore path. Each table slot is uniquely taken once. No earlier reader's Arc is modified.
+- M40a reviewed lock lifetimes, typed restore, checked staging, race-free no-replace installation and parent sync. Six concurrent restores published exactly one 0700 target. Debug and release crash and restore checks passed.

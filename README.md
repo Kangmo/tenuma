@@ -67,6 +67,29 @@ SQL
 - The standby refreshes from committed storage on a 25 ms polling interval. After losing a process, the survivor takes the kernel writer lock and reconciles the published generation before listening. Restart a dead member with its prior ID to rejoin. After both exit, either can recover first. Reconnect after a lost connection and check business keys before replaying any writes. A lost commit response can mean the commit already succeeded.
 - Use trusted local clients, a directory accessible only to the service account and a filesystem with reliable file locks, atomic rename and fsync. No network election, host redundancy, recovery from destroyed shared storage or protection against a hung writer. The shared commit marker is required for recovery. A corrupt replica can be read from the other copy. Restore damaged storage before relying on redundancy again. Both copies failing validation stops startup.
 
+### Back up and restore a committed generation
+
+Use a trusted service account. Put the backup on a separate failure domain
+with reliable Linux file locks, sync and atomic no-replace rename. The parent
+directory must exist. Choose fresh destination names outside the source.
+
+```sh
+target/release/oracle --backup work/cluster --to work/backup-001
+target/release/oracle --restore work/backup-001 --to work/recovered
+target/release/oracle --ha work/recovered --member 0
+```
+
+The source can stay online. Snapshot acquisition waits up to 15 seconds for
+the publication lock and holds a shared lock while reading the committed
+image. Commits may wait during that read. Uncommitted writes are excluded.
+Destination I/O happens after releasing the source lock. Allow memory for
+the snapshot and serialization. The command prints the source generation.
+The new directory starts its own history at generation 1. No existing target
+is replaced. Restore into a new path and verify your data before switching
+clients. The command uses the current binary's HA storage format. It provides
+a full snapshot, without point-in-time log replay, encryption or retention
+management. Protect the backup as you would the live database.
+
 ## NUMA placement
 
 Use `--numa auto|off|interleave|node:N` or set `ORACLE_NUMA` for the server, local SQL or either benchmark. The CLI flag takes precedence. The effective choice is printed at startup.
@@ -76,7 +99,7 @@ Use `--numa auto|off|interleave|node:N` or set `ORACLE_NUMA` for the server, loc
 - `interleave` requires kernel interleaving across allowed memory nodes.
 - `node:1` binds future allocations to node 1 and restricts execution to that node's already-allowed CPUs. Unavailable nodes or failed explicit policies abort startup.
 
-Size RAM for the entire database, query intermediates and snapshots. The engine has no spill path, admission control or page locking. The OS can still swap. Placement applies to new pages on the calling thread and its future workers. It does not migrate existing allocations or parallelize SQL.
+Size RAM for the entire database, query intermediates and snapshots. The engine has no spill path, admission control or page locking. The OS can still swap. Placement applies to new pages on the calling thread and its future workers. It does not migrate existing allocations. SQL parallelism is opt-in through the Rust batch API described below.
 
 ## Resident SQL execution
 
@@ -131,3 +154,18 @@ IMAGE=busybox:local sh tests/docker-ha.sh 0:0 1:1
 ```
 
 The script verifies the live kernel masks, standby generation, SQL results and exit status 137 after each targeted SIGKILL. It holds an uncommitted insert open during the first kill, verifies primary-key enforcement and rollback after promotion, restarts the former writer as a standby, kills the new writer, then tests recovery with both members down. Only the containers created by that run are removed. Keep the cluster directory for inspection. The script assumes a local Docker daemon and access to its host process IDs.
+
+
+## Parallel SQL batches
+
+For a closed list of parsed SQL statements, call
+`oracle_rust::sql::batch::Batch::prepare(&mut store, &statements, workers)`
+and then `execute()`. Use 1 to 64 workers on a resident store. The plan
+splits table-local reads, inserts and updates across scoped workers and
+returns replies in statement order. A failed worker rolls back the whole
+batch. An existing transaction can still roll back a successful batch.
+The compiler rejects joins, session-dependent expressions, foreign keys
+and other unproven dependencies before launch. The ordinary SQL entry points
+support the broader syntax. The HA wire protocol remains one statement per
+request. See [paired measurements](oracle-rust-benchmarks.md#scoped-row-undo)
+for execution and preparation costs.

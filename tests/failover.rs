@@ -302,3 +302,66 @@ fn repeated_point_reads_follow_commits_and_keep_explicit_snapshots() {
     a.check(lookup, "\n4.000");
     b.check(lookup, "\n4.000");
 }
+
+#[test]
+fn live_backup_restores_only_published_data_to_new_directory() {
+    let dir = Cluster::new("backup-source");
+    let copies = Cluster::new("backup-copies");
+    let mut member = dir.start("0");
+    let mut client = dir.primary("0", &mut member);
+    client.check("create table t(id int primary key)", "created");
+    client.check("insert into t values(1)", "inserted");
+    client.check("create view vt as select id from t", "created");
+    client.check("create sequence s start with 42", "created");
+    client.check("select s.nextval from dual", "42");
+    client.check("begin", "Begin");
+    client.check("insert into t values(2)", "inserted");
+    let backup = copies.0.join("backup");
+    let restored = copies.0.join("restored");
+    let copy = |mode: &str, src: &Path, dest: &Path| {
+        Command::new(ORACLE)
+            .arg(mode)
+            .arg(src)
+            .arg("--to")
+            .arg(dest)
+            .output()
+            .unwrap()
+    };
+    let result = copy("--backup", &dir.0, &backup);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    client.check("commit", "Commit");
+    client.count(2);
+    assert!(!copy("--backup", &dir.0, &backup).status.success());
+    assert!(!copy("--restore", &backup, &dir.0).status.success());
+    client.count(2);
+    drop(member);
+    let damage = |replica| {
+        for entry in fs::read_dir(backup.join(format!("copy{replica}"))).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_name().to_string_lossy().starts_with("table-") {
+                fs::write(entry.path(), b"corrupt").unwrap();
+            }
+        }
+    };
+    damage(0);
+    assert!(copy("--restore", &backup, &restored).status.success());
+    damage(1);
+    let failed = copies.0.join("incomplete");
+    assert!(!copy("--restore", &backup, &failed).status.success());
+    assert!(!failed.exists());
+    let cluster = Cluster(restored);
+    let mut recovered = cluster.start("1");
+    let mut session = cluster.primary("1", &mut recovered);
+    session.count(1);
+    session.check("select * from vt", "1 rows");
+    session.check("select s.nextval from dual", "43");
+    session.check("insert into t values(1)", "ORA-00001");
+    session.check("insert into t values(3)", "inserted");
+    drop(recovered);
+    let mut restarted = cluster.start("0");
+    cluster.primary("0", &mut restarted).count(2);
+}

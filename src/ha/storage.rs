@@ -63,15 +63,19 @@ pub(super) struct Storage {
 }
 
 impl Storage {
+    pub fn existing(root: &Path) -> Self {
+        Self {
+            root: root.to_owned(),
+            replicas: [root.join("copy0"), root.join("copy1")],
+        }
+    }
+
     pub fn open(root: &Path) -> io::Result<Self> {
-        let replicas = [root.join("copy0"), root.join("copy1")];
-        for path in &replicas {
+        let storage = Self::existing(root);
+        for path in &storage.replicas {
             fs::create_dir_all(path)?;
         }
-        Ok(Self {
-            root: root.to_owned(),
-            replicas,
-        })
+        Ok(storage)
     }
 
     fn write_pair<T: Serialize>(

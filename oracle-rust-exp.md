@@ -315,3 +315,6 @@ Extracting the projection binder changed the expression parameter from a slice t
 
 ## M39e
 ORDER_LINE was slow despite a small number of statements. First write cloned all rows to retain an unnecessary worker snapshot. Preserve only displaced rows and initial lengths under exclusive access. Test row addresses as well as values. Undo replacements in reverse order before truncating appends because a later update may have touched an inserted row.
+
+## M40a
+Copying a live HA directory can mix generations when the writer recycles slots. Use the publication lock and existing validated refresh before releasing the lock. Republish the resulting state into two fresh replicas. A no-replace rename closes the race between preflight and installation.

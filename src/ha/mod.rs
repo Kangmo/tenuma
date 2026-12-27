@@ -1,5 +1,7 @@
 // Single-host failover. All members must see the same local directory,
 // kernel locks and socket. Only the lock holder may publish or listen.
+mod backup;
+pub use backup::copy_snapshot;
 mod storage;
 mod transaction;
 

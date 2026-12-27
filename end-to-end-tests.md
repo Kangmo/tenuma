@@ -31,3 +31,4 @@ The CLI has usage and startup, a local SQL session (line input, results/errors, 
 - [x] M39c. Shared native SQL batches with 1/2/4 workers. Reject nonlocal statements, roll back on worker failure, retain table order, compare every output against the original driver.
 - [x] M39d. Verify the prepared-site count, query and update parameter isolation, fallback, and indexed visibility after writes.
 - [x] M39e. Retain untouched resident rows, undo repeated changes and appended rows across workers, respect live external snapshots.
+- [x] M40a. Online backup while a transaction is open, no replacement, damaged replica, independent restore, typed metadata and cold recovery.

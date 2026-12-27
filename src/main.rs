@@ -5,6 +5,8 @@ use std::io::{self, BufRead};
 const USAGE: &str = "Usage: oracle [-srvr | --sql] [-l port] [--memory | -d dir] [--numa policy]
   --ha DIR --member N  run HA member 0 or 1 on a shared local directory
   --connect DIR       SQL session with current HA primary
+  --backup DIR --to NEW   copy one committed HA snapshot to a new directory
+  --restore DIR --to NEW  restore a snapshot into a new HA directory
   -srvr, -server      start the TNS listener (default)
   -l, --listen port   TCP port (default 1521)
   --sql               execute one SQL statement per stdin line until EOF
@@ -14,6 +16,8 @@ const USAGE: &str = "Usage: oracle [-srvr | --sql] [-l port] [--memory | -d dir]
   -h, --help          print usage";
 
 fn run() -> io::Result<()> {
+    let mut copy = None;
+    let mut destination = None;
     let mut cluster = None;
     let mut member = None;
     let mut connect = None;
@@ -32,6 +36,8 @@ fn run() -> io::Result<()> {
         };
         match option.as_str() {
             "-srvr" | "-server" => server = true,
+            "--backup" | "--restore" if copy.is_none() => copy = Some((option.clone(), value()?)),
+            "--to" if destination.is_none() => destination = Some(value()?),
             "--ha" => cluster = Some(value()?),
             "--member" => member = Some(value()?.parse::<u8>().map_err(io::Error::other)?),
             "--connect" => connect = Some(value()?),
@@ -47,11 +53,13 @@ fn run() -> io::Result<()> {
             _ => return Err(io::Error::other(format!("unknown option {option}"))),
         }
     }
-    let ha_mode = cluster.is_some() || connect.is_some();
+    let ha_mode = cluster.is_some() || connect.is_some() || copy.is_some();
     if memory && directory.is_some()
         || local && (server || port.is_some())
         || cluster.is_some() != member.is_some()
         || cluster.is_some() && connect.is_some()
+        || copy.is_some() != destination.is_some()
+        || copy.is_some() && (cluster.is_some() || connect.is_some())
         || ha_mode && (local || server || memory || directory.is_some() || port.is_some())
     {
         return Err(io::Error::other("conflicting startup options"));
@@ -60,6 +68,11 @@ fn run() -> io::Result<()> {
         return ha::connect(path.as_ref());
     }
     eprintln!("oracle: NUMA {}", numa::configure(&policy)?);
+    if let (Some((operation, source)), Some(dest)) = (copy, destination) {
+        let generation = ha::copy_snapshot(source.as_ref(), dest.as_ref())?;
+        println!("{operation} complete, source generation={generation}, destination={dest}");
+        return Ok(());
+    }
     if let (Some(path), Some(id)) = (cluster, member) {
         return ha::serve(path.as_ref(), id);
     }
