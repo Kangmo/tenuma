@@ -1953,3 +1953,12 @@ descriptor decoding and a regular file for client output.
   sequential SQL and checks misses and all three final tables. The
   allocator check sees the complete single-hit execution interval.
   No new unsafe operations, descriptor handling or synchronization.
+
+Post-commit 360d349. Reindexed src and tests. Traced 40 roots
+through both Batch preparation modes, the worker callbacks, operand
+and constraint binding, table mutation, undo, allocation cases and
+durable replay. Checked the graph's unrelated Column::len and
+ColumnRef::matches edges against the actual slice method and matches!
+macro. No unchecked address or cross-worker lifetime was introduced.
+The optimization retains prepared expressions until worker exit.
+See I28 for the repeatable single-worker cost.
