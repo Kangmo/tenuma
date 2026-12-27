@@ -356,3 +356,21 @@ row construction and UPDATE candidate staging as the next large sources.
 Investigate a prepared result sink for unordered direct projections and
 reuse staging buffers where validation and rollback permit it. Check
 all formatted output bytes, early errors, constraints and snapshots.
+
+M39s design. C project writes contiguous result cells and find_order
+locates a single position before projecting. Share the generated filter
+loop between batch text replies and typed query consumers. Keep a
+reusable row-position vector on each worker, detached from table borrows.
+Use one comparator and stable tie handling for owned rows and projected
+positions. Apply first-only selection before projecting. Feed typed
+callers their owned rows and batch callers a single formatted buffer
+using the existing Value writer. Test NULLs, mixed keys, aliases, ties,
+UTF-8, empty and wide results, statement isolation, both count paths
+and rollback. Measure allocation scaling before and after, then compare
+strict prepared execution with b138820 and the frozen Clang reference.
+
+M39s EXISTS / HAVE for projection. All ordered, count and unordered
+workload outputs matched. M39t EXISTS / GAP. Investigate the remaining
+10,100 update callback allocations and 5,444 outer update allocations
+using the prepared execution baseline. Preserve staged visibility,
+key validation and undo of repeated writes on failure.

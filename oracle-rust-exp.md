@@ -389,3 +389,11 @@ validation only the database it reads and confine the position iterator
 and generated frame to staging. Return owned changes from that scope.
 Do not extend the lifetime with raw pointers. A key proof can populate
 or evict a cache entry, so borrow the final slice after proof construction.
+
+M39s. A top-one reply still allocated two buffers per matching text row.
+The native scan cloned every selected value before the final ordering
+step. Sorting source positions permits projection after FETCH. Keeping
+one shared conversion for comparing and writing a slot prevents an
+integer or boolean sort key from differing from its projected value.
+Measure execution and response construction together on both small and
+large results. The allocation probe excludes parsing and compilation.

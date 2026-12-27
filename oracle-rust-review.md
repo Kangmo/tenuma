@@ -894,3 +894,22 @@ immutable reference. The UPDATE scope drops its iterator before changing
 rows, invalidating indexes or publishing. No external pointers enter
 the JIT. Exercise payload changes, key changes, duplicates, old snapshots,
 caller rollback, foreign keys and worker failure.
+
+### M39s native selection and replies
+
+Traced both Batch::prepare entries, Worker::run, Plan::execute and
+Plan::reply into the same generated scan. Each scope owns its positions,
+and the table borrow spans filtering through final projection. A worker
+clears its selection before every call, including a packed count. The
+probe still selects the live version. Native loop exits distinguish
+exhaustion from errors. An error after a partial result discards the
+buffer and triggers existing batch rollback. COUNT(*) writes an integer.
+Zero rows omit headers. Fixed column sites use validated widths 1–16.
+Missing cells use NULL. Integers and booleans promote to float before
+both ordering and projection. The Cow borrow never outlives its source.
+The same comparator handles both row types. Numeric first-only selection
+retains the first equal key. Other cases use stable sorting. Full results
+preserve Unicode and embedded newlines. Header capacity arithmetic
+saturates and caps speculation. Typed queries now retain an auxiliary
+position per match through projection. The batch scratch retains the
+largest capacity only until the worker finishes.

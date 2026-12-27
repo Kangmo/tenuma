@@ -743,3 +743,47 @@ executable publication. The isolated warm row loops recorded no syscalls.
 C coordinates one pthread per worker from the main thread. SQL uses
 the caller for one worker lane. Both
 rates include their respective worker orchestration and joins.
+
+### Projection after native selection
+
+The C reference records only the requested rows. The generated SQL scan
+now collects positions in worker-local scratch, applies ORDER BY and
+FETCH, then emits the selected fields into the reply. Typed callers
+retain owned rows. The same projected value accessor feeds comparison
+and output. Initial scratch growth and SQL formatting are timed.
+
+The following are 15-round medians against the same Clang binary, two
+frozen data sets, CPU masks and launch-through-join clocks. The last column
+compares each prepared SQL sample with its paired b138820 executable.
+The new build won 85 of 90 pairs. Each SQL reply, all observed reads and
+all final tables matched. Both single-batch durable recovery runs passed.
+
+| Seed | Workers | SQL prepare ms | SQL execute ms | Prepared SQL ops/s | C scan ops/s | Indexed C ops/s | Paired SQL change |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 23.627 | 6.700 | 89,547 | 241,831 | 1,223,631 | +7.85% |
+| A | 2 | 18.807 | 5.228 | 114,771 | 290,357 | 1,023,880 | +10.26% |
+| A | 4 | 13.596 | 3.523 | 170,326 | 265,545 | 738,565 | +10.38% |
+| B | 1 | 23.949 | 6.798 | 88,267 | 229,373 | 1,217,439 | +6.69% |
+| B | 2 | 18.907 | 5.224 | 114,852 | 286,135 | 1,058,630 | +9.02% |
+| B | 4 | 13.606 | 3.513 | 170,789 | 250,200 | 700,959 | +10.81% |
+
+The four-worker indexed C gap remains 4.34× on A and 4.10× on B.
+These single-use SQL plans include current-version index building and
+write validation. The reference has dense keys and specialized indexes.
+
+For 16 prepared projections of an ID and a fixed-width string, allocation
+counts were 28 at 64, 256 and 1,024 matching rows, down from 2,091,
+8,235 and 32,811. This also held for ORDER BY ID DESC FETCH FIRST 1.
+Growth requests were 5, 7 and 9. The selection buffer stores one position
+per hit, so its capacity still scales with cardinality. The full 1,024-row
+reply test requested 805,153 bytes, compared with 19,489 for top-one.
+The small probes included two munmap calls on plan destruction and up to
+three brk entries on the larger results.
+
+The full A trace used 26,106 allocation or growth requests on one worker
+and 25,730 on four, down from 39,595 and 39,215 respectively. No late
+executable publication occurred. The independent one-worker native stack
+capture found 2,551 result buffers for 2,551 reads and six selection
+buffer allocations or growths. The largest remaining groups were the
+UPDATE callback (10,100), index extension (5,470) and outer UPDATE
+function (5,444). Those counts identify allocation sites, not CPU time.

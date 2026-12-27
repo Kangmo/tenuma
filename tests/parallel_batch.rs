@@ -345,3 +345,45 @@ fn prepared_probes_follow_key_changes_with_duplicate_hits_and_rollback() {
     assert_eq!(run_sql_with(queries[0], &mut store), result[0]);
     assert!(run_sql_with(queries[5], &mut store).starts_with("0 rows"));
 }
+
+#[test]
+fn native_reply_buffers_preserve_order_layout_and_statement_boundaries() {
+    let mut store = Store::memory();
+    run_sql_with(
+        "create table jobs(id int, p int, label varchar2(60))",
+        &mut store,
+    );
+    let data = "insert into jobs values(71,5,'one'),(7,5,'two'),(18,null,'서울 | x'),(90,8,'a
+b'),(25,20,'end')";
+    assert_eq!(run_sql_with(data, &mut store), "5 rows inserted");
+    let sql = [
+        "select label,id,p from jobs where id>0",
+        "select label,id,p from jobs where id<0",
+        "select label as v,p as score from jobs where p=5 order by score fetch first 1 rows only",
+        "select id,label,p from jobs where id>0 order by 3 desc nulls first,1 desc",
+        "select label,p from jobs where id>0 order by p asc nulls first fetch first 1 rows only",
+        "select count(*) from jobs where id<0",
+        "select label from jobs where id=90",
+        "select id,id,id,id,id,id,id,id,id,id,id,id,id,id,id,label from jobs where id=7",
+        "select label,p from jobs where id>0 order by label fetch first 1 rows only",
+    ];
+    let statements = sql.map(parse);
+    let replies = Batch::prepare_executable(&mut store, &statements, 1)
+        .unwrap()
+        .execute()
+        .unwrap();
+    assert_eq!(replies[1], "0 rows selected.\n");
+    assert_eq!(
+        replies[2],
+        "1 rows selected.\nV | SCORE\none | 5.000000000000000\n"
+    );
+    assert!(replies[3]
+        .starts_with("5 rows selected.\nID | LABEL | P\n18.000000000000000 | 서울 | x | NULL\n"));
+    assert_eq!(replies[4], "1 rows selected.\nLABEL | P\n서울 | x | NULL\n");
+    assert!(replies[5].ends_with("\n0\n"));
+    assert_eq!(replies[6], "1 rows selected.\nLABEL\na\nb\n");
+    assert_eq!(replies[7].matches("7.000000000000000").count(), 15);
+    for (query, reply) in sql.iter().zip(&replies) {
+        assert_eq!(reply, &run_sql_with(query, &mut store));
+    }
+}

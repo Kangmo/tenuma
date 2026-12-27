@@ -104,6 +104,7 @@ struct Frame<'a, 'b> {
     store: &'a mut Store,
     sql: &'b [Statement],
     bindings: Bindings<'b>,
+    selected: Vec<usize>,
     replies: Vec<(usize, String)>,
     error: Option<String>,
 }
@@ -172,11 +173,7 @@ impl<'a> Worker<'a> {
                     bindings.reads.push_back(plan);
                     emitter.call(done, move |frame: &mut Frame| {
                         let plan = frame.bindings.reads.pop_front().unwrap();
-                        let columns = plan.columns;
-                        let output = match plan.execute(frame.store) {
-                            Ok(rows) => crate::mlir::format_result(columns, &rows),
-                            Err(error) => error,
-                        };
+                        let output = plan.reply(frame.store, &mut frame.selected);
                         frame.reply(index, output)
                     });
                 } else if let Statement::Update(name, set, condition) = stmt {
@@ -250,6 +247,7 @@ impl<'a> Worker<'a> {
             store,
             bindings: std::mem::take(&mut self.bindings),
             sql,
+            selected: Vec::new(),
             replies: Vec::with_capacity(self.count),
             error: None,
         };

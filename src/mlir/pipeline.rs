@@ -4,6 +4,7 @@
 use super::*;
 use crate::jit_emitter::{operations, Context, Emitter, MachineCode};
 use crate::sql::plsql::PlException;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -135,13 +136,8 @@ impl Batch<'_, '_> {
                 self.col_defs = table.cols.clone();
                 self.tables = vec![op.table; table.cols.len()];
                 let consumed;
-                (self.current, self.rownums, consumed) = resident::scan(
-                    table,
-                    &self.tables,
-                    hits,
-                    condition,
-                    self.pipeline.peek(),
-                );
+                (self.current, self.rownums, consumed) =
+                    resident::scan(table, &self.tables, hits, condition, self.pipeline.peek());
                 if consumed {
                     self.pipeline.next();
                 }
@@ -305,7 +301,7 @@ impl Batch<'_, '_> {
         self.current.retain(|r| seen.insert(sqlmod::row_key(r)));
     }
     fn sort(&mut self, op: Op) {
-        order_rows(&mut self.current, &op.order, false);
+        order_rows(&mut self.current, &op.order, false, &Materialized);
     }
     fn limit(&mut self, op: Op) {
         if let Some(Expr::Lit(Value::Int(n))) = op.exprs.first() {
@@ -350,17 +346,30 @@ impl Batch<'_, '_> {
     }
 }
 
+/// Read a projected sort key from a materialized row or a source position.
+pub(super) trait OrderSource<R> {
+    fn field<'a>(&'a self, row: &'a R, column: usize) -> Cow<'a, Value>;
+}
+
+struct Materialized;
+impl OrderSource<Vec<Value>> for Materialized {
+    fn field<'a>(&'a self, row: &'a Vec<Value>, column: usize) -> Cow<'a, Value> {
+        Cow::Borrowed(row.get(column).unwrap_or(&Value::Null))
+    }
+}
+
 /// Use the same stable comparator for ordinary and fused ORDER BY. A
 /// homogeneous numeric top-one request uses a linear selection instead of sorting.
-pub(super) fn order_rows(
-    rows: &mut Vec<Vec<Value>>,
+pub(super) fn order_rows<R>(
+    rows: &mut Vec<R>,
     keys: &[(usize, bool, bool)],
     first_only: bool,
+    source: &impl OrderSource<R>,
 ) {
-    let compare = |a: &Vec<Value>, b: &Vec<Value>| {
+    let compare = |a: &R, b: &R| {
         for (idx, asc, nulls_first) in keys {
-            let av = a.get(*idx).unwrap_or(&Value::Null);
-            let bv = b.get(*idx).unwrap_or(&Value::Null);
+            let av = source.field(a, *idx);
+            let bv = source.field(b, *idx);
             if av.is_null() || bv.is_null() {
                 if av.is_null() && bv.is_null() {
                     continue;
@@ -378,7 +387,7 @@ pub(super) fn order_rows(
                     std::cmp::Ordering::Less
                 };
             }
-            let o = sqlmod::cmp_val(av, bv);
+            let o = sqlmod::cmp_val(&av, &bv);
             let o = if *asc { o } else { o.reverse() };
             if o != std::cmp::Ordering::Equal {
                 return o;
@@ -390,10 +399,12 @@ pub(super) fn order_rows(
     // pairwise coercion may not define a total order across three types.
     if first_only
         && rows.iter().all(|r| {
-            keys.iter().all(|&(i, _, _)| {
-                matches!(r.get(i), Some(Value::Null))
-                    || matches!(r.get(i), Some(Value::Float(n)) if n.is_finite())
-            })
+            keys.iter()
+                .all(|&(i, _, _)| match source.field(r, i).as_ref() {
+                    Value::Null => true,
+                    Value::Float(n) => n.is_finite(),
+                    _ => false,
+                })
         })
     {
         if let Some(best) = (0..rows.len()).min_by(|&i, &j| compare(&rows[i], &rows[j])) {

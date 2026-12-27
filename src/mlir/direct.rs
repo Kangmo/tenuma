@@ -8,6 +8,10 @@ use crate::jit_emitter::{operations, Context, Emitter, MachineCode};
 use crate::sql::{plsql::PlException, PreparedExpr, RowCtx};
 use std::sync::OnceLock;
 
+mod output;
+use super::pipeline::OrderSource;
+use output::{Output, Projection};
+
 const MAX_COLUMNS: usize = 16;
 enum Predicate {
     Scalar(PreparedExpr),
@@ -21,13 +25,15 @@ struct OrderingPlan {
 
 struct Direct;
 struct Frame<'a, 'b> {
-    table: &'b Table,
+    projection: Projection<'b>,
+    columns: &'b [String],
     positions: &'a mut dyn Iterator<Item = usize>,
     predicate: Predicate,
     ordering: Option<Box<OrderingPlan>>,
-    slots: [usize; MAX_COLUMNS],
+    selected: &'a mut Vec<usize>,
+    next: usize,
     position: usize,
-    output: Vec<Vec<Value>>,
+    output: Output<'a>,
     count: i64,
     error: Option<PlException>,
 }
@@ -49,60 +55,82 @@ fn compile(width: usize, ordered: bool) -> Result<MachineCode<Direct>, PlExcepti
     let done = code.label();
     let finish = code.label();
     code.bind(head);
-    code.call(done, |frame: &mut Frame| {
+    code.call(done, move |frame: &mut Frame| {
         let Some(index) = frame.positions.next() else {
             return Ok(false);
         };
-        frame.position = index;
+        let table = frame.projection.table;
+        let mut ctx = RowCtx::new(&table.cols, &table.rows[index], &[]);
+        ctx.rownum = index as i64 + 1;
+        let matched = match &mut frame.predicate {
+            Predicate::Scalar(p) => p.matches(&ctx),
+            Predicate::Bound(p) => p.matches(ctx.vals),
+        };
+        if matched {
+            if width == 0 {
+                frame.count += 1;
+            } else {
+                frame.selected.push(index);
+            }
+        }
         Ok(true)
     });
     code.if_false(finish);
-    code.call(done, |frame: &mut Frame| {
-        let mut ctx = RowCtx::new(&frame.table.cols, &frame.table.rows[frame.position], &[]);
-        ctx.rownum = frame.position as i64 + 1;
-        Ok(match &mut frame.predicate {
-            Predicate::Scalar(p) => p.matches(&ctx),
-            Predicate::Bound(p) => p.matches(ctx.vals),
-        })
-    });
-    code.if_false(head);
+    code.jump(head);
+    code.bind(finish);
     if width == 0 {
         code.call(done, |frame: &mut Frame| {
-            frame.count += 1;
+            frame.output.count(frame.columns, frame.count);
             Ok(true)
         });
     } else {
-        code.call(done, move |frame: &mut Frame| {
-            frame.output.push(Vec::with_capacity(width));
-            Ok(true)
-        });
-        for column in 0..width {
-            code.call(done, move |frame: &mut Frame| {
-                let row = &frame.table.rows[frame.position];
-                let value = row.get(frame.slots[column]).unwrap_or(&Value::Null);
-                // An unadorned column has NumType::Float in the numeric JIT.
-                // Text, NULL and non-finite values use the typed slot semantics.
-                let value = match value {
-                    Value::Int(n) => Value::Float(*n as f64),
-                    Value::Bool(b) => Value::Float(u8::from(*b) as f64),
-                    other => other.clone(),
-                };
-                frame.output.last_mut().unwrap().push(value);
-                Ok(true)
-            });
-        }
-    }
-    code.jump(head);
-    code.bind(finish);
-    if ordered {
-        code.call(done, |frame: &mut Frame| {
-            let order = frame.ordering.as_ref().unwrap();
-            super::pipeline::order_rows(&mut frame.output, &order.keys, order.first_only);
-            Ok(true)
-        });
+        project(&mut code, done, width, ordered);
     }
     code.bind(done);
     code.finish()
+}
+
+// The emitted projection loop visits only rows that survive ordering and
+// FETCH. Every output site has a fixed column and separator position.
+fn project(
+    code: &mut Emitter<Direct>,
+    done: crate::jit_emitter::Label,
+    width: usize,
+    ordered: bool,
+) {
+    code.call(done, move |frame: &mut Frame| {
+        if ordered {
+            let order = frame.ordering.as_ref().unwrap();
+            super::pipeline::order_rows(
+                frame.selected,
+                &order.keys,
+                order.first_only,
+                &frame.projection,
+            );
+        }
+        frame.output.start(frame.columns, frame.selected.len());
+        Ok(true)
+    });
+    let head = code.label();
+    code.bind(head);
+    code.call(done, move |frame: &mut Frame| {
+        let Some(&position) = frame.selected.get(frame.next) else {
+            return Ok(false);
+        };
+        frame.next += 1;
+        frame.position = position;
+        frame.output.begin_row(width);
+        Ok(true)
+    });
+    code.if_false(done);
+    for column in 0..width {
+        code.call(done, move |frame: &mut Frame| {
+            let value = frame.projection.field(&frame.position, column);
+            frame.output.field(column, value, column + 1 == width);
+            Ok(true)
+        });
+    }
+    code.jump(head);
 }
 
 fn kernel(width: usize, ordered: bool) -> Result<&'static MachineCode<Direct>, String> {
@@ -115,7 +143,7 @@ fn kernel(width: usize, ordered: bool) -> Result<&'static MachineCode<Direct>, S
 
 pub(crate) struct Plan<'a> {
     name: &'a str,
-    pub(crate) columns: &'a [String],
+    columns: &'a [String],
     probe: Option<crate::store::Probe>,
     packed: Option<Filter>,
     slots: [usize; MAX_COLUMNS],
@@ -257,13 +285,35 @@ impl<'a> Plan<'a> {
     }
 
     pub(crate) fn execute(self, store: &mut Store) -> Result<Vec<Vec<Value>>, String> {
+        let mut rows = Vec::new();
+        self.run(store, &mut Vec::new(), Output::Rows(&mut rows))?;
+        Ok(rows)
+    }
+
+    pub(crate) fn reply(self, store: &mut Store, selected: &mut Vec<usize>) -> String {
+        let mut text = String::new();
+        match self.run(store, selected, Output::Reply(&mut text)) {
+            Ok(()) => text,
+            Err(error) => error,
+        }
+    }
+
+    fn run(
+        self,
+        store: &mut Store,
+        selected: &mut Vec<usize>,
+        mut output: Output<'_>,
+    ) -> Result<(), String> {
+        // Only capacity is reused. Positions belong to this statement's version.
+        selected.clear();
         if let Some(filter) = &self.packed {
             if let Some(values) = store.packed_values(self.name, filter) {
                 if let Some(count) = filter.count(values) {
                     if sqlmod::native::tracing() {
                         eprintln!("sql-native: packed-count rows={}", values.len());
                     }
-                    return Ok(vec![vec![Value::Int(count)]]);
+                    output.count(self.columns, count);
+                    return Ok(());
                 }
             }
         }
@@ -285,13 +335,15 @@ impl<'a> Plan<'a> {
         let hits = store.lookups.probe(table, probe.as_ref());
         let mut positions = crate::store::positions(table.rows.len(), hits);
         let mut frame = Frame {
-            table,
+            projection: Projection { table, slots },
+            columns: self.columns,
             positions: &mut positions,
             predicate,
             ordering,
-            slots,
+            selected,
+            next: 0,
             position: 0,
-            output: Vec::new(),
+            output,
             count: 0,
             error: None,
         };
@@ -307,9 +359,6 @@ impl<'a> Plan<'a> {
         if let Some(error) = frame.error {
             return Err(error.to_ora_string());
         }
-        if width == 0 {
-            frame.output.push(vec![Value::Int(frame.count)]);
-        }
-        Ok(frame.output)
+        Ok(())
     }
 }

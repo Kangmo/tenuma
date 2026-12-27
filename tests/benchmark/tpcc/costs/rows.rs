@@ -3,6 +3,7 @@ use oracle_rust::{
     mlir::{format_result, select_rows},
     sql::{
         ast::{Statement, Value},
+        batch::Batch,
         exec_stmt,
         lexer::Lexer,
         parser::Parser,
@@ -56,6 +57,22 @@ fn mutations(
     measure(phase, size, reps, || exec_stmt(&stmt, store));
 }
 
+// Prepare one worker with repeated sites. Measure only execution, including
+// the worker's initial scratch and every owned SQL reply.
+fn prepared_projection(store: &mut Store, size: usize, phase: &str, suffix: &str) {
+    const STATEMENTS: usize = 16;
+    let query = format!("select id,label from probe where qty>=0{suffix}");
+    let statements: Vec<_> = (0..STATEMENTS).map(|_| parse(&query)).collect();
+    let expected = exec_stmt(&statements[0], store);
+    assert!(expected.contains("fixed width payload"));
+    let plan = Batch::prepare_executable(store, &statements, 1).unwrap();
+    let sample = Sample::start(phase, size, STATEMENTS);
+    let replies = plan.execute().unwrap();
+    sample.finish();
+    assert_eq!(replies.len(), STATEMENTS);
+    assert!(replies.iter().all(|reply| reply == &expected));
+}
+
 pub fn run() {
     // Exact allocator oracle including zero fill and growth.
     let sample = Sample::start("control", 1, 1);
@@ -83,6 +100,13 @@ pub fn run() {
                 measure("format", size, reps, || format_result(&cols, &rows));
             }
         }
+        prepared_projection(&mut store, size, "prepared_project", "");
+        prepared_projection(
+            &mut store,
+            size,
+            "prepared_first",
+            " order by id desc fetch first 1 rows only",
+        );
         mutations(&mut store, "update_none", size, reps, "qty<0", 0);
         mutations(&mut store, "update_all", size, reps, "qty>=0", size);
         let mut keyed = fixture(size, true);

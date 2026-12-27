@@ -744,17 +744,20 @@ pub fn execute_select(store: &mut Store, stmt: &Statement) -> String {
     }
 }
 
-pub fn format_result(cols: &[String], rows: &[Vec<Value>]) -> String {
+fn result_header(cols: &[String], count: usize) -> String {
     use std::fmt::Write;
     // A typical numeric field has a sign, a few digits, 15 fractional
     // places and a separator. Cap speculation for large or sparse results.
     const FIELD_BYTES: usize = 24;
     const MAX_RESERVE: usize = 64 * 1024;
-    let cells = rows.len().saturating_mul(cols.len());
-    let reserve = cells.saturating_mul(FIELD_BYTES).min(MAX_RESERVE);
+    let cells = count.saturating_mul(cols.len());
+    let header = if count == 0 { 0 } else {
+        cols.iter().fold(0usize, |n, col| n.saturating_add(col.len()).saturating_add(" | ".len()))
+    };
+    let reserve = cells.saturating_mul(FIELD_BYTES).saturating_add(header).min(MAX_RESERVE);
     let mut out = String::with_capacity("0 rows selected.\n".len() + reserve);
-    writeln!(out, "{} rows selected.", rows.len()).unwrap();
-    if rows.is_empty() {
+    writeln!(out, "{} rows selected.", count).unwrap();
+    if count == 0 {
         return out;
     }
     for (index, name) in cols.iter().enumerate() {
@@ -764,12 +767,21 @@ pub fn format_result(cols: &[String], rows: &[Vec<Value>]) -> String {
         out.push_str(name);
     }
     out.push('\n');
+    out
+}
+
+fn write_field(out: &mut String, index: usize, value: &Value) {
+    if index > 0 {
+        out.push_str(" | ");
+    }
+    value.write_text(out).unwrap();
+}
+
+pub fn format_result(cols: &[String], rows: &[Vec<Value>]) -> String {
+    let mut out = result_header(cols, rows.len());
     for row in rows {
         for (index, value) in row.iter().enumerate() {
-            if index > 0 {
-                out.push_str(" | ");
-            }
-            value.write_text(&mut out).unwrap();
+            write_field(&mut out, index, value);
         }
         out.push('\n');
     }
