@@ -86,7 +86,10 @@ pub(super) fn write_batch_reply(out: &mut impl Write, rows: &[&str]) -> io::Resu
     Ok(())
 }
 
-fn write_slices(out: &mut impl Write, mut pending: &mut [IoSlice<'_>]) -> io::Result<()> {
+pub(super) fn write_slices(
+    out: &mut impl Write,
+    mut pending: &mut [IoSlice<'_>],
+) -> io::Result<()> {
     while !pending.is_empty() {
         match out.write_vectored(pending) {
             Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
@@ -98,7 +101,11 @@ fn write_slices(out: &mut impl Write, mut pending: &mut [IoSlice<'_>]) -> io::Re
     Ok(())
 }
 
-fn write_batch_request(out: &mut impl Write, workers: usize, body: &str) -> io::Result<()> {
+pub(super) fn write_batch_request(
+    out: &mut impl Write,
+    workers: usize,
+    body: &str,
+) -> io::Result<()> {
     let header = format!("@batch {workers} {}\n", body.len());
     if body.is_empty() {
         return out.write_all(header.as_bytes());
@@ -112,15 +119,19 @@ fn write_batch_request(out: &mut impl Write, workers: usize, body: &str) -> io::
     )
 }
 
+pub(super) fn read_length(socket: &mut UnixStream) -> io::Result<u64> {
+    let mut length = [0; 8];
+    socket.read_exact(&mut length)?;
+    Ok(u64::from_be_bytes(length))
+}
+
 fn receive(
     socket: &mut UnixStream,
     out: &mut io::StdoutLock<'_>,
     fail_on_error: bool,
     slot: Option<&Slot>,
 ) -> io::Result<()> {
-    let mut length = [0; 8];
-    socket.read_exact(&mut length)?;
-    let size = u64::from_be_bytes(length);
+    let size = read_length(socket)?;
     if size & MAPPED != 0 {
         let slot = slot.ok_or_else(|| io::Error::other("unexpected shared reply"))?;
         return slot.receive(socket, size & !MAPPED, out);

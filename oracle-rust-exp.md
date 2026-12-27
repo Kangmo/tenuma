@@ -1027,3 +1027,17 @@ suppressed and prove rejection with an actual 64 KiB slot.
   the flush until the next data open lets four changed tables and the
   catalog use the same final sync round as a new marker. The marker
   may survive an error. Require promotion and cold recovery to ignore it.
+
+### M39ab5e, 2026-12-28
+
+- A Rust consumer needs an actual reference to the mapped bytes.
+  The existing CLI passes a raw pointer to write(2). The seals cannot
+  prevent the original writer from modifying the mapping. Require an
+  explicit trusted-publisher contract and constrain the borrow to a
+  callback. The pointer check, panic and server death cases verify the
+  lease. The compiler rejects returning the slice.
+- A previously used milestone name reused an ignored scratch directory
+  and overwrote temporary helpers and some raw logs. The earlier recorded
+  measurements, source, trace inputs and executable remain available.
+  Allocate a new scratch directory with an exclusive mkdir before
+  writing any scripts. Keep M39ab5e separate from the old M39ab5c.

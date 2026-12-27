@@ -2123,3 +2123,28 @@ directories. Only the elected writer can reuse established slots.
 Resolved generic edges against File::open, Error::kind and iterator
 methods. Slot::map does not take part in publication. No additional
 defect found. Capture 80 shows a fresh live recovery and overlap.
+
+### M39ab5e pre-commit review, 2026-12-28
+
+- Inspected the shared wire path end to end. The unsafe constructor
+  relies on every existing writer honoring the lease. The client
+  validates the marker, seals and file size before mapping read-only.
+  Length checks precede conversion to usize and construction of a
+  slice. No safe API can create a connection from an arbitrary slot.
+- The higher-ranked callback cannot return a borrowed slice. A scoped
+  worker reading it must finish before return. Taking the socket out
+  of the client closes it on I/O error, panic or malformed frame.
+  Callback return precedes ACK. Even if delivery of the ACK fails,
+  references have expired. Losing the server before ACK leaves the
+  client's mapping valid. The production server abandons that slot.
+- A line may not inject a newline or batch header. A batch always
+  sends its byte count and body together through the existing write
+  loop. Size errors before send preserve the socket. SQL errors arrive
+  inline. A disconnected client cannot retry pending writes.
+- The high-water inline vector is resized only for a longer body.
+  A short or empty response cannot expose a stale suffix. No client
+  payload allocation occurs on the mapped branch. The CLI's raw
+  output path still uses no Rust slice over shared memory.
+- Inspected the fixture and timing loops. Expected replies come from
+  the real ordinary endpoint. Each socket length must match the
+  preallocated destination. Both timed loops compare every byte.

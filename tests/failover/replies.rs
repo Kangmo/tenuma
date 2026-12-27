@@ -167,15 +167,13 @@ fn shared_replies_require_negotiation_before_sql() {
     normal.check("select * from forbidden", "ORA-00942");
 }
 
-#[test]
-fn mapped_and_inline_cli_results_match_across_reuse_and_rollback() {
-    let dir = Cluster::new("shared-cli");
+fn message_fixture(dir: &Cluster, capacity: usize, count: usize) -> (Member, Client, String) {
     let mut writer = Member(
         Command::new(ORACLE)
             .arg("--ha")
             .arg(&dir.0)
             .args(["--member", "0"])
-            .env("ORACLE_SHARED_REPLY_BYTES", "131072")
+            .env("ORACLE_SHARED_REPLY_BYTES", capacity.to_string())
             .spawn()
             .unwrap(),
     );
@@ -185,11 +183,21 @@ fn mapped_and_inline_cli_results_match_across_reuse_and_rollback() {
         "created",
     );
     let text = "서울".repeat(500);
-    let rows = (0..48)
+    let rows = (0..count)
         .map(|i| format!("({i},'{text}')"))
         .collect::<Vec<_>>()
         .join(",");
-    client.check(&format!("insert into msg values{rows}"), "48 rows inserted");
+    client.check(
+        &format!("insert into msg values{rows}"),
+        &format!("{count} rows inserted"),
+    );
+    (writer, client, text)
+}
+
+#[test]
+fn mapped_and_inline_cli_results_match_across_reuse_and_rollback() {
+    let dir = Cluster::new("shared-cli");
+    let (_writer, mut client, text) = message_fixture(&dir, 128 * 1024, 48);
     let short = "select v from msg where id=0";
     let large = "select v from msg where id<32";
     let over = "select v from msg where id>=0";
@@ -291,4 +299,135 @@ fn pending_mapped_reply_does_not_decide_commit_or_rollback() {
     let mut recovered = dir.primary("1", &mut cold);
     recovered.count(2);
     recovered.check("select v from t where id=1", "durable");
+}
+
+#[test]
+fn borrowed_shared_replies_survive_switching_paths_and_server_exit() {
+    use oracle_rust::ha::{SharedClient, SharedReply};
+    const CAPACITY: usize = 128 * 1024;
+    let dir = Cluster::new("shared-client");
+    let (writer, mut control, _) = message_fixture(&dir, CAPACITY, 48);
+
+    // SAFETY: the fixture owns the server and its private directory.
+    let connect =
+        |limit| unsafe { SharedClient::connect(&dir.0, limit, Duration::from_secs(5)).unwrap() };
+    let mut session = connect(2 * CAPACITY);
+    for invalid in ["status\ncommit", "@batch 1 1", "@shm 1"] {
+        assert!(session.query(invalid, |_| panic!()).is_err());
+    }
+    let mut slot = None;
+    for (count, batch) in [(1, false), (32, false), (48, false), (34, true), (32, true)] {
+        let sql = format!("select v from msg where id<{count}");
+        let expected = control.sql(&sql);
+        let check = |reply: SharedReply<'_>| {
+            assert_eq!(reply.bytes(), expected.as_bytes());
+            let mapped = matches!(reply, SharedReply::Mapped(_));
+            assert_eq!(mapped, matches!(count, 32 | 34));
+            if mapped {
+                let address = reply.bytes().as_ptr() as usize;
+                assert_eq!(*slot.get_or_insert(address), address);
+            }
+        };
+        if batch {
+            session.batch(2, &sql, check).unwrap();
+        } else {
+            session.query(&sql, check).unwrap();
+        }
+    }
+    let query = "select v from msg where id<32";
+    let mut small = connect(32);
+    assert_eq!(
+        small.query(query, |r| r.bytes().len()).unwrap(),
+        control.sql(query).len()
+    );
+    assert!(small.query("select v from msg", |_| panic!()).is_err());
+    assert!(small.query("status", |_| panic!()).is_err());
+    session
+        .query("select * from missing", |r| {
+            assert!(matches!(r, SharedReply::Inline(_)));
+            assert!(r.bytes().starts_with(b"ORA-"));
+        })
+        .unwrap();
+    session
+        .query("begin", |r| assert_eq!(r.bytes(), b"Begin"))
+        .unwrap();
+    session
+        .query("delete from msg where id=47", |r| {
+            assert!(!r.bytes().starts_with(b"ORA-"));
+        })
+        .unwrap();
+    let expected = control.sql(query);
+    let mut observed = false;
+    let result = session.query(query, |reply| {
+        drop(writer);
+        assert_eq!(reply.bytes(), expected.as_bytes());
+        observed = true;
+    });
+    assert!(observed && result.is_err());
+    assert!(session.query("commit", |_| panic!()).is_err());
+    let mut cold = dir.start("0");
+    let mut recovered = dir.primary("0", &mut cold);
+    recovered.check("select count(*) from msg", "COUNT(*)\n48");
+}
+
+/// Compare warm local sessions. Include query processing and every reply
+/// byte, exclude connection setup, DDL, preparation of expected results
+/// and client buffer allocation. Each connection gets the same SQL.
+#[test]
+#[ignore = "timing comparison on a dedicated machine"]
+fn compare_shared_client_with_reused_socket_buffer() {
+    use oracle_rust::ha::{SharedClient, SharedReply};
+
+    const SLOT: usize = 2 * 1024 * 1024;
+    let dir = Cluster::new("shared-client-timing");
+    let (_writer, mut plain, _) = message_fixture(&dir, SLOT, 512);
+    // SAFETY: our private test server owns the only writable mapping.
+    let mut shared =
+        unsafe { SharedClient::connect(&dir.0, SLOT, Duration::from_secs(5)).unwrap() };
+    plain
+        .0
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    for (rows, repeats) in [(1, 128), (32, 64), (128, 24), (512, 12)] {
+        let sql = format!("select v from msg where id<{rows}");
+        let request = format!("{sql}\n");
+        let expected = plain.sql(&sql);
+        let mut buffer = vec![0; expected.len()];
+        let mut time_queries = |use_slot: bool, iterations: usize| {
+            let start = Instant::now();
+            for _ in 0..iterations {
+                if use_slot {
+                    shared
+                        .query(&sql, |reply| {
+                            assert_eq!(matches!(reply, SharedReply::Mapped(_)), rows > 1);
+                            assert_eq!(reply.bytes(), expected.as_bytes());
+                        })
+                        .unwrap();
+                } else {
+                    plain.0.write_all(request.as_bytes()).unwrap();
+                    let mut header = [0; 8];
+                    plain.0.read_exact(&mut header).unwrap();
+                    assert_eq!(u64::from_be_bytes(header), buffer.len() as u64);
+                    plain.0.read_exact(&mut buffer).unwrap();
+                    assert_eq!(buffer, expected.as_bytes());
+                }
+            }
+            start.elapsed().as_nanos() / iterations as u128
+        };
+        time_queries(false, 3);
+        time_queries(true, 3);
+        for pair in 0..16 {
+            let first = pair % 2;
+            let mut timings = [0; 2];
+            for index in [first, 1 - first] {
+                timings[index] = time_queries(index == 1, repeats);
+            }
+            println!(
+                "bytes={} pair={pair} socket_ns={} shared_ns={}",
+                expected.len(),
+                timings[0],
+                timings[1]
+            );
+        }
+    }
 }

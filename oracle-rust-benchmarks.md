@@ -4657,3 +4657,49 @@ promotion and again after cold restart. Each kill interrupted an
 additional uncommitted warehouse update. The two storage latency
 regimes persisted. The 53.5% pair crossed regimes, so use the full
 distribution for context. These results apply to this host and storage.
+
+## In-place Rust client, 2026-12-28
+
+The Rust library can now pass an application the bytes at the
+read-only mapping address. A socket-pair test compares addresses,
+checks the inline allocation stays at zero and observes no ACK inside
+the callback. The server still makes one copy of authorized output.
+Inline responses reuse a separate high-water buffer.
+
+To reproduce the end-to-end latency check on an idle CPU pair, run
+the ignored release test. The fixture runs the actual primary and two
+persistent client connections. Both execute identical SELECTs on
+512 resident rows of UTF-8 data and compare every byte with the
+ordinary response. Warm both paths before timing, alternate order
+over 16 pairs per size and repeat on CPUs 44–45. The server and
+client share the allowed CPU pair. Results include request transport,
+SQL, result generation, validation and any ACK. The ordinary client
+also reuses its receive buffer. This measures the client interface,
+separately from the prepared execution comparison.
+
+```sh
+taskset -c 2-3 cargo test --release --locked --test failover \
+  replies::compare_shared_client_with_reused_socket_buffer -- \
+  --exact --ignored --nocapture
+```
+
+| Bytes | Socket µs | Shared session µs | Paired time change | Shared wins |
+|---:|---:|---:|---:|---:|
+| 3,020 | 25.16 | 24.49 | -2.31% | 23/32 |
+| 96,052 | 49.58 | 33.97 | -31.90% | 32/32 |
+| 384,149 | 125.28 | 57.78 | -53.84% | 32/32 |
+| 1,536,533 | 423.86 | 146.13 | -65.40% | 32/32 |
+
+Mapped responses won 96 of 96 pairs at these placements. The 3,020-byte
+control was inline on both connections. The percentages are the medians
+of per-pair changes. The first two time columns give independent medians.
+The ordinary socket client read straight into the preallocated payload.
+The shared client negotiated a 2 MiB slot once per connection. Setup,
+the cost of retaining pages and any later application copy are outside
+this measurement. These are local query latencies. Pipe output and
+single-use connections may favor the normal client.
+
+The separate CLI receive trace observed 4,047,926 and 4,048,076 bytes
+on the two warehouse recovery queries. Each shared client read an
+eight-byte header and used one mapping. The ordinary clients each made
+497 reads including the payload. All nine recovered tables matched.

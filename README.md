@@ -146,6 +146,48 @@ Drop all references before acknowledging. A clear high bit means to
 read the inline body normally without an acknowledgement. Treat an
 incomplete response as a disconnect. Never retry a write blindly.
 
+### Borrow replies in a Rust application
+
+Use `oracle_rust::ha::SharedClient` to read the returned bytes inside
+a callback. The connection negotiates the same slot as the CLI. Only
+connect to a trusted server in a private directory. The constructor is
+unsafe because the original publisher retains a writable mapping. It
+must leave a published reply unchanged until the client acknowledges it,
+including after a timeout or disconnect.
+
+```rust
+use oracle_rust::ha::{SharedClient, SharedReply};
+use std::{io, path::Path, time::Duration};
+
+/// # Safety
+/// All writers must honor the shared reply protocol for this directory.
+unsafe fn inspect(root: &Path) -> io::Result<()> {
+    // SAFETY: the caller guarantees a trusted service and stable bytes.
+    let mut db = unsafe {
+        SharedClient::connect(root, 64 * 1024 * 1024, Duration::from_secs(30))?
+    };
+    let (mapped, size) = db.query("select * from orders", |reply| {
+        (matches!(reply, SharedReply::Mapped(_)), reply.bytes().len())
+    })?;
+    println!("received {size} bytes, mapped={mapped}");
+    Ok(())
+}
+```
+
+`query` accepts one line without its newline. Use
+`db.batch(4, sql, |reply| ...)` for newline-delimited SQL. Both return
+the callback's result after any required ACK. Inspect the raw bytes
+for SQL errors beginning with `ORA-`. The callback may run even when
+the subsequent ACK fails. A transport failure can leave a write's
+outcome uncertain. A panic or I/O failure closes the session.
+
+The second constructor argument bounds inline replies. The client
+retains the largest inline buffer it has needed until the session is
+dropped. Mapped replies bypass this buffer. Borrowed bytes cannot leave
+the callback. Copy only values needed later. The server still copies
+completed output into the slot once. See the [Rust client timing and
+reproduction command](oracle-rust-benchmarks.md#in-place-rust-client-2026-12-28).
+
 ### Limit concurrent HA work
 
 Set these environment variables on **each** member before starting it.

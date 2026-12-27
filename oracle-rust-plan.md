@@ -1731,3 +1731,42 @@ checks passed. No change to snapshot visibility or the disk format.
 - Production qualification GAP. A two-node guest verifies placement
   and recovery logic. Independent physical NUMA nodes, loss of a host
   and storage isolation need separate qualification.
+
+#### M39ab5e — Scoped in-place access from a Rust client
+
+- EXISTS / HAVE. Reuse the @shm 1 handshake, memfd seals and read-only
+  mapping, bounded mapped length, single outstanding request and ACK.
+  Existing CLI customers keep the raw stdout path and ordinary sockets.
+- COMPOSITION / GAP. Offer a persistent connection for applications
+  with one consumer callback per line or batch. Process a mapped byte
+  slice directly, reusing the same address after the callback. Read
+  inline replies into reusable, caller-bounded storage. Preserve SQL
+  errors as wire bytes. Reject line framing injection before writes.
+- COMPOSITION / GAP. A read-only mapping does not freeze the server.
+  Require an explicit unsafe trust boundary for the private peer.
+  The server must never change the bytes while a callback runs, even
+  on timeout. Borrowed bytes cannot escape the callback. Write the ACK
+  only on normal return. On a panic, I/O error or bad frame, disconnect
+  and refuse reuse. No speculative output or automatic write retry.
+- COMPOSITION / GAP. Validate inline, mapped, oversized and batch
+  responses, pointer reuse, absent ACK on panic, truncated frames,
+  recovery and compile-time lifetime rejection. Measure all payload
+  bytes against a reused ordinary socket client on identical SQL.
+
+Test entry points are ha::shared::client::tests and the failover
+replies module. Confirm the public borrow contract using rustdoc and
+compile the usage example against the actual release library. The
+ignored comparison rotates two warm sessions, checks complete UTF-8
+results and times query receipt through consumption and ACK.
+
+#### Gap Registry after M39ab5e
+
+- COMPOSITION / HAVE. Scoped borrowed replies for trusted local Rust
+  clients, bounded fallback, ACK and disconnect handling. Measured
+  96 of 96 wins for large replies with byte-for-byte validation.
+- COMPOSITION / PARTIAL. The producer copies only finalized output.
+  Direct generation would expose rejected transaction bytes to an
+  already connected reader. Require private staging until publication.
+- NEW / GAP. Qualify untrusted clients and a process-wide budget for
+  mappings retained beyond disconnect. Memory bandwidth, placement
+  across physical NUMA nodes and device variability remain open.

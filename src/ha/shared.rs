@@ -1,5 +1,7 @@
 //! Linux per-connection reply slot. Never expose table pages, speculative
 //! execution, or the worker pool. Only the server has a writable mapping.
+mod client;
+pub use client::{SharedClient, SharedReply};
 mod rights;
 #[cfg(test)]
 mod tests;
@@ -156,18 +158,21 @@ impl Slot {
         Ok(true)
     }
 
-    fn output(&self, bytes: u64, fd: RawFd) -> io::Result<()> {
+    fn checked_size(&self, bytes: u64) -> io::Result<usize> {
         if !(MIN_BYTES as u64..=self.size as u64).contains(&bytes) {
             return Err(io::Error::other("invalid shared reply size"));
         }
+        Ok(bytes as usize)
+    }
+
+    fn output(&self, bytes: u64, fd: RawFd) -> io::Result<()> {
+        let bytes = self.checked_size(bytes)?;
         let mut offset = 0;
-        while offset < bytes as usize {
+        while offset < bytes {
             // SAFETY: the size is sealed and the range is inside the live
             // mapping. Let write(2) read it without forming a Rust reference
             // to bytes an external process could change.
-            let n = unsafe {
-                libc::write(fd, self.address.add(offset).cast(), bytes as usize - offset)
-            };
+            let n = unsafe { libc::write(fd, self.address.add(offset).cast(), bytes - offset) };
             if n < 0 {
                 let error = io::Error::last_os_error();
                 if error.kind() == io::ErrorKind::Interrupted {
@@ -193,6 +198,10 @@ impl Slot {
         self.output(bytes, out.as_raw_fd())?;
         writeln!(out)?;
         out.flush()?;
+        Self::acknowledge(socket)
+    }
+
+    fn acknowledge(socket: &mut UnixStream) -> io::Result<()> {
         socket.write_all(&[ACK])
     }
 }

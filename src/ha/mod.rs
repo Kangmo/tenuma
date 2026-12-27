@@ -6,6 +6,7 @@ mod shared;
 mod wire;
 mod writers;
 pub use backup::copy_snapshot;
+pub use shared::{SharedClient, SharedReply};
 pub use wire::{connect, connect_batch, connect_shared};
 mod storage;
 mod transaction;
