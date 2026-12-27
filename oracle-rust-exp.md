@@ -610,3 +610,10 @@ Clearing one bitmap word was much cheaper than resetting 64 references.
 Updating that word for every dense cell cost more than the saved writes.
 Visiting only set bits helped sparse rows on both CPUs. Time reset,
 population and consumption together before picking a representation.
+
+A producer with a writable mapping received EBUSY when sealing against
+all writes. Unmapping it first worked for immutable replies but repeated
+file creation and mapping cost more than the stream. Future-write seals
+let an established producer keep writing, and the receiver saw those
+writes before notification. Publish only session-authorized results and
+require completion before slot reuse. Check seals before trusting size.

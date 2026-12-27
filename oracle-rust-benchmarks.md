@@ -1733,3 +1733,63 @@ Repeated 15-pair checks against 8eb7775 at size 1,024 on CPUs 2 and
 +4.70% warm, −1.60% and −2.74% for ordered first and −6.17% and
 −5.22% for UPDATE. Faster mixed throughput does not imply faster wide
 results. See I15 and I16 for the older controls.
+
+## Local shared memory handoff experiment, 2026-12-27
+
+M39ab5a measured the transport separately, between two Linux processes.
+The producer on CPU 2 alternated the two verified reply files, truncated
+or repeated to the indicated byte count. The receiver ran on CPU 3
+(shared last-level cache) or CPU 44 (separate cache, same NUMA node).
+The isolated Python socketpair probe used sendmsg with an eight-byte
+header and one contiguous body, receiving into a reused bytearray.
+The per-reply alternative copied into a new memfd, unmapped the writer,
+sealed against writes and resizing, sent one descriptor, checked and
+mapped it read-only, then closed it. The reusable alternative sent one
+descriptor at setup and copied each completed result into the same
+single slot. The next request acknowledged the last read. The receiver
+computed CRC32 over every byte in every arm and checked exact contents
+in the warmup. No query execution or printing was timed.
+
+Median microseconds per round trip across 11 alternating rounds, 12–350
+requests per round. Setup is a separate one-time sample for the reusable
+mapping, measured from receiver readiness through descriptor validation
+and mapping. The sender could already be starting setup by that point.
+
+| Client CPU | Bytes | Stream | Sealed per reply | Reused | Reusable setup |
+|---:|---:|---:|---:|---:|---:|
+| 3 | 64 | 18.0 | 60.02 | 16.01 | 483.1 |
+| 3 | 4096 | 20.54 | 60.98 | 16.91 | 272.3 |
+| 3 | 16384 | 24.51 | 77.03 | 20.13 | 270.0 |
+| 3 | 65536 | 41.14 | 135.49 | 31.69 | 305.7 |
+| 3 | 186687 | 76.46 | 268.88 | 58.27 | 382.6 |
+| 3 | 524288 | 213.72 | 735.74 | 143.94 | 595.2 |
+| 3 | 1493496 | 626.74 | 2014.67 | 369.45 | 1524.5 |
+| 3 | 4194304 | 1580.15 | 5191.23 | 1093.09 | 3874.6 |
+| 44 | 64 | 21.19 | 64.68 | 19.0 | 344.8 |
+| 44 | 4096 | 24.36 | 66.82 | 20.38 | 302.0 |
+| 44 | 16384 | 29.83 | 84.02 | 24.91 | 323.6 |
+| 44 | 65536 | 50.73 | 150.71 | 41.73 | 347.6 |
+| 44 | 186687 | 92.44 | 308.34 | 81.97 | 441.4 |
+| 44 | 524288 | 222.68 | 748.62 | 195.26 | 689.2 |
+| 44 | 1493496 | 632.51 | 1979.16 | 518.05 | 1442.8 |
+| 44 | 4194304 | 1870.09 | 5631.72 | 1459.22 | 3436.9 |
+
+For the 186,687-byte fixture, a warm mapping cut latency by 23.8% on
+CPU 3 and 11.3% on CPU 44. The observed setup divided by per-call savings
+was about 21 and 42 calls respectively. Per-reply sealing lost at every
+size. This is a transport feasibility check. The Python call overhead,
+single contiguous block, implicit acknowledgement and absence of stdout
+limit extrapolation to the Rust server. Retest its actual client path.
+
+The [Linux seal rules](https://man7.org/linux/man-pages/man2/F_ADD_SEALS.2const.html)
+let an existing writable mapping survive F_SEAL_FUTURE_WRITE. An
+interactive write from the producer was visible to the recipient before
+any notification. A reusable slot must receive only finalized replies
+authorized for that session, after the transaction service returns.
+Sharing table pages, the worker pool or speculative query output would
+expose unrelated or discarded data. Client write, resize and writable
+mapping attempts failed. The receiver rejected missing, extra, unsealed
+and wrong-length descriptors without a descriptor leak. Killing either
+process before or after transfer demonstrated EOF and the continuing
+validity of mappings already received. A descriptor alone never proves
+a transaction committed.

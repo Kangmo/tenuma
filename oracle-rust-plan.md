@@ -831,3 +831,23 @@ M39ab3 GAP includes I15 and I16, contiguous access, worker placement
 and ownership-based synchronization. M39ab5 GAP includes the local
 transport comparison and a safe publication protocol. M39ac cold index
 costs, M40d2 memory limits and production qualification remain open.
+
+#### M39ab5a — Measure local process handoff before choosing a protocol
+
+- EXISTS / HAVE. Use the checked reply bytes from the prepared workload
+  and the existing local stream framing. Test a single contiguous body
+  first, with a reused client buffer, blocking partial reads and no join.
+- COMPOSITION / GAP. In an isolated Linux harness transfer an immutable
+  sealed file per reply and a session mapping with one outstanding
+  message. Keep descriptors on Unix sockets and check their count, seals,
+  lengths and mutability. Try the client writing, shrinking or growing.
+  Check death before and after publication. No production protocol change.
+- NEW / GAP. Measure alternating payloads and sizes including short
+  replies, a complete verified batch and larger aggregates. Include
+  producer copy, acknowledgement, every client byte and all per-reply
+  setup in the timing. Report session setup separately. Compare workers
+  sharing a cache and on distinct caches. Exclude SQL execution.
+
+M39ab5a COMPOSITION / HAVE for the transport experiment. Reuse reduced
+warm latency, and a fresh sealed file never won. M39ab5b GAP for a native
+opt-in session with explicit completion, resource limits and live tests.
