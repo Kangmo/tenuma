@@ -1475,3 +1475,20 @@ issue found. The historical update and formatting controls remain open.
   No new unsafe operations, pointer arithmetic or storage format changes.
   A long or stuck writer can still delay later writers. Socket timeouts
   do not cancel execution.
+
+### 2198133 post-commit review
+
+Reindexed src and tests. Traced 29 entry points including writer
+admission, drop, both session paths, completion, publication, the mixed
+client fixture and the retry-aware durable oracle. The graph associated
+unrelated map, collect and drop methods with Option, iterators and
+guards. Checked the actual calls manually, including VecDeque ordering,
+OnceLock handoff, worker reservations, statement errors, file lock
+failure and the Reader/Writer generation boundary. A queued writer
+enters the committed snapshot only after handoff. The explicit path
+keeps its original base. No wait on client input or output occurs in
+the protected scope. The test harness retries only definite conflicts,
+then checks every sample to reject even one such retry. No additional
+correctness defect found. Admission does not cancel queued writes on
+disconnect. Documented the live probe and the remaining latency and
+storage work.
