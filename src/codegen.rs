@@ -293,6 +293,7 @@ pub(crate) struct Prepared {
     compiled: Arc<Code>,
     result_type: NumType,
     frame: Vec<f64>,
+    slots: Vec<Option<usize>>,
 }
 
 impl Prepared {
@@ -300,23 +301,28 @@ impl Prepared {
         let result_type = codegen_type(expr)?;
         let compiled = lookup_compiled(expr)?;
         let frame = Vec::with_capacity(compiled.variables.len());
-        Some(Self { compiled, result_type, frame })
+        Some(Self { compiled, result_type, frame, slots: Vec::new() })
+    }
+
+    pub(crate) fn bind(&mut self, row: &RowCtx) {
+        self.slots = self.compiled.variables.iter().map(|name| row.slot(name)).collect();
     }
 
     pub(crate) fn run(&mut self, row: &RowCtx) -> Option<Value> {
         let compiled = &self.compiled;
         let frame = &mut self.frame;
         frame.clear();
-        for name in &compiled.variables {
-            let value = if name.eq_ignore_ascii_case("ROWNUM") {
-                if row.rownum > 0 { Some(Value::Int(row.rownum)) } else { None }
-            } else {
-                row.lookup(name)
-            }?;
-            frame.push(match value {
-                Value::Int(n) => n as f64,
-                Value::Float(f) => f,
-                Value::Bool(b) => if b { 1.0 } else { 0.0 },
+        for (i, name) in compiled.variables.iter().enumerate() {
+            if name.eq_ignore_ascii_case("ROWNUM") {
+                if row.rownum <= 0 { return None; }
+                frame.push(row.rownum as f64);
+                continue;
+            }
+            let slot = self.slots.get(i).copied().unwrap_or_else(|| row.slot(name))?;
+            frame.push(match row.vals.get(slot)? {
+                Value::Int(n) => *n as f64,
+                Value::Float(f) => *f,
+                Value::Bool(b) => if *b { 1.0 } else { 0.0 },
                 _ => return None,
             });
         }

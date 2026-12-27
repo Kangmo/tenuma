@@ -55,6 +55,12 @@ Use `--numa auto|off|interleave|node:N` or set `ORACLE_NUMA` for the server, loc
 
 Size RAM for the entire database, query intermediates and snapshots. The engine has no spill path, admission control or page locking. The OS can still swap. Placement applies to new pages on the calling thread and its future workers. It does not migrate existing allocations or parallelize SQL.
 
+## Resident SQL execution
+
+Scans bind column positions once per operator. Simple predicates compare borrowed cells. Projections copy just their outputs and ordinary COUNT, SUM, AVG, MIN and MAX can accumulate directly from the scan. Large numeric IN lists use a hash table. Eligible USING joins carry only referenced columns and can reject rows before the next inner join. Queries requiring complete inputs, including windows and grouping sets, keep their materializing paths.
+
+For eligible numeric equality predicates on tables with at least 64 rows, each store or HA session builds up to eight temporary hash indexes on demand. The first probe pays for the build. Each index stores row positions and checks table identity before reuse. Appends extend existing indexes, changes to indexed keys invalidate them, and updates to other columns preserve them. Indexes are rebuilt as needed after restart. Budget additional RAM per client for these indexes, especially on high-cardinality columns. CREATE INDEX still represents metadata in this SQL subset.
+
 ## Embedding and verification
 
 Call `oracle_rust::numa::configure("auto")?` before building a `Store::memory()` and pass it to `sql::run_sql_with`. For explicit transactions use `Store::begin`, `commit` and `rollback`. Snapshots share tables and copy a touched table on its first write. `sql::run_sql` uses a thread-local memory session. `Store::new(path)` plus `load()` retains the file-backed API. The public table vector now contains Arc handles. Use `Db::table_mut` for copy-on-write access.

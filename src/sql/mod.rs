@@ -2,6 +2,7 @@ pub mod ast;
 pub mod lexer;
 pub mod parser;
 pub mod plsql;
+pub(crate) mod reduce;
 
 // sql/mod.rs — SQL execution over the from-scratch store.
 //
@@ -32,6 +33,9 @@ impl<'a, 'b> RowCtx<'a, 'b> {
         RowCtx { cols, vals, tables, rownum: 0 }
     }
     pub fn lookup(&self, name: &str) -> Option<Value> {
+        self.slot(name).and_then(|i| self.vals.get(i)).cloned()
+    }
+    pub(crate) fn slot(&self, name: &str) -> Option<usize> {
         // Oracle resolves unquoted identifiers case-insensitively. A qualified
         // T.C reference prefers the owning table, then falls back to the bare column.
         if let Some(dot) = name.rfind('.') {
@@ -40,12 +44,11 @@ impl<'a, 'b> RowCtx<'a, 'b> {
                 self.tables.get(i).map(|x| x.eq_ignore_ascii_case(t)).unwrap_or(false)
                     && self.cols[i].name.eq_ignore_ascii_case(c)
             }) {
-                return self.vals.get(i).cloned();
+                return Some(i);
             }
         }
         let bare = name.rsplit('.').next().unwrap_or(name);
         self.cols.iter().position(|c| c.name.eq_ignore_ascii_case(bare))
-            .and_then(|i| self.vals.get(i)).cloned()
     }
 }
 
@@ -78,6 +81,7 @@ pub fn cmp_val(a: &Value, b: &Value) -> std::cmp::Ordering {
     use std::cmp::Ordering::*;
     match (a, b) {
         (Value::Int(x), Value::Int(y)) => x.cmp(y),
+        (Value::Text(x), Value::Text(y)) => x.cmp(y),
         (Value::Float(x), Value::Float(y)) => x.partial_cmp(y).unwrap_or(Equal),
         (Value::Int(x), Value::Float(y)) => (*x as f64).partial_cmp(y).unwrap_or(Equal),
         (Value::Float(x), Value::Int(y)) => x.partial_cmp(&(*y as f64)).unwrap_or(Equal),
@@ -177,11 +181,23 @@ pub(crate) fn eval_un(op: &str, v: Value) -> Value {
     }
 }
 
+pub(crate) fn comparison(op: &str) -> Option<fn(std::cmp::Ordering) -> bool> {
+    use std::cmp::Ordering;
+    Some(match op {
+        "=" => Ordering::is_eq,
+        "<>" => Ordering::is_ne,
+        "<" => Ordering::is_lt,
+        ">" => Ordering::is_gt,
+        "<=" => Ordering::is_le,
+        ">=" => Ordering::is_ge,
+        _ => return None,
+    })
+}
+
 /// Binary operator application with Oracle-style NULL propagation.
 /// `||` treats NULL as the empty string; comparisons and arithmetic yield
 /// UNKNOWN (Null) when an operand is NULL; AND/OR follow three-valued rules.
 pub fn eval_bin(op: &str, l: Value, r: Value) -> Value {
-    use std::cmp::Ordering;
     match op {
         "and" => {
             let lf = matches!(l, Value::Bool(false)) || matches!(l, Value::Int(0));
@@ -230,13 +246,7 @@ pub fn eval_bin(op: &str, l: Value, r: Value) -> Value {
         ("/", Value::Float(a), Value::Float(b)) => Value::Float(a / b),
         ("/", Value::Int(a), Value::Float(b)) if *b != 0.0 => Value::Float(*a as f64 / b),
         ("/", Value::Float(a), Value::Int(b)) if *b != 0 => Value::Float(a / *b as f64),
-        ("=", a, b) => Value::Bool(cmp_val(a, b) == Ordering::Equal),
-        ("<>", a, b) => Value::Bool(cmp_val(a, b) != Ordering::Equal),
-        (">", a, b) => Value::Bool(cmp_val(a, b) == Ordering::Greater),
-        ("<", a, b) => Value::Bool(cmp_val(a, b) == Ordering::Less),
-        (">=", a, b) => Value::Bool(cmp_val(a, b) != Ordering::Less),
-        ("<=", a, b) => Value::Bool(cmp_val(a, b) != Ordering::Greater),
-        _ => Value::Null,
+        (_, a, b) => comparison(op).map_or(Value::Null, |test| Value::Bool(test(cmp_val(a, b)))),
     }
 }
 
@@ -728,6 +738,14 @@ pub fn eval_agg(name: &str, args: &[Expr], distinct: bool, rows: &[Vec<Value>], 
         return Value::Text(values.join(""));
     }
     if args.is_empty() { return Value::Null; }
+    if let Some(kind) = reduce::Kind::parse(name) {
+        let mut state = reduce::Accumulator::new(kind, distinct);
+        let mut argument = PreparedExpr::new(&args[0]);
+        for row in rows {
+            state.push(argument.evaluate(&RowCtx::new(cols, row, tables)));
+        }
+        return state.finish();
+    }
     // Non-NULL values of the argument, deduplicated when DISTINCT.
     let mut values: Vec<Value> = rows.iter().map(|r| cell(r, &args[0])).filter(|v| !v.is_null()).collect();
     if distinct {
@@ -735,23 +753,6 @@ pub fn eval_agg(name: &str, args: &[Expr], distinct: bool, rows: &[Vec<Value>], 
         values.retain(|v| seen.insert(v.to_text()));
     }
     match name {
-        "COUNT" => Value::Int(values.len() as i64),
-        "SUM" | "AVG" => {
-            let mut si = 0i64; let mut sf = 0f64; let mut all_int = true;
-            for v in &values {
-                match v { Value::Int(x) => si += x, Value::Float(x) => { sf += x; all_int = false; } _ => {} }
-            }
-            if values.is_empty() { return Value::Null; }
-            if name == "AVG" { Value::Float((sf + si as f64) / values.len() as f64) }
-            else if all_int { Value::Int(si) } else { Value::Float(sf + si as f64) }
-        }
-        "MIN" | "MAX" => values.iter().fold(None::<Value>, |best, v| match best {
-            None => Some(v.clone()),
-            Some(b) => {
-                let take = if name == "MIN" { cmp_val(v, &b) == std::cmp::Ordering::Less } else { cmp_val(v, &b) == std::cmp::Ordering::Greater };
-                Some(if take { v.clone() } else { b })
-            }
-        }).unwrap_or(Value::Null),
         "MEDIAN" => {
             let mut nums: Vec<f64> = values.iter().filter_map(|v| match v {
                 Value::Int(x) => Some(*x as f64), Value::Float(x) => Some(*x), _ => None }).collect();
@@ -922,22 +923,35 @@ pub(crate) fn cast_value(v: &Value, ty: &str) -> Value {
 
 /// Prepare once per operator. A NULL or text row can still select the
 /// interpreter even when numeric rows in the same scan use native code.
-pub(crate) struct Predicate {
+pub(crate) struct PreparedExpr {
     native: Option<crate::codegen::Prepared>,
     fallback: mlir::expr::Program,
+    scratch: Vec<Value>,
+    bound: bool,
 }
 
-impl Predicate {
+impl PreparedExpr {
     pub(crate) fn new(expr: &Expr) -> Self {
         Self {
             native: crate::codegen::Prepared::new(expr),
             fallback: mlir::expr::lower(expr),
+            scratch: Vec::new(),
+            bound: false,
         }
     }
 
+    pub(crate) fn evaluate(&mut self, row: &RowCtx) -> Value {
+        if !self.bound {
+            if let Some(native) = &mut self.native { native.bind(row); }
+            self.fallback.bind(row);
+            self.bound = true;
+        }
+        self.native.as_mut().and_then(|native| native.run(row))
+            .unwrap_or_else(|| mlir::expr::run_in(&self.fallback, row, &mut self.scratch))
+    }
+
     pub(crate) fn matches(&mut self, row: &RowCtx) -> bool {
-        let result = self.native.as_mut().and_then(|native| native.run(row));
-        truthy(result.unwrap_or_else(|| mlir::expr::run(&self.fallback, row)))
+        truthy(self.evaluate(row))
     }
 }
 
@@ -1053,7 +1067,7 @@ fn exec_insert_select(table: &str, cols: &[String], query: &Statement, store: &m
         new_rows.push(full);
     }
     let inserted = new_rows.len();
-    if let Some(tb) = store.db.table_mut(table) { tb.rows.extend(new_rows); }
+    store.append_rows(table, new_rows);
     if let Err(e) = store.finish_statement() { return storage_error(e); }
     format!("{} row{} inserted", inserted, if inserted == 1 { "" } else { "s" })
 }
@@ -1321,7 +1335,7 @@ fn insert_values<'a>(
         new_rows.push(full);
     }
     let start = target.rows.len();
-    store.db.table_mut(table).unwrap().rows.extend(new_rows);
+    store.append_rows(table, new_rows);
     store.finish_statement().map_err(storage_error)?;
     Ok(&store.db.table(table).unwrap().rows[start..])
 }
@@ -1391,7 +1405,7 @@ fn exec_insert_multi(first: bool, branches: &[crate::sql::ast::InsertMultiBranch
         }
     }
     for (name, staged) in pending {
-        if let Some(tb) = store.db.table_mut(&name) { tb.rows.extend(staged); }
+        store.append_rows(&name, staged);
     }
     if let Err(e) = store.finish_statement() { return storage_error(e); }
     format!("{} row{} inserted", total, if total == 1 { "" } else { "s" })
@@ -1659,10 +1673,12 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
             mlir::format_result(&lc, &rows)
         }
         Statement::Update(table, assigns, cond) => {
+            let hits = store.candidates(table, cond.as_ref());
             let target = match store.db.table(table) { Some(t) => t, None => return format!("ORA-00942: table or view does not exist ({})", table) };
-            let mut predicate = cond.as_ref().map(Predicate::new);
+            let mut predicate = cond.as_ref().map(PreparedExpr::new);
             let mut changes = std::collections::HashMap::new();
-            for (index, row) in target.rows.iter().enumerate() {
+            for index in crate::store::positions(target.rows.len(), hits.as_deref()) {
+                let row = &target.rows[index];
                 let context = RowCtx::new(&target.cols, row, &[]);
                 if predicate.as_mut().is_some_and(|p| !p.matches(&context)) { continue; }
                 let mut candidate = row.clone();
@@ -1682,8 +1698,7 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
             }
             let n = changes.len();
             if n != 0 {
-                let target = store.db.table_mut(table).unwrap();
-                for (index, row) in changes { target.rows[index] = row; }
+                store.replace_rows(table, changes);
             }
             if let Err(e) = store.finish_statement() { return storage_error(e); }
             format!("{} row{} updated", n, if n == 1 { "" } else { "s" })
@@ -1691,7 +1706,7 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
         Statement::Delete(table, cond) => {
             let mut n = 0;
             if let Some(tb) = store.db.table_mut(table) {
-                let mut predicate = cond.as_ref().map(Predicate::new);
+                let mut predicate = cond.as_ref().map(PreparedExpr::new);
                 let before = tb.rows.len();
                 tb.rows.retain(|r| predicate.as_mut().is_some_and(|p| {
                     !p.matches(&RowCtx::new(&tb.cols, r, &[]))

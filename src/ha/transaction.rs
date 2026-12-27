@@ -1,6 +1,6 @@
 use super::{Engine, Snapshot, State};
 use crate::sql::{self, ast::Statement, lexer::Lexer, parser::Parser};
-use crate::store::Store;
+use crate::store::{Lookups, Store};
 
 struct Transaction {
     base: u64,
@@ -11,9 +11,10 @@ struct Transaction {
 }
 
 impl Transaction {
-    fn new(snapshot: &Snapshot) -> Self {
+    fn new(snapshot: &Snapshot, lookups: &mut Lookups) -> Self {
         let mut store = Store::memory();
         store.db = snapshot.state.db.clone();
+        store.lookups = std::mem::take(lookups);
         Self {
             base: snapshot.generation,
             store,
@@ -64,7 +65,8 @@ impl Transaction {
         Ok(reply)
     }
 
-    fn finish(self, engine: &Engine) -> Result<(), String> {
+    fn finish(self, engine: &Engine, lookups: &mut Lookups) -> Result<(), String> {
+        *lookups = self.store.lookups;
         if !self.dirty {
             return Ok(());
         }
@@ -90,6 +92,9 @@ impl Transaction {
 
 #[derive(Default)]
 pub(super) struct Session {
+    // Only positions and weak handles cross transaction boundaries. A
+    // different committed table version cannot match a previous lookup.
+    lookups: Lookups,
     transaction: Option<Transaction>,
     aborted: bool,
 }
@@ -119,7 +124,7 @@ impl Session {
             if self.transaction.is_some() {
                 return "ORA-01453: transaction already active".into();
             }
-            self.transaction = Some(Transaction::new(&engine.snapshot()));
+            self.transaction = Some(Transaction::new(&engine.snapshot(), &mut self.lookups));
             return "Begin".into();
         }
 
@@ -127,11 +132,15 @@ impl Session {
         let mut tx = self
             .transaction
             .take()
-            .unwrap_or_else(|| Transaction::new(&engine.snapshot()));
+            .unwrap_or_else(|| Transaction::new(&engine.snapshot(), &mut self.lookups));
         sql::plsql::restore_routine_names(&tx.store.db.routines);
         let stmt = Parser::new(Lexer::new(line).tokens()).parse();
         match stmt {
-            Statement::Commit => return tx.finish(engine).map_or_else(|e| e, |_| "Commit".into()),
+            Statement::Commit => {
+                return tx
+                    .finish(engine, &mut self.lookups)
+                    .map_or_else(|e| e, |_| "Commit".into())
+            }
             Statement::Rollback => return "Rollback".into(),
             Statement::Savepoint(_) | Statement::RollbackTo(_) if !explicit => {
                 return "ORA-01086: start a transaction first".into();
@@ -147,7 +156,9 @@ impl Session {
                 self.transaction = Some(tx);
                 reply
             }
-            Ok(reply) => tx.finish(engine).map_or_else(|e| e, |_| reply),
+            Ok(reply) => tx
+                .finish(engine, &mut self.lookups)
+                .map_or_else(|e| e, |_| reply),
         }
     }
 }

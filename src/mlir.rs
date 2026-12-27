@@ -13,6 +13,8 @@
 
 pub mod expr;
 mod join;
+mod resident;
+mod filter;
 
 use crate::sql as sqlmod;
 use crate::sql::ast::{Column, ColTy, Expr, JoinSpec, Statement, Table, TableConstraints, Value};
@@ -80,39 +82,21 @@ pub fn execute_ops(store: &mut Store, ops: &mut Vec<Op>) -> RunResult {
                     current = vec![vec![Value::Text("X".into())]];
                     col_defs = vec![Column { name: "DUMMY".into(), ty: ColTy::Text, len: 1, ..Default::default() }];
                     tables = vec!["DUAL".into()];
-                } else if let Some(t) = store.db.table(&op.table) {
-                    col_defs = t.cols.clone();
-                    tables = vec![op.table; t.cols.len()];
-                    // Fuse WHERE with the resident scan. Reject rows before
-                    // materializing them and retain original ROWNUM positions.
-                    let mut predicate = pipeline.next_if(|op| op.kind == OpKind::Filter)
-                        .and_then(|op| op.condition.as_ref().map(sqlmod::Predicate::new));
-                    let count = pipeline.next_if(counts_all_rows).is_some();
-                    if count && predicate.is_none() {
-                        current = vec![vec![Value::Int(t.rows.len() as i64)]];
-                        rownums = vec![1];
+                } else {
+                    let filter = pipeline.next_if(|op| op.kind == OpKind::Filter);
+                    let condition = filter.as_ref().and_then(|f| f.condition.as_ref());
+                    let hits = store.candidates(&op.table, condition);
+                    if let Some(table) = store.db.table(&op.table) {
+                        col_defs = table.cols.clone();
+                        tables = vec![op.table; table.cols.len()];
+                        let consumed;
+                        (current, rownums, consumed) = resident::scan(
+                            table, &tables, hits.as_deref(), condition, pipeline.peek(),
+                        );
+                        if consumed { pipeline.next(); }
                         continue;
                     }
                     current.clear();
-                    rownums.clear();
-                    let mut matched = 0i64;
-                    for (i, row) in t.rows.iter().enumerate() {
-                        let mut ctx = sqlmod::RowCtx::new(&col_defs, row, &tables);
-                        ctx.rownum = i as i64 + 1;
-                        if predicate.as_mut().is_some_and(|p| !p.matches(&ctx)) { continue; }
-                        matched += 1;
-                        if !count {
-                            current.push(row.clone());
-                            rownums.push(ctx.rownum);
-                        }
-                    }
-                    if count {
-                        current.push(vec![Value::Int(matched)]);
-                        rownums.push(1);
-                    }
-                    continue;
-                } else {
-                    current = vec![];
                 }
                 rownums = (1..=current.len() as i64).collect();
             }
@@ -126,7 +110,7 @@ pub fn execute_ops(store: &mut Store, ops: &mut Vec<Op>) -> RunResult {
             OpKind::Filter => {
                 let mut kept = Vec::new();
                 let mut kept_rownums = Vec::new();
-                let mut predicate = op.condition.as_ref().map(sqlmod::Predicate::new);
+                let mut predicate = op.condition.as_ref().map(sqlmod::PreparedExpr::new);
                 for (idx, r) in current.into_iter().enumerate() {
                     let mut ctx = sqlmod::RowCtx::new(&col_defs, &r, &tables);
                     ctx.rownum = idx as i64 + 1;
@@ -146,6 +130,15 @@ pub fn execute_ops(store: &mut Store, ops: &mut Vec<Op>) -> RunResult {
                 }).collect();
             }
             OpKind::GroupBy => {
+                if let Some(mut groups) = resident::Groups::prepare(&op) {
+                    for row in &current {
+                        groups.push(&sqlmod::RowCtx::new(&col_defs, row, &tables));
+                    }
+                    current = groups.finish(&sqlmod::RowCtx::new(&col_defs, &[], &tables));
+                    col_defs.clear();
+                    tables.clear();
+                    continue;
+                }
                 if !op.group_sets.is_empty() {
                     // One pass per grouping set; columns outside the active
                     // set evaluate to NULL and GROUPING() reports 1 for them.
@@ -280,6 +273,14 @@ fn resolve_col(col_defs: &[Column], tabs: &[String], want_table: &str, want_col:
 /// Scan the primary table (or DUAL) and apply each join spec in order,
 /// producing combined rows plus qualified column defs.
 pub(crate) fn build_base(store: &Store, tables: &[String], joins: &[JoinSpec]) -> Result<(Vec<Vec<Value>>, Vec<Column>, Vec<String>), String> {
+    build_projected_base(store, tables, joins, None, None)
+}
+
+fn build_projected_base(
+    store: &Store, tables: &[String], joins: &[JoinSpec],
+    required: Option<&std::collections::HashSet<String>>,
+    early: Option<&Expr>,
+) -> Result<(Vec<Vec<Value>>, Vec<Column>, Vec<String>), String> {
     let primary = tables.first().cloned().unwrap_or_else(|| "DUAL".to_string());
     let (mut rows, mut col_defs, mut tabs): (Vec<Vec<Value>>, Vec<Column>, Vec<String>) =
         if primary.eq_ignore_ascii_case("DUAL") && joins.is_empty() {
@@ -288,20 +289,34 @@ pub(crate) fn build_base(store: &Store, tables: &[String], joins: &[JoinSpec]) -
              vec!["DUAL".into()])
         } else {
             match store.db.table(&primary) {
+                Some(t) if required.is_some() => {
+                    let kept = join::columns(&t.cols, required);
+                    let columns = kept.iter().map(|&i| t.cols[i].clone()).collect();
+                    let rows = t.rows.iter().map(|row| kept.iter().map(|&i| row.get(i)
+                        .cloned().unwrap_or(Value::Null)).collect()).collect();
+                    (rows, columns, vec![primary.clone(); kept.len()])
+                }
                 Some(t) => (t.rows.clone(), t.cols.clone(), vec![primary.clone(); t.cols.len()]),
                 None => return Err(format!("ORA-00942: table or view does not exist ({})", primary)),
             }
         };
     for spec in joins {
+        // Reduce the left input before multiplying it by matching right rows.
+        // The full WHERE still runs after the last join.
+        let schema = sqlmod::RowCtx::new(&col_defs, &[], &tabs);
+        if let Some(test) = early.and_then(|e| filter::Filter::bind(e, &schema, true)) {
+            rows.retain(|row| test.matches(row));
+        }
         let rhs_name = spec.rhs_table.clone();
         let rt = store.db.table(&rhs_name)
             .ok_or_else(|| format!("ORA-00942: table or view does not exist ({})", rhs_name))?;
         let left_w = col_defs.len();
         // Combined definitions for evaluating a general ON expression.
+        let kept = join::columns(&rt.cols, required);
         let mut combined_defs = col_defs.clone();
-        combined_defs.extend(rt.cols.iter().cloned());
+        combined_defs.extend(kept.iter().map(|&i| rt.cols[i].clone()));
         let mut combined_tabs = tabs.clone();
-        combined_tabs.extend(std::iter::repeat(rhs_name.clone()).take(rt.cols.len()));
+        combined_tabs.extend(std::iter::repeat(rhs_name.clone()).take(kept.len()));
         let lhs_idx = if spec.on_expr.is_some() || spec.lhs_col.is_empty() { None } else { Some(resolve_col(&col_defs, &tabs, &spec.lhs_table, &spec.lhs_col)?) };
         let rhs_idx = if spec.on_expr.is_some() || spec.rhs_col.is_empty() { None } else {
             Some(rt.cols.iter().position(|c| c.name.eq_ignore_ascii_case(&spec.rhs_col))
@@ -332,9 +347,9 @@ pub(crate) fn build_base(store: &Store, tables: &[String], joins: &[JoinSpec]) -
                     matches!((lrow.get(a), rrow.get(b)), (Some(x), Some(y))
                         if !x.is_null() && !y.is_null() && sqlmod::cmp_val(x,y).is_eq())
                 }) { return; }
-                let mut row = Vec::with_capacity(lrow.len() + rrow.len());
+                let mut row = Vec::with_capacity(lrow.len() + kept.len());
                 row.extend_from_slice(lrow);
-                row.extend_from_slice(rrow);
+                row.extend(kept.iter().map(|&i| rrow.get(i).cloned().unwrap_or(Value::Null)));
                 if let Some(on) = &spec.on_expr {
                     let ctx = sqlmod::RowCtx::new(&combined_defs, &row, &combined_tabs);
                     if !sqlmod::truthy_expr(on, &ctx) { return; }
@@ -350,7 +365,7 @@ pub(crate) fn build_base(store: &Store, tables: &[String], joins: &[JoinSpec]) -
             }
             if !matched && (spec.kind == "LEFT" || spec.kind == "FULL" || spec.kind == "NATURAL_LEFT" || spec.kind == "NATURAL_FULL") {
                 let mut row = lrow.clone();
-                row.extend(std::iter::repeat(Value::Null).take(rt.cols.len()));
+                row.extend(std::iter::repeat(Value::Null).take(kept.len()));
                 next.push(row);
             }
         }
@@ -358,7 +373,7 @@ pub(crate) fn build_base(store: &Store, tables: &[String], joins: &[JoinSpec]) -
             for (ri, rrow) in rt.rows.iter().enumerate() {
                 if !right_used[ri] {
                     let mut row = vec![Value::Null; left_w];
-                    row.extend(rrow.iter().cloned());
+                    row.extend(kept.iter().map(|&i| rrow.get(i).cloned().unwrap_or(Value::Null)));
                     next.push(row);
                 }
             }
@@ -840,7 +855,16 @@ pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, 
                         .ok_or_else(|| format!("ORA-00942: table or view does not exist ({name})"))?;
                     (Vec::new(), table.cols.clone(), vec![name.clone(); table.cols.len()])
                 } else {
-                    build_base(store, tables, joins)?
+                    let required = if !joins.is_empty() && connect_by.is_none()
+                        && grouping_sets.is_empty() && cols.len() == select_exprs.len()
+                        && !cols.iter().any(|name| name == "*" || name.ends_with(".*")) {
+                        join::required(joins, select_exprs.iter().chain(where_expr.iter())
+                            .chain(group_by.iter()).chain(having.iter()))
+                    } else { None };
+                    let early = where_expr.as_ref().filter(|_| sample.is_none()
+                        && joins.iter().all(|join| join.kind == "INNER")
+                        && required.as_ref().is_some_and(|names| !names.contains("ROWNUM")));
+                    build_projected_base(store, tables, joins, required.as_ref(), early)?
                 };
                 if let Some((percent, seed)) = sample {
                     // Deterministic LCG sampling (before WHERE, like Oracle).

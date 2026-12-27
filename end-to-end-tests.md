@@ -16,3 +16,4 @@ The CLI has usage and startup, a local SQL session (line input, results/errors, 
 - [x] TC-12 HA service and client startup, STATUS, explicit and automatic transactions, savepoints, rollback, constraint failures, snapshot consistency, conflicting commits and disconnect.
 - [x] TC-13 Primary kill during an open transaction, rejoin, failback, cold recovery, checksum fallback and refusal of unrecoverable data.
 - [x] TC-14 Docker HA pair on distinct nodes, live SQL, SIGKILL, restart and cold recovery.
+- [x] TC-15 Resident SQL allocation scaling, projection and streaming aggregate equivalence, large IN with NULL and mixed types, join payloads and indexed reads and writes through rollback, DDL and direct mutations.

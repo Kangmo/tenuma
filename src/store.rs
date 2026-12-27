@@ -1,4 +1,6 @@
 // store.rs — resident tables with optional JSON persistence.
+mod lookup;
+pub(crate) use lookup::Lookups;
 use crate::sql::ast::*;
 use std::fs;
 use std::path::PathBuf;
@@ -30,8 +32,7 @@ impl Db {
         current
     }
     pub fn table(&self, name: &str) -> Option<&Table> {
-        let resolved = self.resolve_name(name);
-        self.tables.iter().find(|t| t.name.eq_ignore_ascii_case(resolved)).map(Arc::as_ref)
+        self.version(name).map(Arc::as_ref)
     }
     pub fn table_mut(&mut self, name: &str) -> Option<&mut Table> {
         let resolved = self.resolve_name(name);
@@ -49,6 +50,7 @@ impl Db {
 
 #[derive(Default)]
 pub struct Store {
+    pub(crate) lookups: Lookups,
     pub db: Db,
     /// None means volatile. No path, file access or JSON codec in this mode.
     pub root: Option<PathBuf>,
@@ -415,4 +417,8 @@ impl Store {
             let _ = self.finish_statement();
         }
     }
+}
+
+pub(crate) fn positions(len: usize, hits: Option<&[usize]>) -> impl Iterator<Item=usize> + '_ {
+    (0..hits.map_or(len, <[usize]>::len)).map(move |i| hits.map_or(i, |positions| positions[i]))
 }

@@ -43,10 +43,7 @@ fn key(value: &Value) -> Option<Key<'_>> {
     // Numeric equality permits int/float comparisons and both signs of zero.
     // Large integers sharing an f64 bucket are rechecked by the caller.
     match value {
-        Value::Int(n) => Some(Key::Number((*n as f64).to_bits())),
-        Value::Float(n) if n.is_finite() => {
-            Some(Key::Number(if *n == 0.0 { 0 } else { n.to_bits() }))
-        }
+        Value::Int(_) | Value::Float(_) => value.numeric_key().map(Key::Number),
         Value::Text(s) => Some(Key::Text(s)),
         _ => None,
     }
@@ -131,4 +128,47 @@ mod tests {
         );
         assert!(Index::build(&left, &[vec![Value::Float(f64::NAN)]], (0, 0)).is_none());
     }
+}
+
+/// Columns required by a chain of USING joins, including columns that only
+/// feed later joins or filters. Opaque expressions require the full schema.
+pub(super) fn required<'a>(
+    joins: &[crate::sql::ast::JoinSpec],
+    expressions: impl Iterator<Item = &'a Expr>,
+) -> Option<std::collections::HashSet<String>> {
+    use super::expr::{lower, Instr};
+    let mut names = std::collections::HashSet::new();
+    for join in joins {
+        if join.on_expr.is_some() || join.lhs_col.is_empty() || join.kind.starts_with("NATURAL") {
+            return None;
+        }
+        names.insert(join.lhs_col.to_ascii_uppercase());
+        names.insert(join.rhs_col.to_ascii_uppercase());
+    }
+    for expr in expressions {
+        for instr in lower(expr).instrs {
+            match instr {
+                Instr::Col(name) => {
+                    names.insert(name.rsplit('.').next()?.to_ascii_uppercase());
+                }
+                Instr::Opaque(_) => return None,
+                _ => {}
+            }
+        }
+    }
+    Some(names)
+}
+
+pub(super) fn columns(
+    cols: &[Column],
+    required: Option<&std::collections::HashSet<String>>,
+) -> Vec<usize> {
+    cols.iter()
+        .enumerate()
+        .filter_map(|(index, col)| {
+            required
+                .is_none_or(|names| names.contains(&col.name.to_ascii_uppercase()))
+                .then_some(index)
+        })
+        .collect()
 }

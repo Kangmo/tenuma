@@ -71,3 +71,38 @@ fn fallback_and_composite_outer_preserve_rows() {
         );
     }
 }
+
+#[test]
+fn where_pushdown_keeps_owner_and_scan_positions() {
+    let mut db = fixture();
+    for (sql, expected) in [
+        (
+            "select w from l join r using(id) where v='a' and r.k=2",
+            vec!["p"],
+        ),
+        (
+            "select rownum,w from l join r using(id) where w='p'",
+            vec!["3.000000000000000 | p"],
+        ),
+        (
+            "select w from l join r using(id) where rownum=2 and v='a'",
+            vec!["y"],
+        ),
+        (
+            "select v,w from l left join r using(id) where w is null",
+            vec!["b | NULL", "c | NULL"],
+        ),
+        (
+            "select v,w from l join r using(id) where v='a' and w not in ('x',NULL)",
+            vec![],
+        ),
+    ] {
+        let result = run_sql_with(sql, &mut db);
+        assert!(result.contains("rows selected."), "{sql} {result}");
+        assert_eq!(
+            result.lines().skip(2).collect::<Vec<_>>(),
+            expected,
+            "{sql}"
+        );
+    }
+}

@@ -15,6 +15,8 @@ use crate::sql::{cast_value, cmp_val, eval_bin, eval_call, eval_un, like_match, 
 pub enum Instr {
     Const(Value),
     Col(String),
+    Slot(usize),
+    NumericIn { expr: usize, set: Box<NumericSet>, negated: bool },
     Bin { op: String, left: usize, right: usize },
     Un { op: String, inner: usize },
     Call { name: String, args: Vec<usize>, distinct: bool },
@@ -37,6 +39,56 @@ pub enum Instr {
 pub struct Program {
     pub instrs: Vec<Instr>,
     pub root: usize,
+}
+
+impl Program {
+    // A prepared program is local to one operator with a stable input schema.
+    pub(crate) fn bind(&mut self, row: &RowCtx) {
+        if self.instrs.iter().any(|i| matches!(i, Instr::Call {name, ..}
+            if matches!(name.as_str(), "NEXTVAL" | "CURRVAL"))) { return; }
+        for instr in &mut self.instrs {
+            if let Instr::Col(name) = instr {
+                if !name.eq_ignore_ascii_case("ROWNUM") {
+                    if let Some(index) = row.slot(name) { *instr = Instr::Slot(index); }
+                }
+            }
+        }
+    }
+}
+
+/// Precompute large constant lists once. Preserve exact int comparisons,
+/// numeric coercion, nonnumeric probes and SQL's separate UNKNOWN result.
+#[derive(Debug, Clone, Default)]
+pub struct NumericSet {
+    buckets: std::collections::HashMap<u64, Vec<Value>>,
+    has_null: bool,
+}
+
+pub(super) const MIN_HASH_LIST: usize = 16;
+
+impl NumericSet {
+    fn build(list: &[Expr]) -> Option<Self> {
+        if list.len() < MIN_HASH_LIST { return None; }
+        let mut set = Self::default();
+        for expr in list {
+            let Expr::Lit(value) = expr else { return None };
+            if value.is_null() { set.has_null = true; }
+            else { set.buckets.entry(value.numeric_key()?).or_default().push(value.clone()); }
+        }
+        Some(set)
+    }
+
+    fn test(&self, value: &Value, negated: bool) -> Value {
+        if value.is_null() { return Value::Null; }
+        let equal = |item: &Value| cmp_val(value, item).is_eq();
+        let found = match value.numeric_key() {
+            Some(key) => self.buckets.get(&key).is_some_and(|bucket| bucket.iter().any(equal)),
+            None => self.buckets.values().flatten().any(equal),
+        };
+        if found { Value::Bool(!negated) }
+        else if self.has_null { Value::Null }
+        else { Value::Bool(negated) }
+    }
 }
 
 /// Lower an AST expression into MLIR instructions (post-order: operands are
@@ -70,6 +122,9 @@ fn lower_into(expr: &Expr, instrs: &mut Vec<Instr>) -> usize {
         }
         Expr::In { expr, list, negated } => {
             let expr = lower_into(expr, instrs);
+            if let Some(set) = NumericSet::build(list) {
+                return push(instrs, Instr::NumericIn {expr, set: Box::new(set), negated: *negated});
+            }
             let list = list.iter().map(|e| lower_into(e, instrs)).collect();
             push(instrs, Instr::In { expr, list, negated: *negated })
         }
@@ -116,11 +171,16 @@ fn lower_into(expr: &Expr, instrs: &mut Vec<Instr>) -> usize {
 
 /// Execute a lowered program against one row context.
 pub fn run(program: &Program, row: &RowCtx) -> Value {
-    let mut values: Vec<Value> = Vec::with_capacity(program.instrs.len());
+    run_in(program, row, &mut Vec::new())
+}
+
+pub(crate) fn run_in(program: &Program, row: &RowCtx, values: &mut Vec<Value>) -> Value {
+    values.clear();
+    values.reserve(program.instrs.len());
     for instr in &program.instrs {
-        values.push(step(program, instr, &values, row));
+        values.push(step(program, instr, values, row));
     }
-    values[program.root].clone()
+    std::mem::replace(&mut values[program.root], Value::Null)
 }
 
 fn at(values: &[Value], index: usize) -> Value { values[index].clone() }
@@ -128,6 +188,8 @@ fn at(values: &[Value], index: usize) -> Value { values[index].clone() }
 fn step(program: &Program, instr: &Instr, values: &[Value], row: &RowCtx) -> Value {
     match instr {
         Instr::Const(value) => value.clone(),
+        Instr::Slot(index) => row.vals.get(*index).cloned().unwrap_or(Value::Null),
+        Instr::NumericIn {expr, set, negated} => set.test(&values[*expr], *negated),
         Instr::Col(name) => {
             if name.eq_ignore_ascii_case("ROWNUM") && row.rownum > 0 { return Value::Int(row.rownum); }
             row.lookup(name).unwrap_or(Value::Null)

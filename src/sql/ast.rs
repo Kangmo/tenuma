@@ -63,6 +63,15 @@ impl Default for Table {
 pub enum Value { Null, Int(i64), Float(f64), Text(String), Bool(bool) }
 
 impl Value {
+    // Candidate keys only. Check the original predicate after probing to
+    // resolve collisions between integers that round to the same float.
+    pub(crate) fn numeric_key(&self) -> Option<u64> {
+        match self {
+            Self::Int(n) => Some((*n as f64).to_bits()),
+            Self::Float(f) if f.is_finite() => Some(if *f == 0.0 { 0 } else { f.to_bits() }),
+            _ => None,
+        }
+    }
     pub fn ty(&self) -> ColTy {
         match self { Value::Int(_) => ColTy::Int, Value::Float(_) => ColTy::Float, _ => ColTy::Text }
     }

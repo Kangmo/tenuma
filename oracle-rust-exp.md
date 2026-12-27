@@ -270,3 +270,9 @@ interaction the client expects. Live `oracle -srvr` capture is a dead end
 
 ## 2026-12-27 M29
 - This physical machine exposes only node 0. Reusing it for both containers would invalidate the distinct-node test. Kept the host placement check and ran the two-container test inside a two-node virtual Linux machine. Confirmed both guest process masks and generation numbers. This demonstrates container recovery, with no physical two-socket performance claim.
+
+## 2026-12-27 M30
+- Kernel profiling refused task-clock. Used an isolated allocation-counting runner for diagnosis and compared uninstrumented binaries on one CPU. Allocation traffic measures cumulative bytes requested, separate from peak resident memory.
+- Q22 requested 90 MB despite a small customer table. Every input row rebuilt a frame containing the full subquery result. Hash constant numeric lists once, check exact matches inside a bucket and preserve UNKNOWN when NULL is present.
+- The 512-row payload regression still requested 4209260 bytes for a text range after scan fusion. The interpreter cloned the text value on load and on comparison. Bind simple comparisons to borrowed operands and avoid propagating them through sampling, outer joins or expressions using scan positions.
+- A cache attached only to a fresh Store disappears at each HA autocommit. Pass the client's weak lookup state to its next transaction, and check Arc identity before every probe so a different writer's changes cannot be hidden.

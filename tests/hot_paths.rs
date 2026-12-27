@@ -85,3 +85,74 @@ fn one_prepared_predicate_handles_numeric_null_and_text_rows() {
     assert!(run_sql_with("DELETE FROM mix WHERE k=1", &mut db).starts_with("2 rows"));
     assert_eq!(db.db.table("mix").unwrap().rows.len(), 2);
 }
+
+#[test]
+fn indexed_candidates_survive_writes_and_never_escape_their_snapshot() {
+    use oracle_rust::sql::ast::Value;
+    let mut db = Store::memory();
+    run_sql_with("create table t(id int, v int)", &mut db);
+    let rows = (0..300)
+        .map(|i| format!("({i},{i})"))
+        .collect::<Vec<_>>()
+        .join(",");
+    run_sql_with(&format!("insert into t values {rows}"), &mut db);
+    let lookup = |db: &mut Store| run_sql_with("select rownum, v from t where id=42", db);
+    let original = lookup(&mut db);
+    assert!(original.contains("43.000000000000000 | 42."), "{original}");
+    db.begin();
+    run_sql_with("update t set v=v+1 where id=42", &mut db);
+    assert!(lookup(&mut db).contains(" | 43."));
+    run_sql_with("insert into t values(42,77)", &mut db);
+    assert!(lookup(&mut db).contains("301.000000000000000 | 77."));
+    run_sql_with("update t set id=7 where id=42", &mut db);
+    assert!(lookup(&mut db).starts_with("0 rows"));
+    db.rollback().unwrap();
+    assert_eq!(lookup(&mut db), original);
+    db.db.table_mut("t").unwrap().rows[42][0] = Value::Int(91);
+    assert!(lookup(&mut db).starts_with("0 rows"));
+    run_sql_with("insert into t values('42',123)", &mut db);
+    assert!(lookup(&mut db).contains(" | 123."));
+    run_sql_with("delete from t where id=42", &mut db);
+    assert!(lookup(&mut db).starts_with("0 rows"));
+    run_sql_with("drop table t", &mut db);
+    run_sql_with("create table t(v int,id int)", &mut db);
+    run_sql_with("insert into t values(77,42)", &mut db);
+    assert!(lookup(&mut db).contains(" | 77."));
+}
+
+#[test]
+fn membership_and_fused_expressions_preserve_sql_semantics() {
+    let mut db = fixture();
+    let list = (1..=128)
+        .map(|i| (i * 2).to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    for (test, expected) in [
+        ("2", "true"),
+        ("3", "NULL"),
+        ("NULL", "NULL"),
+        ("'2'", "true"),
+    ] {
+        let sql = format!("select {test} in ({list},NULL) as result from dual");
+        let out = run_sql_with(&sql, &mut db);
+        assert_eq!(out.lines().nth(2), Some(expected), "{out}");
+    }
+    let out = run_sql_with(
+        &format!("select k from t where k not in ({list},NULL)"),
+        &mut db,
+    );
+    assert!(out.starts_with("0 rows"), "{out}");
+    let out = run_sql_with(
+        "select count(*), sum(k), min(k), max(k), avg(k) from t where k>99",
+        &mut db,
+    );
+    assert!(out.contains("0 | NULL | NULL | NULL | NULL"), "{out}");
+    let out = run_sql_with(
+        "select k, count(*), sum(k) from t where k>99 group by k",
+        &mut db,
+    );
+    assert!(out.starts_with("0 rows"), "{out}");
+    run_sql_with("create sequence seq start with 11", &mut db);
+    let out = run_sql_with("select sum(seq.nextval), sum(seq.nextval) from t", &mut db);
+    assert!(out.contains("36 | 45"), "{out}");
+}

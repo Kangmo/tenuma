@@ -273,3 +273,32 @@ fn transfers_and_savepoints() {
     b.check("select balance from acct where id=1", "\n50.");
     b.check("select balance from acct where id=2", "\n150.");
 }
+
+#[test]
+fn repeated_point_reads_follow_commits_and_keep_explicit_snapshots() {
+    let dir = Cluster::new("resident-lookup");
+    let mut member = dir.start("0");
+    let mut a = dir.primary("0", &mut member);
+    let mut b = Client::connect(&dir.0).unwrap();
+    a.check("create table items(id int, qty int)", "created");
+    let values = (1..=200)
+        .map(|id| format!("({id},1)"))
+        .collect::<Vec<_>>()
+        .join(",");
+    a.check(
+        &format!("insert into items values {values}"),
+        "200 rows inserted",
+    );
+    let lookup = "select qty from items where id=177";
+    a.check(lookup, "\n1.000");
+    a.check("begin", "Begin");
+    b.check("update items set id=288 where id=177", "1 row updated");
+    a.check(lookup, "\n1.000");
+    a.check("commit", "Commit");
+    a.check(lookup, "0 rows selected");
+    b.check("insert into items values (177,3)", "inserted");
+    a.check(lookup, "\n3.000");
+    a.check("update items set qty=4 where id=177", "1 row updated");
+    a.check(lookup, "\n4.000");
+    b.check(lookup, "\n4.000");
+}

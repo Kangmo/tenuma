@@ -112,3 +112,6 @@ reverse engineer it; build an Oracle DBMS server binary from scratch in Rust.
 ## 2026-12-27 owner priority — redundant service
 - Maintain resident copies on separate NUMA nodes. Fence writers, promote automatically on primary death, allow rejoin and recover committed data after killing the containers. Exercise actual Docker SIGKILL with one distinct node per container.
 - Provide atomic, consistent, isolated and durable SQL transactions in the redundant service. Keep the original zero-disk volatile mode explicit in documentation.
+
+## 2026-12-27 owner priority — redesign resident SQL
+- Design execution around resident data and remeasure both existing workloads without changing their SQL or generated inputs. Preserve results, snapshot isolation, rollback and HA recovery.

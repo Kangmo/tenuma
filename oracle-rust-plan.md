@@ -145,3 +145,13 @@ M26 refinement: the identical lifetime defect reproduced independently for PL/SQ
 |---|---|---|---|
 | M28 | COMPOSITION | HAVE | Reuse typed Db and Arc sharing, SQL execution and savepoints. One Unix socket under a shared local directory, one kernel writer lock, separate member locks. Private serializable snapshots, optimistic generation check, discard on error or disconnect. Sync both copies of changed tables and catalog before atomic CURRENT replacement and directory sync. Standby refreshes in RAM and reconciles under the writer lock on takeover. Exercise conflict, integrity, kill, rejoin, cold recovery and damage. |
 | M29 | COMPOSITION | HAVE | Reuse Docker placement probe with distinct nodes. Kill real active container during an open transaction, check automatic promotion, restart, second kill and cold recovery. Verify SQL on each transition. |
+
+### M30 — resident execution, after M29
+| Component | Supply | Design and gate |
+|---|---|---|
+| EXISTS | HAVE | Stop recomputing numeric equality scans in SELECT and UPDATE. Cache narrow row-position indexes per Store with table-version checks, maintain positions across appends and non-key changes. Always retain the full predicate check. |
+| COMPOSITION | HAVE | Prepare expressions once, compact large constant IN sets and reuse evaluator scratch. Fuse resident scan with projection and simple aggregates. Keep the materializing path for complex and order-sensitive expressions. |
+| COMPOSITION | HAVE | Reduce row copying in inner equality joins. Preserve duplicate order, fallback, NULL and ROWNUM semantics. |
+| EXISTS | HAVE | Compare frozen and rebuilt binaries on the same CPU in alternating order. Check every TPC-H result and every final TPC-C table, the release suite, Linux policy, Docker isolation and kill recovery. |
+
+M30 refinement from profile and code review. A text BETWEEN scan requested 4209260 bytes for 512 rows after the first pass. Borrow literal and row operands for simple non-native WHERE conjunctions. Only push filters through inner USING chains where sampling and row positions are irrelevant, and keep the full residual. The HA service creates a Store per transaction. Carry weak versioned lookup state between transactions of one client to avoid rebuilding the same access path on every autocommit.
