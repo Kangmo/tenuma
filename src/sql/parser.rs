@@ -97,6 +97,9 @@ impl Parser {
     }
 
     pub fn parse(mut self) -> Statement {
+        if let Tok::Error(message) = self.peek() {
+            return Statement::Error((*message).into());
+        }
         let stmt = self.parse_stmt();
         if matches!(stmt, Statement::Error(_)) { return stmt; }
         if let Some(e) = self.err.take() { return Statement::Error(e); }

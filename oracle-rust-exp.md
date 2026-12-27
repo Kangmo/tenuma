@@ -336,3 +336,6 @@ Limiting each batch to 64 lanes left the aggregate session and worker thread cou
 
 ## M39i
 The numeric cache avoided executable publication on a hit but still emitted bytes, serialized a key and lowered a typed program for every expression. Reuse both ABIs after table binding, with per-site inputs and an exact structure key. Do not use just column count or operation names. The second seeded warehouse had one more successful order lookup. Keep the original 4,851-statement invariant for its default seed and account for the 100 optional OrderStatus reads in independent traces.
+
+## M39j
+The lexer converted bad integer and floating values to zero and tested only for a decimal point to classify numeric tokens. A valid exponent was sent to the integer parser. Byte-by-byte casts damaged multibyte strings. Parse directly from validated UTF-8 slices, preserve PL/SQL ranges and reject invalid tokens before passing SQL to the parser. Bounds reflect the current i64 and finite f64 engine types. Existing incorrectly stored data requires independent review.

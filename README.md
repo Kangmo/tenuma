@@ -13,6 +13,12 @@ SQL
 
 Each line is a complete statement. EOF closes the session. **The default database is volatile.** Restarting loses all changes, including committed rows. Use `-d work/dbms-data` to reopen the previous default directory or `-d DIR` for another persistent database. SQL still autocommits each DML statement. SAVEPOINT and ROLLBACK TO use typed snapshots. Explicit COMMIT or ROLLBACK clears savepoints. The TNS listener remains the default without `--sql`. It answers CONNECT only. SQL*Plus interoperability remains open.
 
+Numeric literals use signed 64-bit integer magnitudes or finite binary64
+decimals and exponents. The lexer rejects malformed literals and out-of-range
+values before executing a statement. Use single quotes for UTF-8 strings and
+double quotes for UTF-8 identifiers. The lexer change does not repair values
+stored by earlier binaries. Reconcile affected records with their source.
+
 ## Native execution
 
 The execution target is Linux x86-64 with executable anonymous mappings enabled.

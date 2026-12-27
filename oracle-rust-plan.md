@@ -232,3 +232,12 @@ ordinary preparation for unsupported or oversized expressions. Verify
 different operators, tree shapes, argument types, typed NULL and nonfinite
 exits, concurrent tables and reordered schemas. Compare paired 1/2/4 worker
 runs against the Clang control and a second independently seeded warehouse.
+
+M39j. Scan literals without copying numeric substrings. Validate the entire
+number and reject overflow, nonzero underflow and malformed exponents.
+Keep PL/SQL range syntax distinct from decimal points. Share UTF-8 quoted
+string scanning across national literals and quoted identifiers. Preserve
+doubled delimiters and reject unterminated tokens before any statement
+executes, including an earlier write in the same batch. Check exact storage
+and transaction generation after a kill. Repeat throughput, paired driver
+checks and failover with the hardened parser.

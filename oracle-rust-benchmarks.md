@@ -424,3 +424,14 @@ requests and specialized indexes, creates threads outside the timer and
 does not implement transaction rollback. SQL includes thread launches,
 reply formatting and atomic batch rollback. These measurements exclude
 replicated commit and are not official tpmC.
+
+## Literal validation and scanning
+
+The lexer now parses numeric tokens from slices of the original SQL
+and validates exponent syntax and range. The supported one- and two-byte
+operators are recognized without searching a list. Eleven alternating
+four-worker pairs against b1e0f0c on CPUs 2–5 gave 26,028 to 27,521
+operations/s including preparation on the first seed and 23,348 to 25,841
+on the second. Both datasets produced identical replies and recovered
+tables. Use the within-run pairs to assess this change. The host load
+differs between measurement windows.

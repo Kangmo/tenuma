@@ -498,3 +498,32 @@ fn invalid_admission_limit_does_not_start_a_writer() {
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
     }
 }
+
+#[test]
+fn malformed_literals_abort_open_transactions_before_publication() {
+    let dir = Cluster::new("bad-literal");
+    let mut primary = dir.start("0");
+    let mut client = dir.primary("0", &mut primary);
+    client.check("create table t (id number, label varchar2(40))", "created");
+    client.check("insert into t values(1e3,N'서울')", "inserted");
+    let generation = client.sql("STATUS");
+    for request in [
+        "insert into t values (2.1.7,'bad')",
+        "insert into t values (5,'bad)",
+    ] {
+        client.check("begin", "Begin");
+        client.check("insert into t values(4,'pending')", "inserted");
+        let payload = format!("insert into t values (1,'queued')\n{request}");
+        let batch = format!("@batch 2 {}\n{payload}", payload.len() + 1);
+        client.check(&batch, "ORA-017");
+        client.check("commit", "ORA-02091");
+        client.check("rollback", "Rollback");
+        assert_eq!(client.sql("STATUS"), generation);
+        client.count(1);
+    }
+    drop(primary);
+    let mut revived = dir.start("0");
+    let mut session = dir.primary("0", &mut revived);
+    session.count(1);
+    session.check("select * from t", "1000.000000000000000 | 서울");
+}
