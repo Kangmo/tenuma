@@ -25,4 +25,4 @@ The CLI has usage and startup, a local SQL session (line input, results/errors, 
 - [x] M35. Compare independent parameters on a shared kernel, two-argument ROUND, cache eviction and repeated predicate publication counts.
 - [x] M36. Standalone same-host benchmark control. Reject a changed result cell or missing output, then check five verified paired rounds.
 - [x] M37. Seed export and full JIT replay. Reject changed reads, rows, updates or missing operations.
-- [ ] M38. Compare C scans and indexed access in one and multiple threads on a shared dataset. Check each read and final table, plus invalid input and sanitizer runs.
+- [x] M38. Compare C scans and indexed access in one and multiple threads on a shared dataset. Check each read and final table, plus invalid input and sanitizer runs.

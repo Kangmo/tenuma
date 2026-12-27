@@ -297,3 +297,6 @@ Changing a WHERE key allocated another executable mapping. Embedding every liter
 
 ## M37
 Formatted numeric outputs and stored integers can differ in representation. Normalize fixture numbers at hundredths, reject excess precision, tag NULL and stored text separately, and compare each row in order. Preserve the original output stream until timing ends.
+
+## M38
+Four workers trailed one for indexed C. Dense lookups shortened the 600-operation run to under a millisecond, leaving worker coordination and the dependency chain on its critical path. Report 1/2/4 worker rates separately and focus on eliminating per-statement work in SQL.

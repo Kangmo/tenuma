@@ -754,3 +754,6 @@ The comparison driver checks unique source anchors, builds into a fresh director
 
 ## M37
 Reviewed export → private driver → trace → canonical cells and replay → run_sql_with / exec_stmt → byte comparison. Anchors must be unique. The driver validates row counts and successful operations. Scale and delimiter checks are specific to this fixture. Every timed SQL output is retained until verification. Optional SQLite instrumentation keeps the same unique-anchor guard.
+
+## M38
+Checked load → shape and key checks → schedule → five phases → result comparison. Each NewOrder waits only on earlier producers using release/acquire. Each later writer owns its district, except the protected warehouse sum. Scans test immutable keys before reading mutable carrier cells. The fixed five-line grouping is validated during load. Append slots, per-request read capacities, integer bounds and queue sizes cover the fixed fixture. Input text remains owned for the lifetime of the process. This is a local benchmark with trusted generated files, no network input.

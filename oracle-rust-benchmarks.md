@@ -130,3 +130,56 @@ untimed result dumps. The generator, workload and timers are shared. It checks
 the instrumentation locations and fails if a future driver change removes one.
 Use the printed logs to inspect the SQLite runs. Any generated driver Markdown
 uses the original template and does not identify the adapter.
+
+## Hand-coded C reference for the resident workload
+
+On 2026-12-27 KST, 11 alternating rounds per configuration on the same host
+used CPU 2, CPUs 2–3 or CPUs 2–5. Each process loaded the same nine tables
+(18,211 rows), executed the same 600 operations and produced the same 2,551
+SELECT results and 19,511 final rows at fixture precision. Each measurement
+includes result collection and lazy engine index construction. File I/O,
+fixture loading, final comparison and worker creation are outside the timer.
+C includes worker synchronization. Separate preparation covers C dependency
+scheduling and secondary index creation, or parsing all SQL ahead of time.
+
+| Implementation at fb388e4 plus reference | Workers | Median preparation (ms) | Median execution (ms) | Operations/s |
+|---|---:|---:|---:|---:|
+| C scan | 1 | 0.003 | 2.674 | 224,387 |
+| C scan | 2 | 0.003 | 1.961 | 305,994 |
+| C scan | 4 | 0.003 | 2.358 | 254,487 |
+| C indexed | 1 | 0.030 | 0.421 | 1,424,025 |
+| C indexed | 2 | 0.029 | 0.473 | 1,269,036 |
+| C indexed | 4 | 0.029 | 0.681 | 881,484 |
+| SQL text | 1 | — | 56.360 | 10,646 |
+| Pre-parsed SQL | 1 | 18.845 | 42.236 | 14,206 |
+
+The C program reads only initial.tsv and requests. It uses fixed-scale integer
+arithmetic, typed results, known dense keys, contiguous lines and five phases.
+The indexed variant maintains a latest-order pointer per customer and a
+pending-order queue per district. It waits for prior writers of the same
+stock or district and serializes warehouse increments. One worker was fastest
+with indexes. This short batch gave little opportunity to amortize barriers.
+SQL text replay receives the exact statements emitted by the original driver.
+It includes SQL parsing, planning, JIT, general SQL checks and text results.
+Pre-parsing removes only lexing and parsing from the timed interval.
+Both workloads are volatile and exclude transaction logging and replication.
+The C rate is a specialization target, not a DBMS product score or tpmC.
+
+From the repository root with GCC, pthreads, Rust and the sanitizers available,
+run the following. Set trace to the fresh directory printed by check.sh.
+Choose allowed CPU lists via CPU, PAIR and QUAD when necessary.
+
+```sh
+mkdir -p work/resident
+export TMPDIR="$PWD/work/resident"
+cargo build --release --locked --lib
+bash tests/benchmark/tpcc/check.sh
+bash tests/benchmark/tpcc/reference.sh "$trace"
+bash tests/benchmark/tpcc/measure.sh "$trace" > "$trace/rounds.log"
+bash tests/benchmark/tpcc/median.sh "$trace/rounds.log"
+```
+
+Use the same frozen directory and set REPLAY to a newly linked replay
+executable in that directory when comparing another engine revision.
+The checker rejects incomplete traces, wrong updates, invalid district keys
+and invalid worker counts. A one-cent payment perturbation changes final state.

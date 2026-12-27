@@ -180,6 +180,8 @@ M30 refinement from profile and code review. A text BETWEEN scan requested 42092
 | Milestone | Component | Supply | Acceptance |
 |---|---|---|---|
 | M37 | COMPOSITION | HAVE | Export original nine tables, typed requests, SQL stream, every SELECT and final tables from the existing seeded harness. Verify replay. The C cross-check follows in M38. |
-| M38 | NEW | GAP | C scan and indexed implementations of five operations, one shared warehouse, deterministic transaction dependencies, one and multiple threads, bounded runner and sanitizer checks. Measure original SQL and pre-parsed native execution on the exact same trace. |
+| M38 | NEW | HAVE | C scan and indexed implementations of five operations, one shared warehouse, deterministic transaction dependencies, one and multiple threads, bounded runner and sanitizer checks. Measure original SQL and pre-parsed native execution on the exact same trace. |
 | M39 | EXISTS | PARTIAL | Profile the largest gaps and apply reference techniques to general SQL. Test-first for semantics and resource use. Recheck the workload, recovery, concurrency and analytical outputs. |
 | M40+ | EXISTS | PARTIAL | Production hardening. Audit startup, parser and JIT limits, transaction isolation, atomicity, durability under faults, backup/restore, monitoring, operator controls, access control, concurrency and wire compatibility. Exercise failover and cold recovery. Keep I1–I9 and PL/SQL coverage open until verified. |
+
+M38 design. Build fixed-size fixture tables from the exported row stream, with checked key layout. Use the input sequence as the dependency order for each shared stock key and district. Keep per-worker writes to disjoint append positions and serialize warehouse increments. Compare scan lookup to dense primary-key slots and maintained order indexes. Include all query results in the timed work and serialize them afterward. Measure scheduling and index setup separately. Use barriers at phase boundaries.

@@ -20,3 +20,5 @@
 - M36. Reviewed optional comparator and SQLite adapter. Bind the ABI only in the private control driver, keep C strings valid during the call, copy callback results before returning, catch callback panics and check every process status. Original driver templates still emit oracle-rust Markdown inside scratch. Use the named logs as documented.
 - 640302c reviewed after commit. Indexed the optional test directory, traced main to verify to same_rows and the SQLite callback. No further defects identified in the seeded comparison. The report links the vendor disclosures and separates their units from local rates.
 - M37 reviewed. Replay rejects truncated SQL, missing reads and incorrect payment increments. No product code changes.
+- fb388e4 post-commit. Indexed tests/benchmark and checked both qualified main functions, file generation and replay boundaries. The C reader must validate the fixed shape and key order before using array indexes.
+- M38 reviewed worker synchronization, transaction equivalence, row offsets, integer limits, typed projection storage and negative controls. Both implementations passed ASan and UBSan.
