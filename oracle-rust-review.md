@@ -2511,3 +2511,17 @@ under I37 and I36.
   missing fields, updates, rollback and stable ties were exercised.
   Test invocation counts use the existing thread-local test hook.
   Neither the count nor a runtime permutation enters the release.
+
+### M39ac2x — 0f2b598 post-commit
+
+Capture 92 and all 39 traced roots checked. The graph overcounts
+callers of matches by including unrelated Rust macros. Checked the
+real callers in ordered direct reads, resident scans and partial
+join filtering against source. The scalar case bypasses this path.
+The original owner and slot checks still run before compilation,
+including for multiple guards. Missing fields retain NULL behavior.
+The native emitter's test of eax routes a failing test to the exit
+without invoking later terms, and a negative status retains its
+exception. No operand outlives its owning code and there is no
+new raw memory access. No new correctness issue found. I38 remains
+open for the separate table timings.
