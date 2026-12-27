@@ -194,6 +194,7 @@ fn every_direct_width_streams_repeated_text_null_and_wide_cells() {
             expected.push_str(&row.join(" | "));
             expected.push('\n');
         }
+        assert_eq!(run_sql_with(&query, &mut store), expected, "width {width}");
         let (results, visits) = prepared(&mut store, &[&query]);
         assert_eq!(visits, 2);
         assert_eq!(results, [expected], "width {width}");
@@ -378,4 +379,43 @@ fn group_order_is_scoped_to_key_direction_and_live_values() {
     assert_eq!(rows[5], reply(60, -1));
     assert_eq!(rows[7], reply(4, 2));
     assert_eq!(rows[9], reply(64, -2));
+}
+
+#[test]
+fn single_reply_stops_before_materializing_a_rejected_scan() {
+    let mut store = jobs();
+    store.reply_limit = Some(25);
+    VISITS.set(0);
+    assert_eq!(
+        run_sql_with("select id from jobs where id>=0", &mut store),
+        crate::mlir::REPLY_TOO_LARGE
+    );
+    assert_eq!(VISITS.get(), 1);
+}
+
+#[test]
+fn single_reply_matches_owned_rows_across_count_boundaries() {
+    let mut store = jobs();
+    for query in [
+        "select id,done from jobs where rownum<=1",
+        "select id,done from jobs where rownum<=10",
+        "select id,done from jobs where rownum<=100",
+        "select id from jobs where id<0",
+        "select count(*) from jobs where zone=1",
+        FIRST,
+        "select distinct id from jobs where id<2 order by id",
+    ] {
+        store.reply_limit = None;
+        let parsed = parse_batch(&[query], 1).unwrap();
+        let (cols, rows) = crate::mlir::select_rows(&mut store, &parsed[0]).unwrap();
+        let expected = crate::mlir::format_result(&cols, &rows);
+        assert_eq!(run_sql_with(query, &mut store), expected);
+        store.reply_limit = Some(expected.len());
+        assert_eq!(run_sql_with(query, &mut store), expected);
+        store.reply_limit = Some(expected.len() - 1);
+        assert_eq!(
+            run_sql_with(query, &mut store),
+            crate::mlir::REPLY_TOO_LARGE
+        );
+    }
 }

@@ -115,6 +115,13 @@ acknowledges consumption before the server can reuse it. There is one
 server copy. The client avoids allocating or reading a socket payload
 buffer for those bytes. No table or query scratch is shared.
 
+Eligible single-table SELECTs with a filter now use the same native
+reply writer as prepared batches. It reads projected text from the
+source row and writes into a private result string. This avoids an
+owned copy of every text cell before formatting. Ordered queries can
+still retain row positions. The server checks the final reply and
+transaction outcome before copying the bytes into the shared slot.
+
 The slot is visible to that client throughout the session, including
 previous replies and any results of its own open transaction. Keep the
 directory private. A peer can keep its own mapping after disconnect,

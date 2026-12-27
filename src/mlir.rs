@@ -525,12 +525,21 @@ fn apply_pivot(out_cols: &[String], rows: &[Vec<Value>], spec: &crate::sql::ast:
 }
 
 pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, Vec<Vec<Value>>), String> {
+    if let Statement::Select { cols, .. } = stmt {
+        if let Some(plan) = direct::Plan::bind(stmt, store) {
+            return plan.execute(store).map(|rows| (cols.clone(), rows));
+        }
+    }
+    general_rows(store, stmt)
+}
+
+fn general_rows(
+    store: &mut Store,
+    stmt: &Statement,
+) -> Result<(Vec<String>, Vec<Vec<Value>>), String> {
     match stmt {
         Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived, offset, fetch_with_ties, grouping_sets, fetch_percent, sample, connect_by, connect_start, connect_nocycle, pivot, model_rules } => {
             let _ = for_update; // parsed; row locking is out of scope for the clone
-            if let Some(plan) = direct::Plan::bind(stmt, store) {
-                return plan.execute(store).map(|rows| (cols.clone(), rows));
-            }
             // Materialize derived tables / CTEs in definition order, then run
             // the query; materialized tables are removed on every exit path.
             let mut materialized: Vec<String> = Vec::new();
@@ -741,7 +750,15 @@ pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, 
 }
 
 pub fn execute_select(store: &mut Store, stmt: &Statement) -> String {
-    match select_rows(store, stmt) {
+    if let Some(plan) = direct::Plan::bind(stmt, store) {
+        // Match prepared batch projection. Only typed consumers need owned cells.
+        let mut text = ReplyText::new(store.reply_limit);
+        return match plan.reply_into(store, &mut Vec::new(), &mut text) {
+            Ok(()) => text.finish(),
+            Err(error) => error,
+        };
+    }
+    match general_rows(store, stmt) {
         Ok((cols, rows)) => format_bounded(&cols, &rows, store.reply_limit),
         Err(e) => e,
     }

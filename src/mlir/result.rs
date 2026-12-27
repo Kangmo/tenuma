@@ -61,7 +61,12 @@ impl ReplyText {
         }
     }
 
-    pub(crate) fn finish(self) -> String {
+    pub(crate) fn finish(mut self) -> String {
+        // A standalone String has no range metadata. Only a count that
+        // lost digits during filtering needs to move its visible bytes.
+        if self.start != 0 {
+            self.text.drain(..self.start);
+        }
         self.text
     }
 

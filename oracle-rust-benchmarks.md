@@ -3213,3 +3213,146 @@ throughput changed +5.08/+5.07% for two-column projection and
 Counts on groups of four changed −2.39/−5.72% against 10d1975.
 The group sample on CPU 44 took 25.6 µs versus 24.2 µs. These small
 controls include index construction. See I21 for open follow-up.
+
+## Single-query projection and mapped replies, 2026-12-27
+
+M39ab5c reuses prepared projection's text destination for eligible
+ordinary SELECTs. It borrows text from the source row during output.
+The server owns the completed string. A shared client still gets one
+authorized copy of the result in its private slot. The client consumes
+that mapping without a separate socket payload buffer. This keeps
+uncommitted work from a rejected statement out of the mapping.
+
+### Prepared warehouse control
+
+These batches already used the native text destination. This is a
+regression control. Compare execution of 600 mixed requests after
+preparation with the same scan and indexed Clang C binaries as in
+M39ac2d. Both input sets and expected outputs were identical. The
+execution timer includes all workers. The two timing columns are
+separate medians in milliseconds. The other numbers are requests/s.
+These are volatile workload measurements, outside the durable service.
+
+| Seed | Workers | First CPU | e785bf1 | Current | Paired change | Wins | Prepare ms | Execute ms | C scan | C indexed | C / SQL |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 217,459 | 219,395 | +1.04% | 12/15 | 22.929 | 2.735 | 227,075 | 1,180,700 | 5.38× |
+| A | 1 | 44 | 219,403 | 221,812 | +0.96% | 14/15 | 22.763 | 2.705 | 226,090 | 1,198,107 | 5.40× |
+| A | 2 | 2 | 317,795 | 318,814 | +0.12% | 9/15 | 16.904 | 1.882 | 329,849 | 1,001,909 | 3.14× |
+| A | 2 | 44 | 319,523 | 322,051 | +1.09% | 10/15 | 16.619 | 1.863 | 322,462 | 1,020,398 | 3.17× |
+| A | 4 | 2 | 513,092 | 514,406 | +0.44% | 9/15 | 12.417 | 1.166 | 265,535 | 732,360 | 1.42× |
+| A | 4 | 44 | 540,074 | 546,816 | +1.89% | 10/15 | 11.670 | 1.097 | 323,745 | 933,138 | 1.71× |
+| B | 1 | 2 | 217,587 | 218,288 | +0.37% | 11/15 | 23.020 | 2.749 | 226,355 | 1,190,202 | 5.45× |
+| B | 1 | 44 | 219,378 | 219,782 | +0.26% | 11/15 | 22.897 | 2.730 | 227,555 | 1,178,631 | 5.36× |
+| B | 2 | 2 | 319,252 | 316,978 | -0.39% | 5/15 | 16.805 | 1.893 | 325,324 | 1,051,390 | 3.32× |
+| B | 2 | 44 | 316,649 | 317,848 | +0.72% | 11/15 | 16.549 | 1.888 | 304,384 | 1,050,155 | 3.30× |
+| B | 4 | 2 | 502,919 | 509,734 | +2.30% | 11/15 | 12.410 | 1.177 | 262,740 | 707,743 | 1.39× |
+| B | 4 | 44 | 551,448 | 555,139 | +0.74% | 8/15 | 11.752 | 1.081 | 347,043 | 935,441 | 1.69× |
+
+Across 180 pairs the median change was +0.68%, with 121 wins. The
+four-worker indexed reference ran 1.39–1.71 times as fast. It uses
+typed operations and omits SQL reply formatting and rollback machinery.
+Do not infer a prepared execution speedup from the standalone change.
+
+### Single-statement checks
+
+The two release servers negotiated a 2 MiB read-only slot. In three
+sessions with 76,948, 76,949 and 2,097,152 byte limits they produced
+identical headers, bytes and errors on 463 requests per server.
+Inputs exercised 16 projection widths and nine result counts with
+UTF-8 text, NULLs, ORDER BY, COUNT, DISTINCT and rollback. One byte
+below the 76,949-byte result, a rejected query invalidated its open
+transaction and the next statement returned ORA-02091 until rollback.
+The exact limit returned every byte in the mapping. A separate 25-byte
+case visited one row instead of all 128 before rejecting the reply.
+
+In the durable warehouse tests, both seeds at one, two and four clients
+recovered all nine tables at generation 402 after 400 commits and 200
+reads per run. There were zero conflicts. At four clients A reached
+45.50 requests/s with 156 ms p99 latency. B reached 31.97 requests/s
+with 232 ms p99 latency. The runs used separate time windows. These
+measurements cannot isolate a change in durable publication speed.
+
+### Allocation and syscall controls
+
+Run tests/benchmark/tpcc/costs.sh on the checked trace. The single_text
+phase executes an already parsed ordinary statement with binding and
+formatting included. The text phase measures the distinct typed rows
+API. Each size returns a total of 65,536 fixed-width text cells.
+The separate counting allocator includes statement setup and drop.
+Both seeds passed the allocation and syscall guards.
+
+| Rows per statement | Statements | Old allocations | New allocations | Old reallocations | New reallocations | New syscalls |
+|---:|---:|---:|---:|---:|---:|---:|
+| 64 | 1,024 | 145,408 | 11,264 | 7,168 | 3,072 | 0 |
+| 256 | 256 | 134,656 | 2,816 | 2,304 | 768 | 0 |
+| 1,024 | 64 | 131,968 | 704 | 704 | 192 | 0 |
+
+The measured cost is now 11 allocations and 3 growths per statement
+at each size. The 1,024-row case allocated 1,622,656 bytes across all
+64 queries, down from 7,582,144. This excludes socket I/O.
+
+The unmetered comparison alternated the two builds 20 times per CPU.
+The median paired ratio for single_text at 1,024 rows was 2.87× on
+CPU 2 and 2.86× on CPU 44. The old and new medians for 64 executions
+were 6.27/2.19 ms and 6.33/2.25 ms. Typed text throughput changed
++0.63/+0.45%. Prepared four-match counts changed +0.08/−0.74%.
+Reused two-column projection changed +31.82/+31.80%. Its code path
+was not the target of this change. Keep I21 open for layout controls.
+
+### Direct local client
+
+Use the 256-row Seoul text fixture and persistent client from the
+[native shared reply experiment](#native-shared-reply-service-2026-12-27).
+The two release servers shared CPU 2. The client used one connection
+per server and mode. Each group of four ran in all 24 permutations,
+with 256, 128, 48 and 24 queries per sample as reply size increased.
+Each request includes SQL parsing, execution and full CRC32 consumption.
+The socket client reuses a buffer. The shared client checksums a view
+and acknowledges it. Warmup also compared all bytes. The 6,020-byte
+control always uses the socket. A 2 MiB mapping was negotiated once.
+
+Median microseconds per request, with paired elapsed changes. Negative
+is faster. The first two deltas compare releases within one transport.
+The last delta and wins compare the new mapping with the new socket.
+Socket connected first on CPU 3 and second on CPU 44.
+
+| Bytes | CPU | Old socket | New socket | Change | Old negotiated | New negotiated | Change | New vs socket | Wins |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 6,020 | 3 | 29.36 | 29.14 | -0.71% | 29.16 | 28.82 | -1.28% | -1.14% | 20/24 |
+| 6,020 | 44 | 33.90 | 33.87 | -0.29% | 34.27 | 33.95 | -0.91% | +0.67% | 6/24 |
+| 96,036 | 3 | 66.76 | 62.85 | -5.98% | 52.97 | 49.89 | -5.85% | -20.67% | 24/24 |
+| 96,036 | 44 | 75.78 | 72.94 | -3.71% | 68.75 | 65.45 | -4.84% | -10.00% | 24/24 |
+| 384,084 | 3 | 203.82 | 189.24 | -7.24% | 140.70 | 130.80 | -7.06% | -30.87% | 24/24 |
+| 384,084 | 44 | 216.99 | 208.30 | -3.85% | 190.62 | 181.74 | -4.71% | -12.75% | 24/24 |
+| 1,536,277 | 3 | 729.31 | 675.89 | -6.88% | 1,710.21 | 426.14 | -74.94% | -36.51% | 24/24 |
+| 1,536,277 | 44 | 1,773.36 | 740.94 | -58.23% | 652.95 | 602.59 | -7.77% | -18.54% | 24/24 |
+
+With the connection order reversed on both CPUs, the same 24 orders gave
+
+| Bytes | CPU | Old socket | New socket | Change | Old negotiated | New negotiated | Change | New vs socket | Wins |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 6,020 | 3 | 29.05 | 28.77 | -0.69% | 29.31 | 28.80 | -1.79% | +0.24% | 9/24 |
+| 6,020 | 44 | 34.19 | 33.77 | -1.51% | 33.79 | 33.72 | -0.04% | +0.09% | 12/24 |
+| 96,036 | 3 | 66.53 | 63.23 | -4.43% | 54.30 | 50.84 | -6.03% | -19.03% | 22/24 |
+| 96,036 | 44 | 77.76 | 73.21 | -5.88% | 67.29 | 64.50 | -4.32% | -11.84% | 24/24 |
+| 384,084 | 3 | 193.25 | 186.38 | -3.52% | 146.35 | 137.41 | -6.11% | -26.17% | 24/24 |
+| 384,084 | 44 | 223.98 | 210.61 | -6.12% | 185.22 | 177.24 | -4.23% | -15.46% | 24/24 |
+| 1,536,277 | 3 | 1,876.24 | 682.07 | -63.83% | 520.81 | 470.39 | -9.80% | -31.15% | 24/24 |
+| 1,536,277 | 44 | 802.83 | 757.01 | -5.97% | 1,847.69 | 609.46 | -66.87% | -19.39% | 24/24 |
+
+The mapping won 286/288 eligible pairs on the new release. At 1,536,277
+bytes it reduced elapsed time by 18.54–36.51% in all four comparisons.
+Receiving the payload after its header took 0.32–0.38 µs to create
+a view versus 203–297 µs for the socket body, before checksumming.
+The server has to complete its copy before announcing a mapped result,
+so this component alone overstates the end-to-end benefit.
+
+The old server's second connection incurred a median 630–715 process
+minor faults per largest response, whichever transport connected
+second. The first incurred zero. The wait through receipt of the header
+rose above 1 ms on the affected connection. Both new connections had
+median zero minor faults in both orders. The 58–75% changes against
+those slow samples include this effect. On the previously fault-free
+connection, the new build reduced elapsed time by 6–10%. This experiment
+does not establish the allocator mechanism or a universal crossover.
+The ordinary pipe client can still use splice.

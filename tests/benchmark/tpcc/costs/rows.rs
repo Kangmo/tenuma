@@ -205,6 +205,10 @@ pub fn run() {
             measure(phase, size, reps, || {
                 select_rows(&mut store, &stmt).unwrap()
             });
+            if phase == "text" {
+                assert_eq!(exec_stmt(&stmt, &mut store), format_result(&cols, &rows));
+                measure("single_text", size, reps, || exec_stmt(&stmt, &mut store));
+            }
             if phase == "project" {
                 measure("format", size, reps, || format_result(&cols, &rows));
             }

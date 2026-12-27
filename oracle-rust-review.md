@@ -1689,3 +1689,28 @@ before entering native code. Checked packed-count bypass, append, grid
 promotion, version eviction, replacement and undo. A group cannot borrow
 past mutation. No new unsafe operation or unbounded growth. No incorrect
 result found. I21 tracks the small row timing controls.
+
+### M39ab5c — Direct single-statement reply output
+
+Checked the native statement entry through execute_select and both
+callers of general_rows. Typed requests, PL/SQL query consumers,
+subqueries, CTAS and derived-table recursion retain owned rows and
+column names. A direct text request binds once. The same kernel and
+predicate select rows and provide source references for the duration
+of each field write. The text destination outlives the generated loop.
+An unsuccessful write drops the private string. The generated error
+exit bypasses subsequent rows and the normal count fixup.
+
+The header has at most the candidate count's decimal width. Successful
+correction skips only ASCII digits. The standalone String drains this
+prefix, a no-op when widths match. The batch still consumes take_range
+and never finishes the whole arena as one standalone reply. The bound
+on visible bytes survives the shorter prefix. Empty results use a zero
+header. Checked the mapped length flag, admission, transaction outcome
+and ACK sequence. A rejected standalone reply cannot reach Slot::send.
+No unsafe operations, transport format or synchronization changes.
+
+The new meter samples the parsed single statement separately from
+typed rows and prepared execution. A warm run checks exact text first.
+The report requires timed, traced and metered samples for each size.
+A growth to one allocation per returned row fails the guard.

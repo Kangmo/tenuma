@@ -1311,3 +1311,32 @@ M39ac2d review and remaining gaps
   remain open. The volatile benchmark does not prove durable throughput.
 - M39ac2f EXISTS / GAP. I21 needs separate cold and warm probes and
   repeated width-two streaming controls across binary layouts.
+
+#### M39ab5c — Stream single-query results into private reply storage
+
+- EXISTS / HAVE. Native direct projection already supports borrowed text,
+  provisional count digits, SQL byte limits, stable order and prepared
+  batch output. Single SELECT still calls select_rows before formatting.
+  The 1,024-row text cost probe reports 131,904 allocations for 64
+  executions. Reuse the direct reply target without exposing unfinished
+  bytes to shared-memory clients.
+- COMPOSITION / GAP. Bind once per invocation. Keep typed callers on
+  owned rows and preserve the common general query path. For a standalone
+  String remove unused count digits only when the match count shrinks
+  across a decimal boundary. Test exact and short budgets, early abort,
+  zero rows, order, NULL, UTF-8, COUNT, typed consumption and fallback.
+- COMPOSITION / GAP. Compare both releases with the real ordinary and
+  shared clients, full-byte verification and alternating placement. Check
+  allocation counts, the prepared warehouse control against Clang,
+  existing limits, transaction rollback, publication and restart tests.
+  Preserve the final authorized copy into the session mapping.
+
+M39ab5c COMPOSITION / HAVE. Verified direct single-query streaming,
+bounded visible count correction and errors, full delivery over both
+transports, SIGKILL and guest reset recovery. Reversed connection order
+for I19. Both new sessions showed median zero minor faults on the
+largest fixture. The old second session had 630–715 faults per request.
+- M39ab5d COMPOSITION / GAP. Measure repeated standalone buffer reuse
+  across HA requests without exposing unfinished output or retaining
+  unbounded session capacity. Keep ACK and publish ordering intact.
+  Continue the independent I21 controls and M39ac2e STOCK work.

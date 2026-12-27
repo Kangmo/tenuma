@@ -348,3 +348,20 @@ strings and use the current unmetered cost runner for borrowed output.
 - Next isolate layout sensitivity, cold build cost and warm probes
   using repeated in-process controls and full mixed-trace validation.
 - Resolved no. The positive mixed result does not settle either case.
+
+### I19 follow-up — M39ab5c
+
+- Repeated the 1,536,277-byte query with both connection orders and
+  CPUs 3/44. On the old server the second connection incurred 630–715
+  minor faults per request for either transport. The new direct text
+  path avoids the owned result set. Median faults fell to zero and the
+  mapping won 96/96 large pairs. See the paired benchmark tables.
+- Resolved for the measured reproducer. The cause of the allocation
+  sensitivity and a general transport threshold remain open.
+
+### I21 follow-up — M39ab5c
+
+- Twenty alternating pairs against e785bf1 on CPUs 2/44 gave +31.82%
+  and +31.80% for prepared_reuse and +0.08% and −0.74% for grouped
+  counts. Standalone text now uses the batch writer. The prepared
+  algorithm did not change. Keep binary layout sensitivity open.

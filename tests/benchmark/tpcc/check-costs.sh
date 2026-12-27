@@ -37,7 +37,7 @@ END {
         require_sample("batch-1",batch[i],"batch")
         require_sample("batch-4",batch[i],"batch")
     }
-    split("count project text format prepared_project prepared_reuse materialize prepared_first prepared_update prepared_dense prepared_groups prepared_replies update_none update_all update_one update_key", rows)
+    split("count project text single_text format prepared_project prepared_reuse materialize prepared_first prepared_update prepared_dense prepared_groups prepared_replies update_none update_all update_one update_key", rows)
     for (i in rows)
         for (n=64; n<=1024; n*=4) require_sample("rows",rows[i],n)
 }' "${1:?expected profile log}"
@@ -193,3 +193,16 @@ awk '
 }
 END { if (failed) exit 1 }
 ' "${1:?expected profile log}"
+
+# The single-query native text writer should allocate by statement, not row.
+awk '
+/^COST phase=single_text .*meter=on/ {
+    for (i=2; i<=NF; ++i) {
+        split($i, field, "=")
+        values[field[1]] = field[2]
+    }
+    if (values["alloc"] >= values["size"] * values["reps"]) {
+        print "per-row allocations in single text reply", $0
+        exit 1
+    }
+}' "${1:?expected profile log}"

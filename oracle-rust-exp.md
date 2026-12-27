@@ -806,3 +806,20 @@ intervening transaction fix. Rebuilding the immediate predecessor
 and rotating all three showed the drop already present there. Match
 the saved binaries and include intermediate releases before assigning
 a cause. Identical instruction counts alone cannot explain the timing.
+
+### M39ab5c. Separate typed row ownership from the final text path
+
+The shared client already avoided a private payload buffer, yet single
+SELECTs cloned all projected text before formatting it. The old text
+probe measured only typed rows, which callers can retain. Added a
+separate single_text sample and traced the first rejected row. Reuse
+the prepared projection writer for standalone text, keep typed rows
+available and strip only spare leading count digits in an owned result.
+Time the entire client path too. Avoiding owned cells does not remove
+the final publication copy or guarantee a faster transport on every CPU.
+
+At 1.54 MB the older binary alternated between fast and slow delivery.
+Reversing the order of connection setup moved 630–715 process minor
+faults per response to the other transport. Both new sessions had a
+median of zero. Check setup order as well as sample order, and report
+the previously fault-free comparison separately.

@@ -103,3 +103,5 @@ The CLI has usage and startup, a local SQL session (line input, results/errors, 
 - [x] I20. Standalone --sql and HA transaction commands, block disambiguation, duplicate BEGIN, stale savepoint rejection, rollback and commit, legacy directory EOF and forced exit.
 - [x] M39ac2d. Check per-key ORDERS and STOCK work, typed results, live table changes and rollback. Compare prepared execution with both multithreaded Clang paths on two seeds.
 - [x] M39ac2d. Check proof reuse on repeated and interleaved first-row queries, live residual edits, direction and column changes, unsorted appends, version changes, rollback and bounded retention.
+- [x] M39ab5c. Compare single-query text and typed results, abort during the first oversized row, verify sparse count headers, exact and short budgets, multibyte fields and ordered output.
+- [x] M39ab5c. Verify socket and mapped byte identity, all-row allocation guard, invalidation and HA restart. Compare both servers and both transports with the same resident dataset.
