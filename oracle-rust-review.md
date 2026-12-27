@@ -1569,3 +1569,12 @@ disposable inactive file. The guest blocks on a FIFO after the required
 barriers, before the staging write. Both original and reused-slot
 interruptions preserve prior ledger entries. Acknowledged generations
 4 and 8 recovered with the expected balances.
+
+After 8742651, reindexed src and tests and traced 43 entry points.
+The graph associated the open closure with Storage::open, error.kind
+with an MLIR operation and file writes with the shared slot. Checked
+the actual closures, macro and calls directly. The Rust Unix backend
+maps the no-create branch to O_TRUNC alone and File::create to O_CREAT
+plus O_TRUNC. Verified that the commit, bootstrap and backup paths
+all use the same finish barrier. Reviewed the filter, merged trace and
+guest call sites against capture 63. No additional defect found.
