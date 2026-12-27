@@ -1337,3 +1337,10 @@ on both seeds, including a separate single-CPU oversubscription run.
   path and aborted partitions. No change to key validation, copy on write
   or publication. The test counter is thread-local and absent from normal
   builds. No new unsafe code or byte arithmetic.
+- After 0fc54f4, reindexed the Rust graph and checked 20 entry points.
+  The graph associated unrelated map, first and push methods with
+  lookup_index and missed a probe call in mlir::pipeline::Batch::scan.
+  Reviewed that call, the residual and the collected results in source.
+  Neither positions nor a version pointer escapes the scoped lookup.
+  Verified the emitter exit on errors and the sole group release caller.
+  No additional correctness defect. Track I16 and I17 independently.
