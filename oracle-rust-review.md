@@ -1161,3 +1161,37 @@ rows start at -1. Neither update predicate matches those keys. The
 Docker recovery script verifies the same two signed payloads before
 and after member changes and still checks the open transaction and
 acknowledged commits independently.
+
+### M39ab1 — Wide integer precision
+
+Traced plain eval, PreparedExpr and Templates through collect_vars,
+instantiate and run. Literal widths have separate template symbols and
+a wide literal stops the numeric emitter before it publishes a frame.
+When a row contains a wide integer, run exits before calling the unboxed
+kernel. The next row reloads all slots. The existing typed code uses its
+bound slots and original integer literals. Strict preparation still
+compiles this path before the timer. The PL/SQL MIR check declines
+the numeric block when a wide literal occurs, so the typed compiler
+emits the entire block. No block is replayed and no evaluator was added.
+
+Checked cmp_val through joins, IN, ORDER BY, constraints and typed
+operators. Integer to binary64 conversion is monotone. If its rounded
+value compares equal to a float, the float must be integral. Converting
+the tied float to i128 allows +2^63 and signed zero. Other outcomes
+preserve the previous order, including existing NaN behavior. Candidate
+hash keys still collide and the original predicate decides the match.
+The packed loop does not recheck its group, so narrow_key excludes
+the precision boundary even for floating group literals. The same rule
+guards the packed measure, threshold and ordered early exit. Direct
+projection borrows the wide integer. It never returns a borrowed table
+reference to the client.
+
+The largest product of two signed 64-bit inputs fits in i128, including
+MIN times MIN. The divisor is checked before division or remainder.
+MIN modulo -1 is zero with wrapping_rem. Negation and ABS widen first.
+The result conversion reuses SUM's promotion rule. Exact integer storage
+ends at the signed 64-bit boundary. Float operations, decimal literals,
+and results outside that range can still be approximate. No new unsafe
+code or unbounded allocation was introduced. Checked the recovered
+signed payloads and the distinction between session rollback and a
+process killed with an open transaction in the Docker harness.

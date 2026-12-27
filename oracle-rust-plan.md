@@ -626,3 +626,67 @@ template with changing literal sizes, mixed floats, indexed groups,
 COUNT, FETCH FIRST, rollback and recovered rows. Also retain M39ac
 for construction and append costs, M40d2 for bounded query resources
 and the production qualification gaps.
+
+### M39ab1 — Exact integer inputs to native SQL and PL/SQL (I14)
+
+- EXISTS / GAP. The numeric ABI currently rounds adjacent integer
+  literals, parameters and cells. Keep index keys as lossy candidates,
+  and use the existing typed native ABI for wide integers starting at
+  magnitude 2^53. Classify parameterized kernels so binding order cannot
+  change the ABI of another statement. Keep the direct plan eligible.
+  Apply the same admission rule to the numeric PL/SQL compiler.
+- EXISTS / GAP. Compare mixed integer and floating values without
+  discarding the low bits of an integer on a rounded tie. Preserve wide
+  integers in projections. Count and ordered shortcuts have no residual
+  comparison, so require safe keys, measures and bounds before using them.
+- EXISTS / PARTIAL. Reproduce both signs, adjacent and endpoint pairs,
+  a mixed float, a column join, hashed IN, COUNT in groups of 64, stable
+  FETCH FIRST, DML, rollback, typed PL/SQL and stored values after
+  recovery. Test both orders of template reuse and validate exact rows
+  through the HA client. Recheck all prior hardware, correctness, cost
+  and throughput gates. The prepared execution timer stays unchanged.
+
+M39ab1 safety follow-up. Typed integer arithmetic can now see i64
+endpoints that the floating frame previously rounded. Reuse the SUM
+conversion from i128 for exact intermediates with existing floating
+promotion outside signed 64-bit storage. Exercise overflow, minimum
+negation, division, MOD and mixed subtraction through live SQL first.
+
+### M39ab2 — Reusable replies and direct projection (next round)
+
+- EXISTS / PARTIAL. The direct SELECT plan borrows table cells and the
+  worker clears its selection vector without releasing capacity. The
+  unconditional position pass and second projection loop still touch
+  every hit. Compare a fused unordered output loop with this baseline,
+  retaining positions for ORDER BY and stable FETCH semantics. Account
+  for the row count header without shifting every output byte.
+- COMPOSITION / GAP. Worker replies now own one String per statement.
+  Reuse bounded caller or session storage across executions. Consider
+  one growable UTF-8 buffer per worker, written ranges in statement
+  order, and an API borrowing those ranges until the next use. Keep
+  the owned API available. Avoid an extra HA join copy when practical.
+- EXISTS / GAP. Measure actual clearing and copy calls, inspect generated
+  assembly and test cold versus reused capacities. Reset lengths and
+  written ranges, preserve NULL versus empty fields, and verify stale
+  bytes cannot escape after a shorter result, failure or rollback.
+  Compare prepared execution on both seeds with identical text, budgets,
+  CPU masks and Clang controls. Report the cost of any final materialization.
+
+### M39ab3 — Cache locality and synchronization (after reply reuse)
+
+- EXISTS / PARTIAL. Compare cache-sharing placements with the original
+  CPU masks for both C and already prepared SQL. Attribute row visits,
+  copied bytes, lock attempts and contention by phase. Check counter
+  availability before drawing conclusions about cache misses.
+- EXISTS / GAP. Review worker-private storage, cache-line sharing and
+  repeated atomic updates. Inspect JIT caches separately from execution,
+  and measure HA publication independently. Prefer exclusive ownership
+  or per-worker aggregation. Use release and acquire ordering or fences
+  with a documented atomic handoff only when it preserves synchronization.
+  A fence alone does not serialize writers or persist database pages.
+  Recheck data races, failed writers, recovery and throughput.
+
+M39ab1 EXISTS / HAVE for I14. M39ab2 and M39ab3 remain open in the
+requested order. I15 EXISTS / GAP for the measured ordered first-row
+slowdown. M39ac and M40d2 remain open, as do the language compatibility,
+hardware NUMA and production qualification gaps.

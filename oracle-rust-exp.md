@@ -540,3 +540,21 @@ The syscall report recorded signed reply probes but its publication
 assertion only covered the warehouse execution phase. An injected
 publish=1 in a copied 1,024-statement report passed. The assertion now
 checks prepared_replies too. Keep setup markers outside that interval.
+
+### M39ab1 — Rounded ties
+
+The same two integers matched one equality and an UPDATE changed both
+rows. Projection also rounded i64::MAX up to 2^63. A lossy hash bucket
+is valid only when the residual check is exact. Both the numeric residual
+and output used that same lossy conversion. Keep wide integers in typed
+native code and separate wide and narrow parameterized programs.
+Recheck mathematical ties in i128. Disable a packed or ordering shortcut
+for ambiguous domains and retain the complete native scan.
+
+A second test then exposed debug overflow in typed arithmetic that had
+previously been hidden by floating conversion. Check both endpoints
+when changing admission to a native path. Widen before arithmetic and
+use the existing SUM conversion to store an exact i64 when possible.
+The same logic covers ABS and integer negation. A zero divisor remains
+NULL in SQL. MIN modulo -1 is well-defined even though its quotient
+does not fit in i64.

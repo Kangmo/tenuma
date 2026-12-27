@@ -28,7 +28,7 @@ struct OrderingPlan {
 impl OrderingPlan {
     // An equality probe supplies table positions in stable source order.
     // Prove monotonicity on the live version, including unmatched rows.
-    // The direct projection promotes integers to f64, as numeric_key does.
+    // A rounded key cannot prove the order of distinct wide integers.
     fn first_in_order(&self, source: &Projection<'_>, hits: Option<&[usize]>) -> bool {
         let (true, [(key, ascending, _)], Some(positions)) =
             (self.first_only, self.keys.as_slice(), hits)
@@ -43,7 +43,7 @@ impl OrderingPlan {
         };
         for &position in positions {
             let row = &source.table.rows[position];
-            let Some(bits) = row.get(column).and_then(Value::numeric_key) else {
+            let Some(bits) = row.get(column).and_then(Value::narrow_key) else {
                 return false;
             };
             let next = f64::from_bits(bits);

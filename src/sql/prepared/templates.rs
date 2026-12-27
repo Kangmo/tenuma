@@ -14,6 +14,7 @@ enum Symbol<'a> {
     Binary(&'a str),
     Unary(&'a str),
     Literal(Discriminant<Value>),
+    WideInteger,
 }
 
 struct Kernel {
@@ -37,7 +38,13 @@ impl<'a> Templates<'a> {
         match expr {
             Expr::Col(name) => self.key.push(Symbol::Column(name)),
             Expr::Lit(value) => {
-                self.key.push(Symbol::Literal(discriminant(value)));
+                // A typed-only literal must never inherit a previous
+                // statement's floating frame, in either binding order.
+                self.key.push(if value.is_wide_integer() {
+                    Symbol::WideInteger
+                } else {
+                    Symbol::Literal(discriminant(value))
+                });
                 self.literals.push(value.clone());
             }
             Expr::Bin { op, left, right } => {

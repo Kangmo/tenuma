@@ -81,14 +81,24 @@ pub(crate) fn truthy(v: Value) -> bool {
     }
 }
 
+fn compare_integer_float(integer: i64, float: f64) -> std::cmp::Ordering {
+    use std::cmp::Ordering::Equal;
+    // Rounding is monotonic. Only ties can hide a difference. A tie
+    // implies an integral float, possibly +2^63, which fits in i128.
+    match (integer as f64).partial_cmp(&float) {
+        Some(Equal) => i128::from(integer).cmp(&(float as i128)),
+        other => other.unwrap_or(Equal),
+    }
+}
+
 pub fn cmp_val(a: &Value, b: &Value) -> std::cmp::Ordering {
     use std::cmp::Ordering::*;
     match (a, b) {
         (Value::Int(x), Value::Int(y)) => x.cmp(y),
         (Value::Text(x), Value::Text(y)) => x.cmp(y),
         (Value::Float(x), Value::Float(y)) => x.partial_cmp(y).unwrap_or(Equal),
-        (Value::Int(x), Value::Float(y)) => (*x as f64).partial_cmp(y).unwrap_or(Equal),
-        (Value::Float(x), Value::Int(y)) => x.partial_cmp(&(*y as f64)).unwrap_or(Equal),
+        (Value::Int(x), Value::Float(y)) => compare_integer_float(*x, *y),
+        (Value::Float(x), Value::Int(y)) => compare_integer_float(*y, *x).reverse(),
         _ => a.to_text().cmp(&b.to_text()),
     }
 }
@@ -179,7 +189,11 @@ fn days_in_month(year: i64, month: u32) -> u32 {
 pub(crate) fn eval_un(op: &str, v: Value) -> Value {
     match op {
         "not" => if v.is_null() { Value::Null } else { Value::Bool(!truthy(v)) },
-        "-" => match v { Value::Int(n) => Value::Int(-n), Value::Float(f) => Value::Float(-f), _ => Value::Null },
+        "-" => match v {
+            Value::Int(n) => Value::from_integer(-i128::from(n)),
+            Value::Float(f) => Value::Float(-f),
+            _ => Value::Null,
+        },
         "+" => v,
         _ => Value::Null,
     }
@@ -231,22 +245,24 @@ pub fn eval_bin(op: &str, l: Value, r: Value) -> Value {
             let rf = match r { Value::Int(x) => *x as f64, Value::Float(x) => *x, _ => return Value::Null };
             Value::Float(lf.powf(rf))
         }
-        ("%", Value::Int(a), Value::Int(b)) => if *b == 0 { Value::Null } else { Value::Int(a % b) },
+        ("%", Value::Int(a), Value::Int(b)) if *b != 0 => Value::Int(a.wrapping_rem(*b)),
         ("%", Value::Int(a), Value::Float(b)) => if *b == 0.0 { Value::Null } else { Value::Float(*a as f64 % b) },
         ("%", Value::Float(a), Value::Int(b)) => if *b == 0 { Value::Null } else { Value::Float(a % (*b as f64)) },
         ("%", Value::Float(a), Value::Float(b)) => if *b == 0.0 { Value::Null } else { Value::Float(a % b) },
-        ("+", Value::Int(a), Value::Int(b)) => Value::Int(a + b),
+        ("+", Value::Int(a), Value::Int(b)) => Value::from_integer(i128::from(*a) + i128::from(*b)),
         ("+", Value::Float(a), Value::Float(b)) => Value::Float(a + b),
         ("+", Value::Int(a), Value::Float(b)) => Value::Float(*a as f64 + b),
         ("+", Value::Float(a), Value::Int(b)) => Value::Float(a + *b as f64),
         ("+", Value::Text(a), Value::Text(b)) => Value::Text(format!("{}{}", a, b)),
-        ("-", Value::Int(a), Value::Int(b)) => Value::Int(a - b),
+        ("-", Value::Int(a), Value::Int(b)) => Value::from_integer(i128::from(*a) - i128::from(*b)),
         ("-", Value::Float(a), Value::Float(b)) => Value::Float(a - b),
-        ("*", Value::Int(a), Value::Int(b)) => Value::Int(a * b),
+        ("-", Value::Int(a), Value::Float(b)) => Value::Float(*a as f64 - b),
+        ("-", Value::Float(a), Value::Int(b)) => Value::Float(a - *b as f64),
+        ("*", Value::Int(a), Value::Int(b)) => Value::from_integer(i128::from(*a) * i128::from(*b)),
         ("*", Value::Float(a), Value::Float(b)) => Value::Float(a * b),
         ("*", Value::Int(a), Value::Float(b)) => Value::Float(*a as f64 * b),
         ("*", Value::Float(a), Value::Int(b)) => Value::Float(a * *b as f64),
-        ("/", Value::Int(a), Value::Int(b)) if *b != 0 => Value::Int(a / b),
+        ("/", Value::Int(a), Value::Int(b)) if *b != 0 => Value::from_integer(i128::from(*a) / i128::from(*b)),
         ("/", Value::Float(a), Value::Float(b)) => Value::Float(a / b),
         ("/", Value::Int(a), Value::Float(b)) if *b != 0.0 => Value::Float(*a as f64 / b),
         ("/", Value::Float(a), Value::Int(b)) if *b != 0 => Value::Float(a / *b as f64),
@@ -303,12 +319,12 @@ fn scalar_builtin(name: &str, args: &[Value], sequence: Option<String>) -> Value
             None => Value::Null,
         },
         "ABS" => match args.first().cloned() {
-            Some(Value::Int(n)) => Value::Int(n.abs()),
+            Some(Value::Int(n)) => Value::from_integer(i128::from(n).abs()),
             Some(Value::Float(f)) => Value::Float(f.abs()),
             _ => Value::Null,
         },
         "MOD" => match (args.get(0).cloned(), args.get(1).cloned()) {
-            (Some(Value::Int(a)), Some(Value::Int(b))) if b != 0 => Value::Int(a % b),
+            (Some(Value::Int(a)), Some(Value::Int(b))) if b != 0 => Value::Int(a.wrapping_rem(b)),
             (Some(Value::Float(a)), Some(Value::Float(b))) if b != 0.0 => Value::Float(a % b),
             _ => Value::Null,
         },

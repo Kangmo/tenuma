@@ -288,10 +288,15 @@ part of execution. Strict preparation accepts signed numeric literals
 in INSERT VALUES, including decimal exponents. An expression such as
 `-(3+2)` still requires the broader batch entry point used by HA.
 
-**Large integer warning.** Integer storage can preserve values that the
-numeric projection and comparison paths round to the same binary64 value.
-This can make an UPDATE match multiple adjacent keys beyond 2^53. See
-[I14](oracle-rust-issues.md#i14--adjacent-large-integers-compare-equal-in-sql-m39ab).
+Integer keys and projected cells with magnitude at least 2^53 retain
+their signed 64-bit values in the typed native path. These integers
+print as digits without a decimal suffix. The SQL engine still uses
+binary64 for decimal literals, mixed floating arithmetic and results
+outside signed 64-bit storage. It does not implement arbitrary-precision
+Oracle NUMBER arithmetic. Review any updates made with affected keys
+on older builds against their source. The fix for
+[I14](oracle-rust-issues.md#i14--adjacent-large-integers-compare-equal-in-sql-m39ab)
+does not reconstruct past writes.
 
 To use the same execution path on a running HA primary, pass all statements
 to a single client invocation. Create the tables first using the regular

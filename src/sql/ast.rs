@@ -63,6 +63,26 @@ impl Default for Table {
 pub enum Value { Null, Int(i64), Float(f64), Text(String), Bool(bool) }
 
 impl Value {
+    // Starting at 2^53, consecutive integers can share one binary64 value.
+    const INTEGER_LIMIT: u64 = 1 << f64::MANTISSA_DIGITS;
+
+    pub(crate) fn is_wide_integer(&self) -> bool {
+        matches!(self, Self::Int(n) if n.unsigned_abs() >= Self::INTEGER_LIMIT)
+    }
+
+    // Without a residual predicate even an exact floating key at 2^53
+    // could match an adjacent integer in the same candidate bucket.
+    pub(crate) fn narrow_key(&self) -> Option<u64> {
+        let key = self.numeric_key()?;
+        (f64::from_bits(key).abs() < Self::INTEGER_LIMIT as f64).then_some(key)
+    }
+
+    // Scalar operations on two i64 values fit in i128. Share SUM's
+    // promotion rule only when the result cannot be stored as an i64.
+    pub(crate) fn from_integer(n: i128) -> Self {
+        i64::try_from(n).map(Self::Int).unwrap_or_else(|_| Self::Float(n as f64))
+    }
+
     // Candidate keys only. Check the original predicate after probing to
     // resolve collisions between integers that round to the same float.
     pub(crate) fn numeric_key(&self) -> Option<u64> {
@@ -89,9 +109,8 @@ impl Value {
             Value::Float(n) => {
                 // Direct projections promote integers to f64. Exact whole
                 // values need no decimal conversion. Keep the sign of -0.
-                const EXACT_LIMIT: f64 = (1_u64 << f64::MANTISSA_DIGITS) as f64;
                 let whole = *n as i64;
-                if n.abs() < EXACT_LIMIT && (whole as f64).to_bits() == n.to_bits() {
+                if n.abs() < Self::INTEGER_LIMIT as f64 && (whole as f64).to_bits() == n.to_bits() {
                     out.write_str(itoa::Buffer::new().format(whole))?;
                     out.write_str(".000000000000000")
                 } else {

@@ -268,7 +268,7 @@ impl Store {
             }
             let mut values = Vec::with_capacity(positions.len());
             for &i in positions {
-                values.push(f64::from_bits(table.rows[i].get(measure)?.numeric_key()?));
+                values.push(f64::from_bits(table.rows[i].get(measure)?.narrow_key()?));
             }
             index.packed = Some(Packed {
                 key,

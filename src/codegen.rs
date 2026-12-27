@@ -79,14 +79,29 @@ pub(crate) fn codegen_type(expr: &Expr) -> Option<NumType> {
 }
 
 /// Collect distinct column names in first-use order (the JIT frame layout).
-fn collect_vars(expr: &Expr, vars: &mut Vec<String>) {
+/// Keep the numeric shape eligible for a direct plan, but require
+/// typed native code if one of its constants would lose precision.
+fn collect_vars(expr: &Expr, vars: &mut Vec<String>) -> Option<()> {
     match expr {
-        Expr::Col(name) => { if !vars.iter().any(|v| v.eq_ignore_ascii_case(name)) { vars.push(name.clone()); } }
-        Expr::Bin { left, right, .. } => { collect_vars(left, vars); collect_vars(right, vars); }
-        Expr::Un { inner, .. } => collect_vars(inner, vars),
-        Expr::Call { args, .. } => { for a in args { collect_vars(a, vars); } }
+        Expr::Lit(value) if value.is_wide_integer() => return None,
+        Expr::Col(name) => {
+            if !vars.iter().any(|v| v.eq_ignore_ascii_case(name)) {
+                vars.push(name.clone());
+            }
+        }
+        Expr::Bin { left, right, .. } => {
+            collect_vars(left, vars)?;
+            collect_vars(right, vars)?;
+        }
+        Expr::Un { inner, .. } => collect_vars(inner, vars)?,
+        Expr::Call { args, .. } => {
+            for arg in args {
+                collect_vars(arg, vars)?;
+            }
+        }
         _ => {}
     }
+    Some(())
 }
 
 /// x86-64 emitter: stack-based evaluation. Each subexpression leaves its
@@ -260,7 +275,7 @@ static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Cache::shared);
 
 fn lookup_compiled(expr: &Expr) -> Option<(Arc<Code>, Vec<f64>)> {
     let mut vars = Vec::new();
-    collect_vars(expr, &mut vars);
+    collect_vars(expr, &mut vars)?;
     let mut emitter = Emitter { bytes: Vec::new(), constants: Vec::new(), depth: 0 };
     emitter.emit_expr(expr, &vars);
     emitter.emit(0xC3); // ret
@@ -309,6 +324,7 @@ impl Prepared {
         let constants = &mut frame[self.compiled.variables.len()..];
         assert_eq!(constants.len(), arguments.len());
         for (slot, value) in constants.iter_mut().zip(arguments) {
+            debug_assert!(!value.is_wide_integer());
             *slot = match value {
                 Value::Int(n) => *n as f64,
                 Value::Float(f) => *f,
@@ -334,7 +350,9 @@ impl Prepared {
                 continue;
             }
             let slot = self.slots.get(i).copied().unwrap_or_else(|| row.slot(name))?;
-            frame[i] = match row.vals.get(slot)? {
+            let value = row.vals.get(slot)?;
+            if value.is_wide_integer() { return None; }
+            frame[i] = match value {
                 Value::Int(n) => *n as f64,
                 Value::Float(f) => *f,
                 Value::Bool(b) => if *b { 1.0 } else { 0.0 },

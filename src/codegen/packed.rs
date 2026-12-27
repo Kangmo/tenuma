@@ -69,7 +69,7 @@ impl Filter {
         if column.eq_ignore_ascii_case("ROWNUM") {
             return None;
         }
-        Some((schema.slot(column)?, value.numeric_key()?))
+        Some((schema.slot(column)?, value.narrow_key()?))
     }
 
     fn kernel(&self, tail: usize) -> Option<&'static Code> {

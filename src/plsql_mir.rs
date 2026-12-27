@@ -158,6 +158,7 @@ impl Builder {
 
     fn check_expr_columns(&self, expr: &Expr) -> bool {
         match expr {
+            Expr::Lit(value) => !value.is_wide_integer(),
             Expr::Col(name) => !name.contains('.') && self.in_scope(name),
             Expr::Bin { left, right, .. } => {
                 self.check_expr_columns(left) && self.check_expr_columns(right)

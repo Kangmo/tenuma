@@ -1426,3 +1426,68 @@ and had materially different paired changes. There is no consistent
 four-worker speedup attributable to signed literals. The repeated
 indexed C medians were 2.10–2.80 times the prepared SQL rates.
 These are volatile adapted workloads, not audited TPC-C results.
+
+## Native wide integer handling, 2026-12-27
+
+M39ab1 checks integer widths before a floating kernel can use a literal
+or row cell. Tables, requests, the optimized Clang reference, and all
+expected outputs stayed identical to 401cbff. Each process validated its
+initial database, every read, and the final database. SQL also compared
+the complete reply stream. Preparation bound all 4,851 or 4,852 statements
+and published both native paths before execution. The [timing rules](#fully-prepared-execution-2026-12-27)
+remain in effect. Rates use 600 mixed operations per execution. The
+initial comparison used 15 alternating rounds each on 2, 2–3 and 2–5.
+
+| Seed | Workers | SQL prepare ms | SQL execute ms | Prepared SQL ops/s | C scan ops/s | Indexed C ops/s | Paired SQL change |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 24.652 | 4.023 | 149,155 | 234,475 | 1,177,082 | -0.17% |
+| A | 2 | 18.853 | 2.992 | 200,526 | 277,226 | 1,000,839 | -0.18% |
+| A | 4 | 13.805 | 1.804 | 332,535 | 288,070 | 718,013 | +0.34% |
+| B | 1 | 24.119 | 4.009 | 149,652 | 223,520 | 1,188,787 | +0.39% |
+| B | 2 | 19.207 | 3.001 | 199,910 | 356,464 | 983,304 | -0.86% |
+| B | 4 | 13.801 | 1.947 | 308,151 | 265,278 | 724,449 | -0.64% |
+
+The updated engine won 38 of 90 pairs, with paired median changes from
+−0.86% to +0.39%. This is a correctness change. Neither speedup nor
+performance equivalence is established. Indexed C was 2.16 and 2.35
+times faster on four workers. C uses a fixed schema and typed results.
+SQL still builds version-specific indexes during execution, performs
+transactional checks and formats every reply. These volatile timings
+do not measure durable commit latency or audited TPC-C throughput.
+
+The separate allocator trace for A saw the same 6,754 and 6,779
+allocation and growth requests as the prior build. Of the 6,754
+requests on a single worker, 2,551 originated in SELECT header
+reservation and 2,300 in the mutation reply writer. No executable
+publication occurred during execution. The one-worker syscall sample
+had 26 entries. The four-worker sample had 154, including 62 futex
+calls. Three were thread joins. The other 59 targeted two addresses.
+Syscall counts alone cannot identify the owner or cost of those waits.
+
+A separate stack collection on A used `strace -f -k -e trace=futex,write`
+on the unmetered cost runner with four workers. The execution markers
+enclosed 20 futex entries. The 19 private lock stacks led to glibc
+allocation or release. Eight led to __libc_malloc2, nine to
+_int_free_chunk, one to __realloc and one to thread arena cleanup.
+The other stack led to a thread join. Tracing perturbs scheduling,
+so these counts describe this sample only. They motivate measuring
+allocator traffic before changing application synchronization.
+
+At 1,024 input rows, the unmetered prepared projection took 54,604 ns
+per statement versus 56,416 ns in the baseline. The descending first-row
+probe took 35,008 ns versus 32,799 ns. It slowed in all 15 pairs with a
+median paired increase of 6.15%. [I15](oracle-rust-issues.md#i15--ordered-first-row-timing-after-wide-integer-checks-m39ab1)
+tracks the regression separately from correctness. Other paired changes
+for dense lookup, grouped lookup and update were within 0.55%.
+
+The same two CPU placements as in M39ab were interleaved after the
+other checks. Each placement used 15 alternating pairs. The first
+group crosses an L3 boundary and the second shares an L3 cache.
+The host is shared. This comparison alone cannot isolate cache costs.
+
+| CPUs | Seed | SQL prepare ms | SQL execute ms | Prepared SQL ops/s | C scan ops/s | Indexed C ops/s | Paired SQL change |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 2–5 | A | 13.350 | 1.795 | 334,326 | 260,252 | 723,950 | -2.05% |
+| 2–5 | B | 15.418 | 2.023 | 296,608 | 252,541 | 707,019 | +1.99% |
+| 44–47 | A | 12.542 | 1.755 | 341,838 | 283,604 | 946,487 | -1.18% |
+| 44–47 | B | 12.482 | 1.764 | 340,146 | 324,296 | 954,557 | +0.35% |

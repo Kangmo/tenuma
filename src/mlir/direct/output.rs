@@ -19,7 +19,7 @@ impl OrderSource<usize> for Projection<'_> {
         // Unadorned columns have NumType::Float in the numeric JIT.
         // Ordering and projection must see exactly the same conversion.
         match value {
-            Value::Int(n) => Cow::Owned(Value::Float(*n as f64)),
+            Value::Int(n) if !value.is_wide_integer() => Cow::Owned(Value::Float(*n as f64)),
             Value::Bool(b) => Cow::Owned(Value::Float(u8::from(*b) as f64)),
             other => Cow::Borrowed(other),
         }

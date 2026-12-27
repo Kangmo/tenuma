@@ -80,9 +80,7 @@ impl Accumulator {
         match self.kind {
             Kind::Count => Value::Int(self.count),
             _ if self.count == 0 => Value::Null,
-            Kind::Sum if self.float.is_none() => i64::try_from(self.integer)
-                .map(Value::Int)
-                .unwrap_or_else(|_| Value::Float(self.integer as f64)),
+            Kind::Sum if self.float.is_none() => Value::from_integer(self.integer),
             Kind::Sum | Kind::Avg => {
                 let total = self.float.unwrap_or_default() + self.integer as f64;
                 if matches!(self.kind, Kind::Avg) {
