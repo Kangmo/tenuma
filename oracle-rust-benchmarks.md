@@ -5715,3 +5715,68 @@ allocation bytes. Reusing the buffers requested 872 bytes in eight
 allocations with no reallocations. Both executions made two munmap
 calls. The counts exclude the initial fill in the reuse case and the
 subsequent conversion to owned strings.
+
+## Standard cursor declarations, 2026-12-28
+
+This retest compares f7352eb with the release that accepts
+`CURSOR q IS SELECT ...`. Neither warehouse trace contains a PL/SQL
+declaration, so these measurements check the rest of the release.
+The [19 SQL shapes](tests/benchmark/tpcc/warehouse-sql.md), two frozen
+datasets, Clang binaries, validation and execution boundaries match
+the preceding comparison. All 720 executions passed. Each rate is the
+median in-process requests/s for 15 rounds. The timing columns are
+medians for the full 600 requests. Change and wins use individually
+paired executions, so the change can differ from a ratio of medians.
+
+| Seed | Workers | CPU | Prior SQL | Current SQL | Change | Wins | Prep ms | Execute ms | Scan C | Indexed C | C / SQL |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 272,909 | 271,318 | -1.46% | 3/15 | 22.532 | 2.211 | 225,747 | 1,178,666 | 4.34× |
+| A | 1 | 44 | 277,729 | 273,937 | -1.35% | 2/15 | 22.376 | 2.190 | 226,223 | 1,196,709 | 4.37× |
+| A | 2 | 2 | 381,027 | 371,919 | -2.74% | 3/15 | 16.092 | 1.613 | 290,824 | 1,004,808 | 2.70× |
+| A | 2 | 44 | 381,503 | 373,172 | -1.82% | 2/15 | 15.956 | 1.608 | 287,475 | 1,022,652 | 2.74× |
+| A | 4 | 2 | 590,722 | 588,534 | -0.75% | 6/15 | 11.815 | 1.019 | 273,823 | 756,777 | 1.29× |
+| A | 4 | 44 | 675,791 | 665,258 | -1.12% | 6/15 | 11.210 | 0.902 | 309,935 | 960,487 | 1.44× |
+| B | 1 | 2 | 275,981 | 276,336 | +0.76% | 10/15 | 22.479 | 2.171 | 236,785 | 1,181,130 | 4.27× |
+| B | 1 | 44 | 280,559 | 279,319 | -0.13% | 7/15 | 22.022 | 2.148 | 224,760 | 1,211,698 | 4.34× |
+| B | 2 | 2 | 374,185 | 372,845 | -0.48% | 7/15 | 16.473 | 1.609 | 312,318 | 1,012,708 | 2.72× |
+| B | 2 | 44 | 375,593 | 373,354 | +0.18% | 8/15 | 16.275 | 1.607 | 312,677 | 1,029,933 | 2.76× |
+| B | 4 | 2 | 626,951 | 581,369 | 0.00% | 7/15 | 12.112 | 1.032 | 275,753 | 694,861 | 1.20× |
+| B | 4 | 44 | 678,347 | 678,263 | -1.37% | 6/15 | 11.401 | 0.885 | 338,838 | 928,887 | 1.37× |
+
+The paired median was −0.89%, with 67 wins in 180 pairs. On CPUs
+44–47 indexed C led by 1.44× and 1.37×. The scan strategy trailed SQL
+in all 12 cases. The declaration fix does not close the indexed C gap.
+
+### Timing controls
+
+Compared the current release with two byte-identical copies of the
+prior runner. For each seed, CPU placement and worker count, each
+of the six possible orderings ran twice. The copy columns compare
+the two prior copies. The current change compares the new rate to the
+mean of the two prior rates within each triple.
+
+| Workers | First CPU | Triples | Copy difference | Absolute difference | Current change | Current wins |
+|---:|---|---:|---:|---:|---:|---:|
+| 1 | 2 | 24 | -0.31% | 0.87% | -0.88% | 4 |
+| 1 | 44 | 24 | -0.11% | 0.50% | -0.97% | 3 |
+| 1 | Both | 48 | -0.12% | 0.76% | -0.93% | 7 |
+| 2 | 2 | 24 | -0.56% | 1.49% | -0.25% | 7 |
+| 2 | 44 | 24 | -0.09% | 0.86% | -0.30% | 10 |
+| 2 | Both | 48 | -0.17% | 1.09% | -0.30% | 17 |
+| 4 | 2 | 24 | +1.77% | 4.44% | +0.06% | 12 |
+| 4 | 44 | 24 | +0.09% | 1.81% | -0.71% | 11 |
+| 4 | Both | 48 | +0.43% | 2.75% | -0.47% | 23 |
+
+All 432 control executions passed. The one-worker median was −0.93%
+and the new release won only seven of 48 triples. Both CPU placements
+showed the same direction. I34 tracks this small regression. For two
+and four workers the observed differences were smaller than the
+median absolute difference between identical copies.
+
+All 269 debug and 269 release tests passed. The separate placement,
+publication, ordinary and shared client checks, single-node container
+kill, virtual two-node failover and guest reset series passed on the
+same release binary. The stored procedure test also killed the server
+after one committed and one uncommitted cursor-driven update. It
+recovered exactly the committed rows and successfully ran and rolled
+back another invocation.

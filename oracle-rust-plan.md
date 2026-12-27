@@ -2029,3 +2029,39 @@ results and times query receipt through consumption and ACK.
   An older reader cannot interpret that new variant. Physical two-node
   qualification, resource bounds, projection timing, the indexed
   C throughput gap and the I30 cursor declaration defect remain open.
+
+### M39ac2t — Standard explicit cursor declarations
+
+- EXISTS / HAVE. The declaration parser reads the name first.
+  Live pending-order blocks returned ORA-01001 three times for
+  CURSOR q IS. Reversing those two words made the same cases work.
+  The compiler already emits cursor declarations, saves shadowed
+  bindings, restores them on block exit, and handles OPEN/FETCH/CLOSE.
+- COMPOSITION / GAP. Recognize an unquoted leading CURSOR, consume
+  the name using the existing identifier parser, then share the
+  declaration, query parser and native operations with the accepted
+  name-first form. Keep quoted identifiers and noncursor declarations.
+  No AST layout change. Parameterized cursors remain out of scope.
+- COMPOSITION / GAP. Require a failing CLI regression first. Cover
+  nested bindings, attributes and handled exceptions, ordered compound
+  queries, procedures, and the previous declaration spelling. Compare
+  trace block counts, live debug/release, sessions after SIGKILL and
+  existing transaction, native execution and workload tests.
+
+#### Gap Registry after M39ac2t
+
+- EXISTS / HAVE. I30 resolved for nonparameterized cursors.
+  Both declaration orders reuse the same stored syntax and machine
+  code. Native status flags, nested exceptions, a quoted cursor name,
+  a variable named cursor and ordered compound queries passed.
+- COMPOSITION / HAVE. Recovered the procedure across process deaths
+  and both reader versions. The earlier executable failed the new
+  task-queue test. The fixed release recovered one committed change,
+  discarded a pending one and rolled back the next invocation.
+- EXISTS / PARTIAL. Parameterized cursors and other PL/SQL gaps remain.
+  I32 and I33 track bare procedure calls and quoted scalar references.
+  Worker throughput, resource controls and physical multi-socket
+  testing remain open.
+- EXISTS / PARTIAL. I34 tracks a repeatable 0.93% single-worker
+  throughput loss in the release comparison. Isolate worker and
+  per-table costs separately from the declaration fix.

@@ -1124,3 +1124,14 @@ suppressed and prove rejection with an actual 64 KiB slot.
 - The native dispatch macro expands each pattern in a let statement.
   A bare alternation failed to compile. Separate entries reuse the
   same execute_select function and keep the existing macro unchanged.
+
+### M39ac2t, 2026-12-28
+
+- Standard CURSOR q IS failed on OPEN while q CURSOR IS succeeded.
+  The declaration loop consumed the keyword as a name. Recognize the
+  leading form only when IS follows the name. Reuse the existing
+  native cursor declaration before TYPE filtering. This preserves a
+  variable named cursor and a quoted cursor named "TYPE".
+- A procedure call written without parentheses failed before entering
+  the procedure, obscuring the declaration test. Use pc() to isolate
+  OPEN. Track the bare call and quoted scalar behavior separately.

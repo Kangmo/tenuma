@@ -115,3 +115,51 @@ begin begin raise zero_divide; exception when zero_divide then raise; end; excep
         "{trace}"
     );
 }
+
+#[test]
+fn standard_cursor_declarations_use_native_scope_and_query_stages() {
+    let (out, trace) = session(concat!(
+        "create table pending(id int, v varchar2(16))\n",
+        "insert into pending values(3,'c'),(2,'b'),(1,'a')\n",
+        "declare cursor q is select v from pending order by id; x varchar2(16); ",
+        "begin open q; fetch q into x; dbms_output.put_line(x||':'||q%rowcount); ",
+        "declare cursor q is select v from pending where id=3; ",
+        "begin open q; fetch q into x; dbms_output.put_line(x); ",
+        "raise zero_divide; exception when zero_divide then null; end; ",
+        "fetch q into x; dbms_output.put_line(x||':'||q%rowcount); close q; ",
+        "dbms_output.put_line('closed='||q%isopen); end;\n",
+        "declare x varchar2(16); cursor q is select v from pending where id=1 ",
+        "union all select v from pending where id>1 order by v desc ",
+        "offset 1 rows fetch next 1 rows only; begin open q; fetch q into x; ",
+        "dbms_output.put_line(x||':'||q%found); fetch q into x; ",
+        "dbms_output.put_line('end='||q%notfound); close q; end;\n",
+        "create or replace procedure pc is cursor q is select v from pending ",
+        "order by id desc; x varchar2(16); begin open q; fetch q into x; ",
+        "close q; dbms_output.put_line(x); end;\n",
+        "begin pc(); end;\n",
+        "declare q cursor is select v from pending where id=2; x varchar2(16); ",
+        "begin open q; fetch q into x; close q; dbms_output.put_line(x); end;\n",
+    ));
+    assert_eq!(
+        out.trim(),
+        concat!(
+            "Table PENDING created\n3 rows inserted\na:1\nc\nb:2\nclosed=false\n",
+            "b:true\nend=true\nProcedure created\nc\nb"
+        )
+    );
+    assert_eq!(
+        trace.matches("plsql-native: block bytes=").count(),
+        6,
+        "{trace}"
+    );
+}
+
+#[test]
+fn cursor_prefix_preserves_variable_and_quoted_names() {
+    let (out, _) = session(concat!(
+        "declare cursor varchar2(8):='plain'; begin dbms_output.put_line(cursor); end;\n",
+        "declare cursor \"TYPE\" is select 'typed' as a from dual; x varchar2(16); ",
+        "begin open \"TYPE\"; fetch \"TYPE\" into x; close \"TYPE\"; dbms_output.put_line(x); end;\n",
+    ));
+    assert_eq!(out.trim(), "plain\ntyped");
+}

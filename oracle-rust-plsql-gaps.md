@@ -1,4 +1,4 @@
-# PL/SQL coverage through M34
+# PL/SQL coverage through M39ac2t
 
 Implemented in M12: anonymous blocks, typed declarations
 (`:=`, `DEFAULT`, `CONSTANT`, `NOT NULL` accepted), assignment,
@@ -18,7 +18,16 @@ runtime error returns a status or transfers to an exception handler.
 The numeric path can print an integral floating-point value without
 fractional digits. The HA snapshots include stored routine definitions.
 
+Explicit cursors accept `CURSOR q IS SELECT ...` and the earlier
+`q CURSOR IS SELECT ...` syntax. Both feed the same native cursor
+operations. The declaration works in nested blocks and stored routines.
+The [procedure recovery test](tests/failover.rs) commits one cursor
+update, kills the process during another and checks the restored state.
+
 Deferred:
+
+- Bare procedure calls without parentheses and quoted scalar variable
+  lookup. See [I32 and I33](oracle-rust-issues.md#i32--procedure-calls-without-parentheses-m39ac2t).
 
 - Packages, package-level state and overloaded routines.
 - `%TYPE` / `%ROWTYPE`, records, collections, `TYPE ... TABLE`,

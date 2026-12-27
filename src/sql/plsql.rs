@@ -206,9 +206,25 @@ fn eat_optional_block_label(parser: &mut Parser) {
 fn parse_declarations(parser: &mut Parser) -> Vec<PlDeclaration> {
     let mut declarations = Vec::new();
     while !parser.is_kw("BEGIN") && !matches!(parser.peek(), super::lexer::Tok::Eof) {
+        // CURSOR can also be a variable name. Only the complete prefix
+        // introduces a nonparameterized cursor declaration.
+        let cursor_prefix = parser.is_kw("CURSOR")
+            && matches!(parser.peek_at(2), super::lexer::Tok::Ident(word) if word == "IS");
+        if cursor_prefix { parser.next(); }
         let name = parser.ident();
         if name.is_empty() {
             if !parser.eat_punct(';') { parser.next(); }
+            continue;
+        }
+        if cursor_prefix || parser.eat_kw("CURSOR") {
+            if parser.at_punct('(') { parser.skip_parens(); }
+            parser.eat_kw("IS");
+            let query = parser.parse_select_query();
+            parser.eat_punct(';');
+            declarations.push(PlDeclaration {
+                name, kind: PlDeclKind::Cursor, ty: String::new(),
+                is_constant: false, default: None, cursor_query: Some(Box::new(query)),
+            });
             continue;
         }
         if name == "TYPE" {
@@ -220,17 +236,6 @@ fn parse_declarations(parser: &mut Parser) -> Vec<PlDeclaration> {
             declarations.push(PlDeclaration {
                 name, kind: PlDeclKind::Exception, ty: String::new(),
                 is_constant: false, default: None, cursor_query: None,
-            });
-            continue;
-        }
-        if parser.eat_kw("CURSOR") {
-            if parser.at_punct('(') { parser.skip_parens(); }
-            parser.eat_kw("IS");
-            let query = parser.parse_select_query();
-            parser.eat_punct(';');
-            declarations.push(PlDeclaration {
-                name, kind: PlDeclKind::Cursor, ty: String::new(),
-                is_constant: false, default: None, cursor_query: Some(Box::new(query)),
             });
             continue;
         }

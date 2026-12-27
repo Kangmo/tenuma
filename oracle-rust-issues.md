@@ -664,7 +664,9 @@ strings and use the current unmetered cost runner for borrowed output.
   Existing cursor tests use the reversed spelling, bypassing the defect.
   Parse the standard prefix first, preserve existing programs, and
   check native cursor lifetime, attributes, nested shadowing and
-  compound ordering. Resolved no.
+  compound ordering. Resolved yes for nonparameterized cursors in
+  M39ac2t. IS after the name distinguishes the prefix from a variable
+  named cursor. Both forms generate the same native operations.
 
 ### I31 — Compound catalog incompatibility after 08b8e8f
 
@@ -679,3 +681,32 @@ strings and use the current unmetered cost runner for borrowed output.
   preserved views and synonyms across the upgrade and common forms
   across a downgrade. Keep 08b8e8f out of deployment. All readers
   must support QueryTail before storing that new variant.
+
+### I32 — Procedure calls without parentheses, M39ac2t
+
+- Create procedure pc without arguments. BEGIN pc; END; gives ORA-00900
+  while BEGIN pc(); END; enters the procedure. This also occurs on
+  f7352eb. parse_identifier_statement recognizes a call only when it
+  sees an opening parenthesis. Bind a declared routine followed by a
+  semicolon through the existing native call path and test unknown
+  names and required arguments. Resolved no.
+
+### I33 — Quoted PL/SQL scalar references, M39ac2t
+
+- DECLARE "CURSOR" VARCHAR2(8):='quoted'; BEGIN
+  DBMS_OUTPUT.PUT_LINE("CURSOR"); END; prints an empty string on
+  f7352eb and the new build. The parser preserves SQL quoting on
+  references but stores an unquoted declaration name. Frame::column
+  passes the encoded name to PlEnv::lookup. Bind quoted scalar names
+  consistently and test case-sensitive names and collisions. Resolved no.
+
+### I34 — Single-worker prepared SQL timing, M39ac2t
+
+- Compare both frozen seeds on CPUs 2 and 44 against two identical
+  copies of f7352eb in all six orders twice. The corrected runner won
+  only 7/48 one-worker triples and the median change was −0.93%.
+  Two- and four-worker differences were within typical copy variation.
+- Cause unresolved. No PL/SQL declaration executes on these traces.
+  Compare the same linked code with input-selectable controls, inspect
+  emitted worker bytes and isolate per-table cost before attributing
+  the timing change to a specific path. Resolved no.

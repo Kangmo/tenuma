@@ -2373,3 +2373,15 @@ No old tag moved. The stored view and following synonym survived
 decode and byte comparison. Both generations read common views
 after kills. The new variant requires a compatible reader. No new
 defect found. Verified capture 87.
+
+### M39ac2t pre-build desk check, 2026-12-28
+
+Checked the declaration loop, quoted token kind, bounded peek_at,
+ident, type and exception declarations, query parsing, native
+Compiler::declare and Program::run cleanup, and the CLI trace counter.
+The leading form consumes CURSOR once. Short-circuit evaluation keeps
+the next token for IS. A name-first declaration still consumes its
+keyword after ident. The existing state, persisted routine and
+machine-code operations are unchanged. For the kill regression the
+primary guard waits for the child, then the next process reopens the
+same isolated directory. Each read compares all three rows.

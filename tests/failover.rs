@@ -877,3 +877,52 @@ fn unknown_destination_never_advances_the_generation() {
         assert_eq!(rows.trim(), "1 rows selected.\nV\n5.000000000000000");
     }
 }
+
+#[test]
+fn stored_cursor_updates_recover_only_committed_work() {
+    const ADVANCE: &str = "begin advance(); end;";
+    const ROWS: &str = "select state from tasks order by id";
+    const COMMITTED: &str = "3 rows selected.\nSTATE\ndone\nopen\nopen";
+    const PENDING: &str = "3 rows selected.\nSTATE\ndone\ndone\nopen";
+    let dir = Cluster::new("cursor-recovery");
+    let mut primary = dir.start("0");
+    let mut client = dir.primary("0", &mut primary);
+    client.check(
+        "create table tasks(id int primary key, state varchar2(10))",
+        "created",
+    );
+    client.check(
+        "insert into tasks values(3,'open'),(2,'open'),(1,'open')",
+        "3 rows inserted",
+    );
+    client.check(
+        concat!(
+            "create or replace procedure advance is cursor q is ",
+            "select id from tasks where state='open' order by id fetch first 1 rows only; ",
+            "target_id number; begin open q; fetch q into target_id; ",
+            "if q%found then update tasks set state='done' where id=target_id; ",
+            "end if; close q; end;"
+        ),
+        "Procedure created",
+    );
+    client.check("begin", "Begin");
+    client.check(ADVANCE, "successfully completed");
+    client.check("commit", "Commit");
+    let generation = client.sql("status");
+    assert_eq!(client.sql(ROWS).trim(), COMMITTED);
+    client.check("begin", "Begin");
+    client.check(ADVANCE, "successfully completed");
+    assert_eq!(client.sql(ROWS).trim(), PENDING);
+    drop(primary);
+
+    let mut restarted = dir.start("0");
+    let mut recovered = dir.primary("0", &mut restarted);
+    assert_eq!(recovered.sql("status"), generation);
+    assert_eq!(recovered.sql(ROWS).trim(), COMMITTED);
+    recovered.check("begin", "Begin");
+    recovered.check(ADVANCE, "successfully completed");
+    assert_eq!(recovered.sql(ROWS).trim(), PENDING);
+    recovered.check("rollback", "Rollback");
+    assert_eq!(recovered.sql(ROWS).trim(), COMMITTED);
+    assert_eq!(recovered.sql("status"), generation);
+}
