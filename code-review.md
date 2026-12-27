@@ -48,3 +48,5 @@
 - M39i reviewed bound scalar template lifetimes, exact prefix keys, numeric frame lengths and typed slot order. Checked the independent trace against its original driver and confirmed that changing the seed cannot inject driver source.
 - b1e0f0c post-commit. Indexed instantiate and traced across numeric and typed fallbacks. The shared template retains no mutable scratch. The live counter returned five reuses on one table and one on the other. Both independent controls passed the six durable comparisons.
 - M39j traced scanning through all parser entries and durable completion. Confirmed lexical errors discard the token prefix and the transaction is aborted before publication. Existing damaged values are unchanged.
+- 3d4672a post-commit. Traced Lexer::tokens through number, parse and batch error paths. No token prefix survives lexical failure. Existing damaged records still need external checks.
+- M39k reviewed measurement lifetimes, allocator safety, normal replay isolation and syscall parsing. A missing update sample failed the completeness gate.

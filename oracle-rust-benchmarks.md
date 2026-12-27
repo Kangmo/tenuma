@@ -435,3 +435,69 @@ operations/s including preparation on the first seed and 23,348 to 25,841
 on the second. Both datasets produced identical replies and recovered
 tables. Use the within-run pairs to assess this change. The host load
 differs between measurement windows.
+
+## M39k — where the resident workload spends time
+
+Run `bash tests/benchmark/tpcc/costs.sh "$trace"` after check.sh and a
+release library build on Linux. The script emits the directory containing
+raw strace, meter, timing and validation logs. CPU and QUAD select affinity.
+The plain and instrumented builds use the same SQL library. Five plain
+samples per case, one counter run and a separate syscall trace. Loading,
+snapshot comparison and read verification are outside the phases.
+getrusage includes the two marker writes. Allocation bytes include the
+full requested capacity of each realloc and do not estimate peak memory.
+
+Four workers, CPUs 2–5, 4,851 statements, primary seed. Median wall and
+aggregate process CPU in milliseconds. Calls are syscall entries under
+tracing and include worker startup and teardown. Contention varies by run.
+
+| Phase | Wall | CPU | Kernel CPU | Alloc | Realloc | Requested bytes | Calls | RW to RX |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Parse | 7.44 | 20.45 | 8.65 | 195283 | 15655 | 22524492 | 1771 | 0 |
+| Bind | 5.38 | 11.39 | 4.90 | 33105 | 1053 | 8197738 | 587 | 124 |
+| Execute | 9.24 | 19.47 | 7.77 | 53710 | 12767 | 5355733 | 961 | 207 |
+
+In execution there were 210 mmap, 307 munmap, 207 executable protection
+changes, 73 other mprotect and 116 futex entries. The second seed also
+had 207 publications. No file IO was observed in these execution windows.
+Stack traces from separate strace -k runs located parse-time writable
+mprotect in glibc arena allocation. Most traced execution futex stacks
+involved libc malloc and free. The workers are recreated at phase boundaries.
+Of the single-worker executable changes, 200 came from typed UPDATE
+assignment compilation, five from resident projection shapes and one
+each from mutation and packed count. Binding published 100 ordered filters,
+20 numeric programs and one batch program. These are per-site or per-shape
+costs. The isolated warmed loops recorded zero syscalls across all 24 cases
+on both seeds. This observation excludes durable log writes and replication.
+
+Single-worker execution used 54,087 allocations and 12,770 reallocations.
+A separate diagnostic build captured native stacks to the first JIT boundary
+at every request. The count and requested bytes matched the regular meter.
+Nearest symbol groups include formatting and Value::to_text (21,413),
+opening result rows (10,879), the mutation update callback (10,300),
+index extension (5,470), Update::execute (5,444), and cloning candidate
+lists (3,751). These counts are mutually exclusive. They do not assign
+elapsed time to functions. The hand-coded C driver preallocates tables and
+uses typed results. Its timed loop avoids the full SQL reply contract.
+
+| Warm operation on 1,024 rows | µs per statement | Alloc | Realloc |
+|---|---:|---:|---:|
+| Numeric count | 21.84 | 14 | 3 |
+| Numeric projection | 61.20 | 1037 | 11 |
+| Text projection | 93.95 | 2061 | 11 |
+| Numeric formatting alone | 242.94 | 3074 | 1034 |
+| Update with no hits | 20.72 | 21 | 7 |
+| Update all, no key | 226.54 | 2081 | 8 |
+| Update one by key | 6.90 | 29 | 7 |
+| Update all, unchanged primary key | 21248.67 | 4129 | 8 |
+
+Count and zero-hit mutation allocations stayed flat from 64 to 1,024 rows.
+Direct projection allocates a row vector and clones each text value.
+Formatting produces per-cell strings, a vector, and a joined row. Updating
+stages an owned row and copies its string before applying the change.
+The unchanged-key case took 98, 1,366 and 21,249 µs at 64, 256 and 1,024
+rows. validate_candidate rebuilds key lists and compares each candidate
+to the other rows, looking up staged changes for each comparison. The
+benchmark's large writable tables lack those keys, so this scaling issue
+cannot explain its entire gap to C. CPU hardware events were unavailable
+under the host perf policy. No cycle or cache-miss estimates are inferred.

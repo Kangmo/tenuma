@@ -796,3 +796,6 @@ Traced Worker::compile through Plan::bind_with and Update::bind into Templates::
 
 ## M39j
 Traced CLI, session, batch and PL/SQL entry through Lexer::tokens and Parser::parse. A lexical failure discards the entire prefix, including otherwise valid DML before a bad trailing comment. The standard error path aborts the current transaction. Decimal and exponent scanning consumes at least one digit and never consumes a range operator. UTF-8 slices begin and end at ASCII delimiters or numeric boundaries, and quoted delimiters are doubled explicitly. Input length bounds all byte advances and missing delimiters are checked before slicing. Reviewed statement, transaction and batch verification. Out-of-range integer literals are rejected at tokenization before unary operators. Existing SQL numeric precision limits remain.
+
+## M39k
+Traced both cfg builds from replay through authoritative snapshot checks, parse, binding, joined worker execution and drop. Markers are external to the wall and allocator samples. All allocator methods forward the original layout, growth size and pointer and use no recursive allocations. getrusage reads initialized storage only after success. Checked the missing marker case and both reports. No engine or ordinary replay instrumentation is enabled by default.

@@ -339,3 +339,6 @@ The numeric cache avoided executable publication on a hit but still emitted byte
 
 ## M39j
 The lexer converted bad integer and floating values to zero and tested only for a decimal point to classify numeric tokens. A valid exponent was sent to the integer parser. Byte-by-byte casts damaged multibyte strings. Parse directly from validated UTF-8 slices, preserve PL/SQL ranges and reject invalid tokens before passing SQL to the parser. Bounds reflect the current i64 and finite f64 engine types. Existing incorrectly stored data requires independent review.
+
+## M39k
+Whole-process system-call totals combined allocator arena growth, JIT publication, thread setup and fixture work. Bracket each phase, separate writable and executable mprotect, and run allocation counters separately from clocks. strace stack addresses were ELF file offsets. Resolve them with the text segment virtual-address delta or addr2line reports unrelated functions. A separate fixed-address allocator probe matched every request and byte.

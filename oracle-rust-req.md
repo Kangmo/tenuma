@@ -129,3 +129,4 @@ reverse engineer it; build an Oracle DBMS server binary from scratch in Rust.
 - Continue Oracle compatibility work and make the product production ready. Keep the native-only execution contract and the existing durability and NUMA recovery checks.
 - The owner requires LLVM Clang with full compiler optimization for the hand-coded C program.
 - Target hand-written C throughput with SQL-generated assembly running on multiple threads, preserving the shared dataset and all results.
+- Profile per-row expenses including system calls, allocation, copying, lookup, constraint checks, synchronization and formatting. Separate setup from execution on the verified workload.

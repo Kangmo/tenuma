@@ -1,4 +1,6 @@
 mod canonical;
+#[cfg(cost_probe)]
+mod costs;
 use oracle_rust::{
     sql::{batch::Batch, exec_stmt, lexer::Lexer, parser::Parser, run_sql_with},
     store::Store,
@@ -19,6 +21,10 @@ fn check(name: &str, actual: &str) {
 
 fn main() {
     let mode = std::env::args().nth(1).unwrap();
+    #[cfg(cost_probe)]
+    if mode == "rows" {
+        return costs::rows::run();
+    }
     let mut store = Store::memory();
     for sql in fs::read_to_string("load.sql").unwrap().lines() {
         let output = run_sql_with(sql, &mut store);
@@ -46,6 +52,8 @@ fn main() {
     let workers = mode
         .strip_prefix("batch-")
         .map(|n| n.parse::<usize>().unwrap());
+    #[cfg(cost_probe)]
+    let sample = costs::Sample::start("parse", sql.len(), 1);
     let parsed = match mode.as_str() {
         "text" | "export" => None,
         _ if workers.is_some() => {
@@ -58,12 +66,20 @@ fn main() {
         ),
         _ => panic!("expected text, export, parsed or batch-N"),
     };
+    #[cfg(cost_probe)]
+    sample.finish();
+    #[cfg(cost_probe)]
+    let sample = costs::Sample::start("bind", sql.len(), 1);
     let batch = workers.map(|n| {
         let plan = Batch::prepare(&mut store, parsed.as_ref().unwrap(), n).unwrap();
         assert_eq!(plan.workers(), n);
         plan
     });
     let prepare = prepare_start.elapsed();
+    #[cfg(cost_probe)]
+    sample.finish();
+    #[cfg(cost_probe)]
+    let sample = costs::Sample::start("execute", sql.len(), 1);
     let start = Instant::now();
     if let Some(plan) = batch {
         outputs = plan.execute().unwrap();
@@ -77,6 +93,8 @@ fn main() {
         }
     }
     let elapsed = start.elapsed();
+    #[cfg(cost_probe)]
+    sample.finish();
     let mut reads = String::new();
     for (statement, output) in sql.iter().zip(&outputs) {
         assert!(!output.starts_with("ORA-"), "{output}");

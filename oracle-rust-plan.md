@@ -241,3 +241,17 @@ doubled delimiters and reject unterminated tokens before any statement
 executes, including an earlier write in the same batch. Check exact storage
 and transaction generation after a kill. Repeat throughput, paired driver
 checks and failover with the hardened parser.
+
+M39k. EXISTS / PARTIAL. Reuse the verified replay for phase measurements and
+the actual resident SQL interfaces for controlled scans. Measure separately
+with an allocation counter, strace and uninstrumented inner loops. Record
+process CPU, faults, wall time and worker counts. Compare zero, one and
+all matches, numeric and string projections, formatting alone, key validation
+and wide mutations at increasing cardinalities. Keep the normal replay free
+of instrumentation. Verify the fixture, read stream, final database and
+meter arithmetic. Attribute repeated allocations to callers before changing
+the engine. GAP remains for removing the measured costs.
+M39k EXISTS / HAVE for phase and scaling measurements. M39l GAP for direct
+formatting, M39m GAP for unchanged key validation, M39n GAP for repeated
+assignment and filter compilation. Avoid extending a microbenchmark result
+to the full driver without paired timings.

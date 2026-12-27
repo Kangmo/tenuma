@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Run against the combined output of costs.sh.
+set -euo pipefail
+awk '
+/^CASE / { mode = $2 }
+/^COST / {
+    delete field
+    for (i = 2; i <= NF; ++i) {
+        split($i, pair, "=")
+        field[pair[1]] = pair[2]
+    }
+    phase = field["phase"]
+    key = mode SUBSEP phase SUBSEP (mode == "rows" ? field["size"] : "batch")
+    if (field["ns"] <= 0 || field["reps"] < 1) exit 1
+    if (field["meter"] == "on") {
+        if (phase == "control" && field["alloc"] == 2 && field["realloc"] == 1 &&
+            field["free"] == 2 && field["bytes"] == 56) control++
+        if ("alloc" in field && "realloc" in field && "free" in field && "bytes" in field)
+            seen[key]++
+    } else if (field["cpu_us"] > 0) timed[key]++
+}
+/^CALLS / {
+    split($3, size, "=")
+    calls[mode, $2, mode == "rows" ? size[2] : "batch"]++
+}
+function require_sample(mode, phase, size, key) {
+    key = mode SUBSEP phase SUBSEP size
+    if (seen[key] != 1 || !timed[key] || calls[key] != 1) {
+        print "incomplete measurements for", mode, phase, size
+        exit 1
+    }
+}
+END {
+    if (control != 1) { print "allocator control missing or incorrect"; exit 1 }
+    split("parse bind execute", batch)
+    for (i in batch) {
+        require_sample("batch-1",batch[i],"batch")
+        require_sample("batch-4",batch[i],"batch")
+    }
+    split("count project text format update_none update_all update_one update_key", rows)
+    for (i in rows)
+        for (n=64; n<=1024; n*=4) require_sample("rows",rows[i],n)
+}' "${1:?expected profile log}"

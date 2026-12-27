@@ -1,0 +1,92 @@
+use super::Sample;
+use oracle_rust::{
+    mlir::{format_result, select_rows},
+    sql::{
+        ast::{Statement, Value},
+        exec_stmt,
+        lexer::Lexer,
+        parser::Parser,
+        run_sql_with,
+    },
+    store::Store,
+};
+use std::hint::black_box;
+
+fn parse(sql: &str) -> Statement {
+    Parser::new(Lexer::new(sql).tokens()).parse()
+}
+
+fn fixture(size: usize, key: bool) -> Store {
+    let mut store = Store::memory();
+    let constraint = if key { "primary key" } else { "" };
+    let ddl = format!("create table probe(id number {constraint}, qty number, label varchar2(32))");
+    assert!(!run_sql_with(&ddl, &mut store).starts_with("ORA-"));
+    let data = (0..size)
+        .map(|id| format!("({id},1,'fixed width payload')"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let result = run_sql_with(&format!("insert into probe values {data}"), &mut store);
+    assert_eq!(result, format!("{size} rows inserted"));
+    store
+}
+
+fn measure<T>(phase: &str, size: usize, reps: usize, mut operation: impl FnMut() -> T) {
+    black_box(operation());
+    let sample = Sample::start(phase, size, reps);
+    for _ in 0..reps {
+        black_box(operation());
+    }
+    sample.finish();
+}
+
+fn mutations(
+    store: &mut Store,
+    phase: &str,
+    size: usize,
+    reps: usize,
+    condition: &str,
+    hits: usize,
+) {
+    let stmt = parse(&format!("update probe set qty=qty+1 where {condition}"));
+    let suffix = if hits == 1 { "" } else { "s" };
+    assert_eq!(
+        exec_stmt(&stmt, store),
+        format!("{hits} row{suffix} updated")
+    );
+    measure(phase, size, reps, || exec_stmt(&stmt, store));
+}
+
+pub fn run() {
+    // Exact allocator oracle including zero fill and growth.
+    let sample = Sample::start("control", 1, 1);
+    let mut bytes = black_box(vec![0u8; 8]);
+    bytes.reserve_exact(24);
+    black_box(Vec::<u8>::with_capacity(16));
+    drop(black_box(bytes));
+    sample.finish();
+
+    for size in [64, 256, 1024] {
+        let reps = 65536 / size;
+        let mut store = fixture(size, false);
+        for (phase, column) in [("count", "count(*)"), ("project", "qty"), ("text", "label")] {
+            let stmt = parse(&format!("select {column} from probe where qty>=0"));
+            let (cols, rows) = select_rows(&mut store, &stmt).unwrap();
+            if phase == "count" {
+                assert!(matches!(rows[0][0], Value::Int(n) if n == size as i64));
+            } else {
+                assert_eq!(rows.len(), size);
+            }
+            measure(phase, size, reps, || {
+                select_rows(&mut store, &stmt).unwrap()
+            });
+            if phase == "project" {
+                measure("format", size, reps, || format_result(&cols, &rows));
+            }
+        }
+        mutations(&mut store, "update_none", size, reps, "qty<0", 0);
+        mutations(&mut store, "update_all", size, reps, "qty>=0", size);
+        let mut keyed = fixture(size, true);
+        mutations(&mut keyed, "update_one", size, 128, "id=2", 1);
+        mutations(&mut keyed, "update_key", size, 4, "qty>=0", size);
+    }
+}
