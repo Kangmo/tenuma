@@ -1996,3 +1996,29 @@ calls through the actual emitter and direct worker callbacks. No
 lifetime, bounds or error-publication defect was found. The compiler
 emitted an extra tag check on shared calls. I16 and M39ac2k track
 the warmed scan regression.
+
+### M39ac2k — Bind local kernels after dispatch
+
+- Entry points remain PreparedExpr::prepare and with_inputs. Both
+  now match Binding once. For a local scalar, LocalCode::bind_schema
+  borrows the same numeric entry and pending IR. An unbound program
+  resolves slots once. The bound flag skips repeated work until
+  LocalCode::kernel publishes its immutable replacement.
+- A numeric exit leaves the pending program available. The first
+  typed evaluation compiles it, preserving numeric state. After
+  publication bind_schema skips the native typed variant. An error
+  during publication still leaves a bound program for the caller.
+- A shared site receives an already bound template from Templates::bind.
+  It previously entered a conditional binder that could never mutate
+  this variant. Its writable frame remains private and the shared
+  typed kernel still comes from the same OnceLock. The direct scan,
+  mutation, hierarchy, window and resident callers are unchanged.
+  No new unsafe calls, locks, buffer writes or lifetime extensions.
+- In the release row probe with_inputs previously compared the
+  shared enum tag at offset 0x30 and again at offset 0x74 from entry.
+  The new binary compares it at offset 0x1e and falls through directly
+  to shared argument handling. These are build observations only.
+- Disposition. This is the review of the rejected M39ac2k trial.
+  The released code remains at the M39ac2j implementation. The
+  extra tag comparison was not sufficient to explain I16. No
+  product-code change from the trial was accepted.

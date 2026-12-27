@@ -979,3 +979,14 @@ suppressed and prove rejection with an actual 64 KiB slot.
   argument and numeric timers. Removed the redundant timer from both
   isolated trees. Require disjoint timer ranges, including each
   timer's event count, before using the diagnostic numbers.
+
+### M39ac2k — Fewer comparisons did not predict release timing
+
+- Symptom. Moving the local-only schema binder inside the match
+  improved the isolated build and removed a redundant tag comparison.
+  The release build lost on both mixed-workload comparisons.
+- Cause. Scratch and production builds use different compilation and
+  link settings. The tag count alone does not account for all of the
+  generated code. The precise timing cause is still unproven.
+- Resolution. Rejected the experiment. Use both binary orders and
+  keep the same release build and execution boundary for decisions.

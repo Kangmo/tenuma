@@ -4122,3 +4122,55 @@ phases together used less than 20 ms in each of those untraced
 cases. The sync share identifies a cost to investigate and does
 not establish the cause of the variation in I27. No durability
 barrier was removed.
+
+## Dispatching before schema binding, 2026-12-28
+
+**Rejected experiment.** The tested change moved schema binding
+inside the local expression branch. Inspection of the release row
+driver confirmed that the shared path went from two comparisons
+of the binding tag to one. The production source retains 74fc78a.
+
+The isolated Rust builds gained 0.27% and 0.68% with one and four
+workers on 192 pairs. Reused projection time fell 3.20% over 24
+pairs. The linked release reversed the result. The same 720-run
+prepared comparison against the retained SQL and both Clang
+controls yielded 59 wins in 180 SQL pairs. Median request throughput
+fell 0.64%. Both controls and all result comparisons passed.
+
+| Workers | Paired change | Wins | Separate three-layout change against 74fc78a | Wins |
+|---:|---:|---:|---:|---:|
+| 1 | −0.94% | 12/60 | −1.03% | 28/96 |
+| 2 | −0.53% | 19/60 | — | — |
+| 4 | −0.12% | 28/60 | −0.79% | 41/96 |
+
+The three-layout run checked another 576 executions, covering all
+six relative orders four times for each combination of seed, CPU
+placement and worker count. At 1,024 rows, two independent release
+controls measured elapsed time changes of +2.41% and +0.33% for
+first projection and +2.37% and +0.06% for reused projection.
+Full-table UPDATE took 1.02% and 0.53% less time. The evidence
+does not support adopting this change for the mixed workload.
+
+A final 48-pair check measured the row controls together. Every
+order of the three builds ran four times on each CPU. The first
+three numeric columns are median elapsed microseconds for a complete
+fixture at 1,024 rows. Changes are paired trial times relative to
+each named build. Wins count shorter trial times.
+
+| Operation | Grouped | Compact | Trial | vs grouped | Wins | vs compact | Wins |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| prepared_points | 278.57 | 267.39 | 269.00 | -3.26% | 41/48 | +0.26% | 23/48 |
+| prepared_replies | 1,865.77 | 1,894.84 | 1,891.82 | +1.32% | 3/48 | -0.16% | 27/48 |
+| prepared_dense | 16.52 | 16.73 | 16.68 | +0.94% | 17/48 | -0.94% | 31/48 |
+| prepared_groups | 24.68 | 24.94 | 24.91 | +0.79% | 18/48 | -0.02% | 24/48 |
+| prepared_project | 757.09 | 787.64 | 792.78 | +4.11% | 5/48 | +0.42% | 17/48 |
+| prepared_reuse | 731.44 | 770.09 | 776.09 | +6.44% | 4/48 | +1.01% | 19/48 |
+| prepared_first | 491.52 | 495.27 | 493.60 | +0.61% | 18/48 | -0.14% | 28/48 |
+| prepared_update | 674.01 | 680.40 | 679.99 | +0.96% | 13/48 | -0.31% | 27/48 |
+
+The trial also passed both standard test profiles, mapped and
+ordinary recovery, all six independent-commit cases, virtual and
+physical placement checks and guest resets. The analytical harness
+completed its five queries. These checks establish coverage for
+the experiment. The performance conclusions use the prepared probes
+and replays only. The retained product is the compact build.

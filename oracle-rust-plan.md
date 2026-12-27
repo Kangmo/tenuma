@@ -1599,7 +1599,7 @@ I23 review and remaining gaps
   orders, text, wide numbers, NULL and retained native operands.
   Rerun cold and warmed controls, both seeds, old and grouped layouts,
   optimized C, publication, shared client and recovery checks.
-- M39ac2k EXISTS / GAP. Two 24-pair warmed controls at 1,024 rows
+- M39ac2k EXISTS / HAVE for measurement. Two 24-pair warmed controls at 1,024 rows
   showed a 5–6% slowdown in reused projection. The new release's
   with_inputs disassembly tests the shared tag, jumps to another
   comparison of the same tag, then reaches the numeric entry. Test
@@ -1614,3 +1614,12 @@ I23 review and remaining gaps
   of first-use index construction. Compare the C first_line operation
   to a run-aware index builder without assuming a fixed line count or
   moving initial index work outside timed execution.
+- M39ac2k COMPOSITION / HAVE for evaluation. Inspecting the release
+  assembly verified one dispatch. The release lost 0.64% in the mixed
+  replay and failed to recover reused projection in either order.
+  Reject the implementation. I16 and I28 remain open. Check numeric
+  kernel call overhead separately from the typed path.
+- M40 EXISTS / GAP. In the B diagnostic, serial manifest and root
+  syncs together occupied about 5.2 seconds per 400 commits. Keep
+  publication ordering, crash coverage and all existing barriers.
+  Resolve the I27 variation on a slow run before changing scheduling.
