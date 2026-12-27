@@ -406,3 +406,13 @@ Descriptor limits can prevent staging ten files. Close a synchronized
 partial group before retrying an exhausted open. Injecting thread creation
 failures verified the caller can finish all syncs serially. A sync error
 itself must always propagate.
+
+M39t. An update to one number replaced the row vector and all unrelated
+strings. The callback cloned the row before validation and inserted it
+into a new hash map even when no key comparisons remained. The generated
+loop now stages individual assignments in a reusable vector for that case.
+A malformed short row exposed a bounds panic after a prior swap during
+development. Check target slots before staging, reserve undo space before
+publication and replay whole rows and cells in reverse chronological order.
+The staging callback only needs independent frame lifetimes. The compiler
+rejects borrowing it through the more restrictive constructor impl.

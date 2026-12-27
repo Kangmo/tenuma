@@ -1,6 +1,6 @@
 //! Lazy, in-memory access paths. The weak handle is a version token:
 //! Arc::make_mut invalidates it even when there are no live readers.
-use super::{Db, Store};
+use super::{Db, Replacement, Store};
 use crate::sql::ast::{Expr, Table, Value};
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
@@ -25,6 +25,17 @@ struct Index {
 }
 
 impl Index {
+    fn preserves_key(&self, table: &Table, change: &Replacement) -> bool {
+        let (position, after) = match change {
+            Replacement::Row(row, values) => (*row, &values[self.column]),
+            Replacement::Cell { row, column, value } if *column == self.column => (*row, value),
+            Replacement::Cell { .. } => return true,
+        };
+        let before = &table.rows[position][self.column];
+        (before.is_null() && after.is_null())
+            || (before.numeric_key().is_some() && before.numeric_key() == after.numeric_key())
+    }
+
     fn extend(&mut self, rows: &[Vec<Value>], start: usize) -> Option<()> {
         for (offset, row) in rows.iter().enumerate() {
             let value = row.get(self.column)?;
@@ -201,28 +212,28 @@ impl Store {
         });
     }
 
-    pub(crate) fn replace_rows(&mut self, name: &str, changes: HashMap<usize, Vec<Value>>) {
+    pub(crate) fn replace_rows(&mut self, name: &str, changes: &mut Vec<Replacement>) {
         let table = self.db.version(name).unwrap();
         let old = Arc::downgrade(table);
-        // Key changes discard the affected index. Other indexes can follow
-        // the new version since neither row order nor their keys changed.
+        // Keep an index only if every replacement preserves its key.
         self.lookups.0.retain(|index| {
             !index.version.ptr_eq(&old)
-                || changes.iter().all(|(&pos, row)| {
-                    let before = &table.rows[pos][index.column];
-                    let after = &row[index.column];
-                    (before.is_null() && after.is_null())
-                        || (before.numeric_key().is_some()
-                            && before.numeric_key() == after.numeric_key())
-                })
+                || changes
+                    .iter()
+                    .all(|change| index.preserves_key(table, change))
         });
         let target = self.db.table_mut(name).unwrap();
         let mut undo = self.undo.get_mut(&target.name);
-        for (pos, row) in changes {
-            let previous = std::mem::replace(&mut target.rows[pos], row);
-            if let Some(log) = &mut undo {
-                log.replaced.push((pos, previous));
-            }
+        if let Some(log) = &mut undo {
+            log.replaced.reserve(changes.len());
+        }
+        for change in changes.iter_mut() {
+            change.swap(target);
+        }
+        if let Some(log) = undo {
+            log.replaced.append(changes);
+        } else {
+            changes.clear();
         }
         let next = self.db.version(name).unwrap();
         for index in &mut self.lookups.0 {

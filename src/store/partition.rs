@@ -4,9 +4,32 @@
 use super::{Store, Table, Value};
 use std::sync::Arc;
 
+// Swap in the new data and keep the displaced value in the same slot.
+// A batch can touch one cell, then replace its row, then edit it again.
+// Replaying the same swaps in reverse restores all three versions.
+pub(crate) enum Replacement {
+    Row(usize, Vec<Value>),
+    Cell {
+        row: usize,
+        column: usize,
+        value: Value,
+    },
+}
+
+impl Replacement {
+    pub(super) fn swap(&mut self, table: &mut Table) {
+        match self {
+            Self::Row(row, values) => std::mem::swap(&mut table.rows[*row], values),
+            Self::Cell { row, column, value } => {
+                std::mem::swap(&mut table.rows[*row][*column], value);
+            }
+        }
+    }
+}
+
 pub(super) struct Undo {
     original_len: usize,
-    pub(super) replaced: Vec<(usize, Vec<Value>)>,
+    pub(super) replaced: Vec<Replacement>,
 }
 
 #[derive(Default)]
@@ -39,8 +62,8 @@ impl Drop for Partition<'_> {
                 let changes = self.store.undo.remove(&table.name).unwrap();
                 if !changes.replaced.is_empty() || table.rows.len() != changes.original_len {
                     let table = Arc::make_mut(&mut table);
-                    for (position, previous) in changes.replaced.into_iter().rev() {
-                        table.rows[position] = previous;
+                    for mut previous in changes.replaced.into_iter().rev() {
+                        previous.swap(table);
                     }
                     table.rows.truncate(changes.original_len);
                 }

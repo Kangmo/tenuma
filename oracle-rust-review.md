@@ -933,3 +933,27 @@ staging directory. Recovery takes the publication lock and resolves the
 manifest again. A lost reply after rename remains ambiguous. The tests
 use only a private directory, bounded child waits and a process-local
 descriptor limit. The FIFO reader remains open until primary exit.
+
+### M39t — UPDATE staging and undo
+
+Traced ordinary SQL and the prepared batch worker into Update::execute.
+Primary keys and uniqueness are checked on the current table version.
+A missing key proof, a CHECK, an FK or no bound assignments keeps full
+candidate construction. Full candidates see previous staged rows. Both
+paths use the existing native predicate and assignment programs. All
+expressions see the original row. Last assignment wins for required
+column checks. Zero matches leave the version alone. An absent target
+column in a short stored row fails before any swap. A validation failure
+returns through the emitted error exit. The scratch belongs to one worker
+and is cleared on entry. No borrowed position or value enters undo.
+
+Checked that the weak version token remains valid through the key checks.
+Only touched key columns can invalidate a cell update's index. A duplicate
+assignment may conservatively invalidate a restored key. All surviving
+indexes discard packed values. Copy-on-write preserves shared snapshots.
+The partition reserves undo capacity before swaps, then appends displaced
+values. A later failure swaps every change back in reverse order before
+truncating appends. Swapping a whole row between two cell updates restores
+the right row for each earlier cell. No new unsafe code or raw pointer
+dereference. The new identity test compares addresses only. The staging
+and undo buffers still use memory proportional to the write set.

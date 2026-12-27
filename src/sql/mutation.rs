@@ -2,6 +2,7 @@
 //! the entire write set before exposing a change to the transaction.
 use super::*;
 use crate::jit_emitter::{operations, Context, Emitter, MachineCode};
+use crate::store::Replacement;
 use plsql::PlException;
 use std::{collections::HashMap, sync::OnceLock};
 
@@ -18,6 +19,7 @@ struct Frame<'a, 'b> {
     keys: Vec<Vec<usize>>,
     inserted: Vec<Vec<Value>>,
     changed: HashMap<usize, Vec<Value>>,
+    cells: Option<&'a mut Vec<Replacement>>,
     deleted: Vec<usize>,
     error: Option<String>,
 }
@@ -87,22 +89,10 @@ fn compile(kind: Kind) -> Result<MachineCode<Mutation>, PlException> {
                 .map_err(|e| PlException::from_ora_message(&e))?;
             Ok(true)
         }),
-        Kind::Update => code.call(done, |f: &mut Frame| {
-            let old = &f.table.rows[f.index];
-            let row = RowCtx::new(&f.table.cols, old, &[]);
-            let mut candidate = old.clone();
-            for (column, expr) in &mut f.assignments {
-                candidate[*column] = expr.evaluate(&row);
-            }
-            let visible = f
-                .table
-                .rows
-                .iter()
-                .enumerate()
-                .map(|(i, v)| f.changed.get(&i).unwrap_or(v));
-            validate_with_keys(f.db, f.table, &candidate, visible, Some(f.index), &f.keys)
+        Kind::Update => code.call(done, |frame: &mut Frame| {
+            frame
+                .stage_update()
                 .map_err(|e| PlException::from_ora_message(&e))?;
-            f.changed.insert(f.index, candidate);
             Ok(true)
         }),
         Kind::Delete => code.call(done, |f: &mut Frame| {
@@ -114,6 +104,66 @@ fn compile(kind: Kind) -> Result<MachineCode<Mutation>, PlException> {
     code.bind(done);
     code.finish()
 }
+
+impl Frame<'_, '_> {
+    fn stage_update(&mut self) -> Result<(), String> {
+        let old = &self.table.rows[self.index];
+        // A malformed stored row must fail before any cell is published.
+        if old.len() < self.table.cols.len()
+            && self
+                .assignments
+                .iter()
+                .any(|(column, _)| *column >= old.len())
+        {
+            return Err("ORA-00947: not enough values in stored row".into());
+        }
+        let row = RowCtx::new(&self.table.cols, old, &[]);
+        if let Some(cells) = self.cells.as_deref_mut() {
+            let start = cells.len();
+            for (column, expr) in &mut self.assignments {
+                cells.push(Replacement::Cell {
+                    row: self.index,
+                    column: *column,
+                    value: expr.evaluate(&row),
+                });
+            }
+            // All assignments read the original row. The last assignment
+            // to a repeated column supplies its value for validation.
+            return validate_required(self.table, |slot| {
+                cells[start..]
+                    .iter()
+                    .rev()
+                    .find_map(|change| match change {
+                        Replacement::Cell { column, value, .. } if *column == slot => Some(value),
+                        _ => None,
+                    })
+                    .or_else(|| old.get(slot))
+                    .is_none_or(Value::is_null)
+            });
+        }
+        let mut candidate = old.clone();
+        for (column, expr) in &mut self.assignments {
+            candidate[*column] = expr.evaluate(&row);
+        }
+        let visible = self
+            .table
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, v)| self.changed.get(&i).unwrap_or(v));
+        validate_with_keys(
+            self.db,
+            self.table,
+            &candidate,
+            visible,
+            Some(self.index),
+            &self.keys,
+        )?;
+        self.changed.insert(self.index, candidate);
+        Ok(())
+    }
+}
+
 impl<'a, 'b: 'a> Frame<'a, 'b> {
     fn new(
         db: &'a crate::store::Db,
@@ -132,6 +182,7 @@ impl<'a, 'b: 'a> Frame<'a, 'b> {
             keys: Vec::new(),
             inserted: Vec::new(),
             changed: HashMap::new(),
+            cells: None,
             deleted: Vec::new(),
             error: None,
         }
@@ -217,7 +268,8 @@ pub(super) fn update(
     let Some(target) = store.db.table(name) else {
         return format!("ORA-00942: table or view does not exist ({name})");
     };
-    Update::bind(target, name, assignments, condition, PreparedExpr::new).execute(store)
+    Update::bind(target, name, assignments, condition, PreparedExpr::new)
+        .execute(store, &mut Vec::new())
 }
 
 pub(super) struct Update<'a> {
@@ -257,7 +309,8 @@ impl<'a> Update<'a> {
         Ok(())
     }
 
-    pub(super) fn execute(self, store: &mut Store) -> String {
+    pub(super) fn execute(self, store: &mut Store, replacements: &mut Vec<Replacement>) -> String {
+        replacements.clear();
         let Self {
             name,
             probe,
@@ -286,6 +339,14 @@ impl<'a> Update<'a> {
         } else {
             target
         };
+        // Only NOT NULL checks remain when all uniqueness proofs succeeded
+        // and no expression or reference needs a complete candidate.
+        let width = assignments.len();
+        let use_cells = width != 0
+            && keys.is_empty()
+            && target.constraints.checks.is_empty()
+            && target.constraints.foreign_keys.is_empty()
+            && target.cols.iter().all(|col| col.check.is_none());
         let changed = {
             let hits = store.lookups.probe(target, probe.as_ref());
             let mut positions = crate::store::positions(target.rows.len(), hits);
@@ -293,14 +354,26 @@ impl<'a> Update<'a> {
             frame.predicate = predicate;
             frame.assignments = assignments;
             frame.keys = keys;
+            if use_cells {
+                frame.cells = Some(replacements);
+            }
             if let Err(e) = frame.execute(Kind::Update) {
                 return e;
             }
             frame.changed
         };
-        let count = changed.len();
+        let count = if use_cells {
+            replacements.len() / width
+        } else {
+            replacements.extend(
+                changed
+                    .into_iter()
+                    .map(|(pos, row)| Replacement::Row(pos, row)),
+            );
+            replacements.len()
+        };
         if count > 0 {
-            store.replace_rows(name, changed);
+            store.replace_rows(name, replacements);
         }
         if let Err(e) = store.finish_statement() {
             return storage_error(e);

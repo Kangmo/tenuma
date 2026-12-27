@@ -394,3 +394,26 @@ Docker kill tests passed. M40g EXISTS / GAP. Exercise failures during
 each directory barrier and after rename, including an uncertain reply.
 Test device and power loss separately. M40d remains open for resource
 budgets. High contention still requires retries on disjoint writes.
+
+M39t design. Keep the emitted UPDATE loop, old-row expression evaluation
+and current-version uniqueness proofs. If no uniqueness, CHECK or foreign
+key comparisons remain, stage assigned cells in one worker-owned buffer,
+sharing NOT NULL and primary-key presence checks with the full validator.
+For a repeated column use the last assignment, with every expression
+reading the original row. Other updates retain staged full-row validation.
+Apply both forms only after all matches validate. Invalidate changed keys
+and packed projections and preserve the order of cell and row before-images
+in one reverse undo log. Test stable row and string buffers, old values
+during swaps, repeated assignments, NULL failure, live index refresh,
+mixed rollback, appended rows and snapshots. Limit prepared update
+allocation counts across cardinalities. Compare both seeds with 047b6c1
+and optimized Clang. Keep worker launch, validated writes, undo and replies
+inside the execution measurement.
+
+M39t EXISTS / HAVE. Both datasets matched, all 90 pairs improved and
+all three prepared update probes used 45 allocations. M39u EXISTS / GAP.
+Apply the C reference's checked dense ID lookup to general numeric
+keys. Measure the 5,414 index vector growth calls. Retain mixed types,
+duplicates, precision collisions, appends, invalidation and packed counts.
+M39v EXISTS / GAP. Investigate 3,600 UPDATE and 1,000 INSERT reply buffer
+requests, plus version-token cost. Preserve response and snapshot semantics.

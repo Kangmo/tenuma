@@ -208,6 +208,12 @@ The compiler rejects joins, session-dependent expressions, foreign keys,
 CHECK constraints, defaults and other unproven dependencies before launch. The ordinary SQL entry points
 support the broader syntax.
 
+When no uniqueness comparison, CHECK or foreign key needs a complete
+candidate, UPDATE stages only assigned cells. Expressions read the original
+row and all matches validate before any replacement. The batch keeps
+displaced cells and rows until success so it can undo repeated writes.
+Snapshots still require a private copy of a shared table on its first write.
+
 For [prepared execution measurements](oracle-rust-benchmarks.md#fully-prepared-execution-2026-12-27),
 use `Batch::prepare_executable(&mut store, &statements, workers)?`. It
 rejects any site requiring generic dispatch and compiles native paths

@@ -838,3 +838,64 @@ request and full reply. Every reply matched the fixture, both writers
 reached generation 42 and all nine final table queries matched. This
 isolates a client-visible storage improvement on this filesystem. It
 does not establish power-loss safety or a hardware NUMA scaling result.
+
+## Staging assigned cells, 2026-12-27
+
+The C implementation changes stock, district and customer cells directly.
+SQL now stages only assigned cells when no unresolved uniqueness, CHECK
+or foreign key comparison requires a whole candidate. Both paths still
+check required columns and defer publication until all matches validate.
+Previous values remain in the batch undo log through worker completion.
+
+Replayed both frozen datasets for 15 paired rounds per worker count, using
+the [fully prepared procedure](#fully-prepared-execution-2026-12-27).
+The SQL baseline was 047b6c1. The optimized LLVM Clang reference binary
+was byte-identical across both seeds and both measurements. The old and
+new SQL binaries alternated order. Preparation is separate. Execution
+includes worker launch and join. All 90 pairs favored the new SQL binary.
+All replies, reads and final tables matched, including cold recovery of
+both whole-batch transactions.
+
+| Seed | Workers | SQL prepare ms | SQL execute ms | Prepared SQL ops/s | C scan ops/s | Indexed C ops/s | Paired SQL change |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 24.046 | 6.212 | 96,588 | 230,209 | 1,216,974 | +10.62% |
+| A | 2 | 18.847 | 4.816 | 124,589 | 280,463 | 1,035,731 | +8.75% |
+| A | 4 | 13.477 | 2.876 | 208,601 | 268,371 | 719,321 | +14.15% |
+| B | 1 | 25.048 | 6.232 | 96,282 | 241,091 | 1,208,282 | +9.11% |
+| B | 2 | 18.126 | 4.276 | 140,334 | 304,250 | 1,054,422 | +7.05% |
+| B | 4 | 13.844 | 2.865 | 209,397 | 277,146 | 724,035 | +12.93% |
+
+The paired changes use each round's baseline under the same system load.
+Comparing unpaired headline rates from different runs would overstate the
+improvement. Four-worker indexed C remains 3.45× and 3.46× faster.
+It uses checked dense layouts and specialized indexes. SQL includes
+general-purpose validation, rollback and text output. These 600-operation
+replays do not measure replicated commits or official tpmC.
+
+On seed A the one-worker allocation and growth total fell from 26,106
+to 16,812. Four workers used 16,438 requests, down 36.11% from 25,730.
+Requested bytes fell from 3,215,451 to 2,485,374 on four workers.
+The one-worker address trace and assembly gave this breakdown.
+
+| Allocation or growth site | Before | After |
+|---|---:|---:|
+| UPDATE row clone including strings | 8,200 | 700 |
+| Staged whole-row hash map growth | 1,900 | 100 |
+| Cell staging vector growth | 0 | 2 |
+| UPDATE reply formatting | 3,600 | 3,600 |
+| Mutable table version | 1,800 | 1,800 |
+| Index position vectors | 5,414 | 5,414 |
+| Index hash table growth | 56 | 56 |
+
+The update path still retains memory for before-images. The one-worker
+outer UPDATE reserve site requested 490,520 bytes, up from 163,072.
+The full replay's net allocation volume decreased. These figures count
+requested bytes, not high-water memory usage or time per call.
+
+For 16 prepared numeric updates to rows with untouched text, allocations
+fell from 2,188 / 8,364 / 32,972 at 64 / 256 / 1,024 rows to 45 for all
+three sizes. Growth calls were 25 / 27 / 45. The matching traces recorded
+6 / 5 / 5 system calls, all memory management. Whole-workload execution
+on one worker made 24 munmap and two brk calls. Four workers recorded
+214 calls including 104 futex and three clone3 entries. There were no
+executable publications inside either execution interval.

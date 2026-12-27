@@ -1133,6 +1133,17 @@ fn validate_candidate<'a>(
     validate_with_keys(&store.db, table, candidate, existing, skip, &unique_keys(table))
 }
 
+fn validate_required(table: &Table, is_null: impl Fn(usize) -> bool) -> Result<(), String> {
+    for (i, col) in table.cols.iter().enumerate() {
+        let is_pk = col.primary_key || table.constraints.primary_key.iter()
+            .any(|name| name.eq_ignore_ascii_case(&col.name));
+        if (col.not_null || is_pk) && is_null(i) {
+            return Err(format!("ORA-01400: cannot insert NULL into ({})", col.name));
+        }
+    }
+    Ok(())
+}
+
 fn validate_with_keys<'a>(
     db: &crate::store::Db,
     table: &Table,
@@ -1142,12 +1153,7 @@ fn validate_with_keys<'a>(
     key_sets: &[Vec<usize>],
 ) -> Result<(), String> {
     let ctx = RowCtx::new(&table.cols, candidate, &[]);
-    for (i, col) in table.cols.iter().enumerate() {
-        let is_pk = col.primary_key || table.constraints.primary_key.iter().any(|n| n.eq_ignore_ascii_case(&col.name));
-        if (col.not_null || is_pk) && candidate.get(i).map(Value::is_null).unwrap_or(true) {
-            return Err(format!("ORA-01400: cannot insert NULL into ({})", col.name));
-        }
-    }
+    validate_required(table, |i| candidate.get(i).is_none_or(Value::is_null))?;
     for idxs in key_sets {
         if idxs.iter().any(|&i| candidate.get(i).map(Value::is_null).unwrap_or(true)) { continue; } // NULLs never conflict
         for (ri, other) in existing.clone().enumerate() {

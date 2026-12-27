@@ -387,3 +387,90 @@ b'),(25,20,'end')";
         assert_eq!(reply, &run_sql_with(query, &mut store));
     }
 }
+
+#[test]
+fn prepared_updates_keep_unassigned_storage_and_undo_mixed_writes() {
+    use oracle_rust::sql::ast::Value;
+    let mut store = database();
+    let ddl = "create table t(id int primary key, grp int, v int not null, label varchar2(24))";
+    assert!(run_sql_with(ddl, &mut store).contains("created"));
+    let rows = (1..=128)
+        .map(|i| format!("({i},{},{},'unchanged')", i % 32, i * 10))
+        .collect::<Vec<_>>()
+        .join(",");
+    let insert = format!("insert into t values {rows}");
+    assert_eq!(run_sql_with(&insert, &mut store), "128 rows inserted");
+    let buffers = |s: &Store| {
+        let row = &s.db.table("t").unwrap().rows[16];
+        let Value::Text(label) = &row[3] else {
+            panic!("missing text")
+        };
+        (row.as_ptr(), label.as_ptr())
+    };
+    let before = buffers(&store);
+    let swaps = [
+        "select count(*) from t where grp=17",
+        "update t set v=grp, grp=v where grp=17",
+        "update t set v=v+10, v=v+1 where id=17",
+        "select count(*) from t where grp=17",
+        "select v,label from t where grp=170",
+    ]
+    .map(parse);
+    let replies = Batch::prepare_executable(&mut store, &swaps, 1)
+        .unwrap()
+        .execute()
+        .unwrap();
+    assert_eq!(replies[0], "1 rows selected.\nCOUNT(*)\n4\n");
+    assert_eq!(replies[1], "4 rows updated");
+    assert_eq!(replies[2], "1 row updated");
+    assert_eq!(replies[3], "1 rows selected.\nCOUNT(*)\n0\n");
+    assert_eq!(
+        replies[4],
+        "1 rows selected.\nV | LABEL\n18.000000000000000 | unchanged\n"
+    );
+    assert_eq!(before, buffers(&store), "replaced untouched row storage");
+
+    let read = "select id,grp,v,label from t order by id";
+    let original = run_sql_with(read, &mut store);
+    let abort = [
+        "update t set v=v+100 where id=17",
+        "update t set id=201 where id=17",
+        "update t set v=v*2 where id=201",
+        "insert into t values(203,2,4,'temporary')",
+        "update t set v=v+1 where id=203",
+        "insert into b values(1,0)",
+    ]
+    .map(parse);
+    for workers in [1, 2] {
+        let error = Batch::prepare_executable(&mut store, &abort, workers)
+            .unwrap()
+            .execute()
+            .unwrap_err();
+        assert!(error.starts_with("ORA-00001"), "{error}");
+        assert_eq!(run_sql_with(read, &mut store), original);
+    }
+    let invalid = ["update t set v=v+1", "update t set v=5,v=null where id=128"].map(parse);
+    let error = Batch::prepare_executable(&mut store, &invalid, 1)
+        .unwrap()
+        .execute()
+        .unwrap_err();
+    assert!(error.starts_with("ORA-01400"), "{error}");
+    assert_eq!(run_sql_with(read, &mut store), original);
+}
+
+#[test]
+fn malformed_update_target_cannot_publish_an_earlier_cell() {
+    use oracle_rust::sql::ast::Value;
+    let mut store = Store::memory();
+    run_sql_with("create table t(id int, qty int)", &mut store);
+    let table = store.db.table_mut("t").unwrap();
+    table.rows = vec![vec![Value::Int(1), Value::Int(5)], vec![Value::Int(2)]];
+    let update = [parse("update t set qty=8")];
+    let result = Batch::prepare_executable(&mut store, &update, 1)
+        .unwrap()
+        .execute();
+    let rows = &store.db.table("t").unwrap().rows;
+    assert!(matches!(rows[0][1], Value::Int(5)), "partial write");
+    assert_eq!(rows[1].len(), 1);
+    assert!(result.unwrap_err().starts_with("ORA-00947"));
+}

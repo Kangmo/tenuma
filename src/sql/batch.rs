@@ -105,6 +105,7 @@ struct Frame<'a, 'b> {
     sql: &'b [Statement],
     bindings: Bindings<'b>,
     selected: Vec<usize>,
+    replacements: Vec<crate::store::Replacement>,
     replies: Vec<(usize, String)>,
     error: Option<String>,
 }
@@ -190,7 +191,7 @@ impl<'a> Worker<'a> {
                     bindings.writes.push_back(update);
                     emitter.call(done, move |frame: &mut Frame| {
                         let update = frame.bindings.writes.pop_front().unwrap();
-                        let output = update.execute(frame.store);
+                        let output = update.execute(frame.store, &mut frame.replacements);
                         frame.reply(index, output)
                     });
                 } else if let Some(insert) = Insert::bind(&store.db.tables[table], stmt) {
@@ -248,6 +249,7 @@ impl<'a> Worker<'a> {
             bindings: std::mem::take(&mut self.bindings),
             sql,
             selected: Vec::new(),
+            replacements: Vec::new(),
             replies: Vec::with_capacity(self.count),
             error: None,
         };

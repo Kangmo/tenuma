@@ -1,7 +1,7 @@
 // store.rs — resident tables with optional JSON persistence.
 mod lookup;
 mod partition;
-pub(crate) use partition::Partition;
+pub(crate) use partition::{Partition, Replacement};
 pub(crate) use lookup::{Lookups, Probe};
 use crate::sql::ast::*;
 use std::fs;

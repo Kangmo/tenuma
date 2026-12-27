@@ -73,6 +73,24 @@ fn prepared_projection(store: &mut Store, size: usize, phase: &str, suffix: &str
     assert!(replies.iter().all(|reply| reply == &expected));
 }
 
+fn prepared_updates(store: &mut Store, size: usize) {
+    const STATEMENTS: usize = 16;
+    let updates: Vec<_> = (0..STATEMENTS)
+        .map(|_| parse("update probe set qty=qty+1 where qty>=0"))
+        .collect();
+    let plan = Batch::prepare_executable(store, &updates, 1).unwrap();
+    let sample = Sample::start("prepared_update", size, STATEMENTS);
+    let replies = plan.execute().unwrap();
+    sample.finish();
+    assert_eq!(replies, vec![format!("{size} rows updated"); STATEMENTS]);
+    let rows = &store.db.table("probe").unwrap().rows;
+    assert_eq!(rows.len(), size);
+    for row in rows {
+        assert!(matches!(row[1], Value::Int(17) | Value::Float(17.0)));
+        assert_eq!(row[2].to_text(), "fixed width payload");
+    }
+}
+
 pub fn run() {
     // Exact allocator oracle including zero fill and growth.
     let sample = Sample::start("control", 1, 1);
@@ -107,6 +125,7 @@ pub fn run() {
             "prepared_first",
             " order by id desc fetch first 1 rows only",
         );
+        prepared_updates(&mut store, size);
         mutations(&mut store, "update_none", size, reps, "qty<0", 0);
         mutations(&mut store, "update_all", size, reps, "qty>=0", size);
         let mut keyed = fixture(size, true);
