@@ -2409,3 +2409,17 @@ synchronous call. No borrowed cell or plan reference escapes it. An
 early packed count or error returns through the same queue cleanup.
 The test records an address only for identity and never dereferences
 a saved pointer.
+
+### 27841ef post-commit review, 2026-12-28
+
+Reviewed 35 roots and capture 89. Checked the actual calls in
+Plan::reply_into, Worker::compile and execute_select, both projection
+loops and PreparedExpr::matches. The parser bounds projection width
+through binding. The ordered path uses keys resolved against the
+input table and never projects an extra slot. A group borrow ends
+before any later write. No reference to a queued entry survives
+the synchronous native call. The entry is dropped before recording
+the visible range, and failure exits the machine-code path with all
+other entries owned by the frame for cleanup. Unwinding a callback
+also retains the queue until the caller exits. No new unsafe access
+or correctness issue found. I35 and I36 remain open.
