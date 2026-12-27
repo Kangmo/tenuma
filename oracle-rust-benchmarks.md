@@ -3474,3 +3474,72 @@ The separate six durable recovery controls each recovered generation
 402 and all nine tables after 400 commits and 200 reads. With 1, 2 and
 4 clients, seed A delivered 45.77, 45.16 and 44.54 requests/s. Seed B
 delivered 46.68, 45.96 and 46.41. No conflict retries occurred.
+
+## Quoted projections and local clients, 2026-12-27
+
+Repeated the [single-query transport comparison](#single-query-projection-and-mapped-replies-2026-12-27)
+on the I23 release. Two real HA server processes ran on CPU 2, one
+on fdad8f6 and one on I23. A separate local client used CPU 3 or 44,
+with the socket and mapped connections opened in both orders. At each
+size and placement the experiment used all 24 permutations of the
+four combinations of binary and transport. Each trial repeated the SQL
+256, 128, 48 or 24 times from smallest to largest. It checked the full
+bytes during warmup and a CRC on every measured reply. The client used
+a reusable socket buffer or a view into a 2 MiB read-only mapping.
+
+The following compares the two transports on I23. Timings in µs
+include the query, client consumption and the mapped acknowledgement.
+Each percentage is the median of 96 paired changes. The elapsed
+columns are separate medians, so their ratio can differ.
+
+| Reply bytes | Socket µs | Negotiated µs | Change | Negotiated wins |
+|---:|---:|---:|---:|---:|
+| 6,020 | 32.57 | 31.45 | −0.57% | 58/96 |
+| 96,036 | 70.68 | 61.59 | −14.83% | 95/96 |
+| 384,084 | 207.56 | 178.80 | −21.47% | 93/96 |
+| 1,536,277 | 719.28 | 551.23 | −28.98% | 96/96 |
+
+The 6,020-byte control always went over the socket. Mapped delivery
+won 284/288 eligible comparisons. The largest reply used 0.32 µs to
+obtain the view after the header, versus 272.21 µs to receive the
+socket body. That comparison alone excludes the server copy and the
+acknowledgement. The paired elapsed measurements include both.
+These figures concern clients consuming data in place. Output to a
+pipe follows a different path.
+
+A separate 512 KiB slot test checked every byte of a 192,852-byte
+projection containing 64 UTF-8 values from "cost.v" beside V. It checked
+descriptor seals and rejected writes, resize and writable mapping.
+Four deliveries on the original session and four on a new session
+after SIGKILL matched the ordinary stream. The uncommitted row was
+absent and the original client still held its last reply.
+
+### Prepared execution after column binding
+
+The 720-process warehouse comparison used the same frozen seeds,
+parameter streams and optimized Clang executables as the preceding
+controls. SQL preparation ran before the execution timer. Each replay
+verified results and all nine final tables. The median paired change
+relative to fdad8f6 was +0.63%, with 121/180 wins. Treat this small
+difference as a control for the binding change.
+
+| Seed | CPUs | Workers | Prepare ms | Execute ms | SQL requests/s | Scan C | Indexed C |
+|---|---|---:|---:|---:|---:|---:|---:|
+| A | 44–47 | 4 | 11.839 | 1.041 | 576,387 | 315,305 | 926,601 |
+| B | 44–47 | 4 | 11.857 | 1.038 | 577,844 | 337,261 | 924,851 |
+
+Indexed C retained a 1.61× and 1.60× throughput advantage. These are
+600-request runs of the adapted volatile trace, with neither durability
+nor network service in the timed interval. No official TPC score is implied.
+
+### Client receive system calls
+
+Traced the release CLI separately with stdout redirected to regular
+files. Four repeated SELECTs produced byte-identical 771,412-byte
+output files, including four CLI line terminators. The ordinary client
+made 100 recvfrom calls for 771,440 bytes including the headers. After
+one descriptor exchange the mapped client used one read-only mmap and
+four recvfrom calls for 32 header bytes. It received **zero** SQL
+payload bytes via recvfrom. It still wrote the result to stdout and
+acknowledged each use of the mapping. The syscall run was excluded
+from the timings above.

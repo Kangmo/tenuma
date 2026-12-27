@@ -1787,3 +1787,18 @@ the PL/SQL substitution route and the rollback-only HA response.
 Iterator collect and map edges attributed to template collection and
 shared mappings were Rust library methods. No additional I22 defect
 found. Capture 69 shows the live CLI, HA, test and recovery controls.
+
+### I23 — quoted read columns
+
+Traced the lexer through the quoted token path, SQL spelling and the
+native expression key. The final name is borrowed unless a doubled
+quote needs decoding. Prefix lengths used in replace_range come from
+a slice of the same string and end at a valid UTF-8 boundary. Binding
+uses no unsafe code. Case-preserving comparison and source-owner
+selection are shared by the projection, numeric and typed binders.
+Partial joins defer unmatched owners. USING retains full leaf names
+before pruning. The alias pass runs only while parsing, with no access
+to row values. Nested queries finish with the enclosing alias scope
+restored. Quoted stars and star-shaped aliases bypass wildcard expansion.
+The ordinary generated expression and strict prepared entry points
+consume the resulting slots unchanged.

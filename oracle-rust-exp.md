@@ -867,3 +867,19 @@ A direct check of a quoted write showed NULL on display even after a
 plain INSERT. Adding a sibling V revealed the actual collision. The
 wildcard read returned V twice. Inspect both stored values and SQL
 output, and use distinct values in columns sharing a suffix.
+
+### I23 — Dots inside quoted column names
+
+The wildcard path produced two copies of the last field, while
+explicit SELECT returned NULL and strict preparation failed with
+ORA-02070. A literal dot inside a name and a qualifier separator had
+the same representation. Retain the quoted SQL spelling on the final
+component and decode it when binding a slot. Reuse the same rules for
+column labels, required join columns and partial predicates. Preserve
+the distinction between a literal star and a wildcard in the query.
+
+A second aliased column still projected the first column after this
+fix. The SELECT list is parsed before the FROM aliases are available.
+Bind its owners once after FROM, including expressions and qualified
+stars. Isolate inner and compound SELECT scopes. Verify the result
+with different values on both sides of a join.

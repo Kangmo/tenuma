@@ -23,11 +23,12 @@ pub(super) fn equality(
     }
     let resolve = |e: &Expr| {
         let Expr::Col(name) = e else { return None };
-        let (owner, name) = name.rsplit_once('.')?;
+        let column = crate::sql::column_ref::ColumnRef::parse(name);
+        let owner = column.owner?;
         columns
             .iter()
             .zip(owners)
-            .position(|(c, t)| t.eq_ignore_ascii_case(owner) && c.name.eq_ignore_ascii_case(name))
+            .position(|(c, t)| t.eq_ignore_ascii_case(owner) && column.matches(&c.name))
     };
     let (a, b) = (resolve(left)?, resolve(right)?);
     (a.min(b) < left_width && a.max(b) >= left_width).then(|| (a.min(b), a.max(b) - left_width))
@@ -149,7 +150,8 @@ pub(super) fn required<'a>(
         for instr in lower(expr).instrs {
             match instr {
                 Instr::Col(name) => {
-                    names.insert(name.rsplit('.').next()?.to_ascii_uppercase());
+                    let column = crate::sql::column_ref::ColumnRef::parse(&name);
+                    names.insert(column.name.to_ascii_uppercase());
                 }
                 Instr::Opaque(_) => return None,
                 _ => {}

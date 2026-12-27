@@ -5,6 +5,7 @@ pub mod parser;
 pub mod plsql;
 pub(crate) mod reduce;
 pub(crate) mod native;
+pub(crate) mod column_ref;
 mod constraints;
 use constraints::WriteRules;
 mod mutation;
@@ -42,19 +43,15 @@ impl<'a, 'b> RowCtx<'a, 'b> {
         self.slot(name).and_then(|i| self.vals.get(i)).cloned()
     }
     pub(crate) fn slot(&self, name: &str) -> Option<usize> {
-        // Oracle resolves unquoted identifiers case-insensitively. A qualified
-        // T.C reference prefers the owning table, then falls back to the bare column.
-        if let Some(dot) = name.rfind('.') {
-            let (t, c) = (&name[..dot], &name[dot + 1..]);
-            if let Some(i) = (0..self.cols.len()).find(|&i| {
-                self.tables.get(i).map(|x| x.eq_ignore_ascii_case(t)).unwrap_or(false)
-                    && self.cols[i].name.eq_ignore_ascii_case(c)
-            }) {
-                return Some(i);
-            }
+        let column = column_ref::ColumnRef::parse(name);
+        // A prepared single-table schema may have no owner vector.
+        if let Some(owner) = column.owner {
+            let qualified = self.tables.iter().zip(self.cols).position(|(t, c)| {
+                t.eq_ignore_ascii_case(owner) && column.matches(&c.name)
+            });
+            if qualified.is_some() { return qualified; }
         }
-        let bare = name.rsplit('.').next().unwrap_or(name);
-        self.cols.iter().position(|c| c.name.eq_ignore_ascii_case(bare))
+        self.cols.iter().position(|c| column.matches(&c.name))
     }
 }
 

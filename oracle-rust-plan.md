@@ -1406,3 +1406,41 @@ I22 review and remaining gaps
   SQL reads. Check direct and wildcard projections against a conflicting
   suffix, including a qualified expression and join. Do not change the
   stored representation or introduce interpreted evaluation.
+
+#### I23 — Bind quoted read columns without losing their delimiters
+
+- EXISTS / PARTIAL. The lexer already unescapes doubled quotes and
+  returns a complete UTF-8 token. It also separates the qualifier dot
+  from the leaf token. Keep the SQL delimiters on the column in
+  Expr::Col through prepared template keys and both native compilers.
+  Do not reinterpret quoted NULL, NEXTVAL or * as SQL syntax.
+- COMPOSITION / GAP. Use one reader for a delimited column and owner.
+  Reuse RowCtx::slot and the original schema when binding projections,
+  predicates and arithmetic. Preserve generated wildcard column names
+  and join dependencies. Keep unquoted binding allocation-free.
+- Verify the two previously failing live queries with an adjacent V,
+  keyword and UTF-8 names, a literal wildcard, equality and USING
+  joins. Confirm direct and general projections, prepared SQL, committed
+  output through mapped clients and a cold restart.
+- I23 COMPOSITION / GAP. Projecting d."cost.v" and p."cost.v"
+  from distinct aliased tables produced 10 twice, and d.* raised
+  ORA-00904. Bind the projection after FROM during parsing. Keep each
+  query's alias list local. Do no name rewriting during row execution.
+
+I23 review and remaining gaps
+
+- EXISTS / HAVE. One column reference reader now separates quoted
+  leaves from table prefixes throughout projection and native binding.
+  Wildcards preserve literal dots, case and embedded quotes. The
+  preparation-only projection pass resolves local FROM aliases.
+- COMPOSITION / HAVE. CLI, strict executable queries, qualified JOIN,
+  USING, wildcard projection, native arithmetic, the socket and a sealed
+  mapped slot all returned the expected values. A forced restart
+  excluded the uncommitted row and preserved the previous mapped bytes.
+- I24 EXISTS / GAP. Complete identifier handling beyond these column
+  reads. Catalog and mutation lookups still use case-insensitive
+  matching. Preserve quote information through DDL and DML and verify
+  case-distinct names, quoted owners and self-join range variables.
+- M39ac2g and M40l remain open. Keep testing in-place clients and
+  isolate the remaining cost of final publication without exposing
+  speculative data.

@@ -13,7 +13,7 @@ subset only; **done** = implemented and tested.
 
 | Feature | Status | Gap |
 |---|---|---|
-| Quoted identifiers `"Name"` (case-sensitive) | missing | lexer treats `"` as a stray punct; no `Tok::QuotedIdent` |
+| Quoted identifiers `"Name"` (case-sensitive) | partial | I23 preserves quoted column reads, embedded dots, doubled quotes and UTF-8. Table and DML name lookup still fold case. |
 | Hex numeric literals `0x…` (in `.g4`) | missing | lexed as `Number(0)` + ident `X…` |
 | Scientific notation `1.5e3` | missing | `e3` lexed as separate ident |
 | `/* … */` block comments | missing | only `--` line comments |

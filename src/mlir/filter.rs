@@ -199,7 +199,7 @@ impl<'a> Terms<'a> {
                 // The normal lookup falls back to a bare column. An owner
                 // absent from a partial schema may still appear to the right.
                 !partial
-                    || name.rsplit_once('.').is_none_or(|(owner, _)| {
+                    || crate::sql::column_ref::ColumnRef::parse(name).owner.is_none_or(|owner| {
                         schema
                             .tables
                             .get(i)

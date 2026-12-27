@@ -394,3 +394,9 @@ strings and use the current unmetered cost runner for borrowed output.
   wildcard expansion and native slot binding. Verify explicit and
   wildcard projection, filters, arithmetic and same-name joins.
 - Resolved no. The I22 test verifies the write independently of display.
+- Resolved yes for I23. Explicit and expanded projections now preserve
+  the quoted leaf in the expression key. Native binders compare it
+  exactly. An additional test reproduced 10 twice for aliased tables
+  carrying 10 and 55. SELECT now binds projection owners once FROM has
+  established this query's aliases. The test returns 10, 55 and 65.
+  General quoted table and DML case sensitivity remain partial.

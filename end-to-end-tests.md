@@ -110,4 +110,5 @@ The CLI has usage and startup, a local SQL session (line input, results/errors, 
 - [x] I22. MERGE using target alias, table name and unqualified names, matched and unmatched actions, simultaneous old values, SQL and PL/SQL.
 - [x] I22. Reject a source-qualified target, unknown assignment and insert columns even on empty input, and roll back a late NULL failure.
 - [x] I22. Inspect quoted destination cells after a matched update and insert. Reject a missing equals sign or wrong insert owner. Check generation and exact rows across failed COMMIT, rollback and SIGKILL with another MERGE open.
-- [ ] I23. Read "cost.v" next to V, quoted keywords and literal stars via direct and wildcard SQL. Check qualified joins and native predicates.
+- [x] I23. Read "cost.v" next to V, quoted keywords and literal stars via direct and wildcard SQL. Check qualified joins and native predicates.
+- [x] I23. Compare strict prepared keys and payloads with an adjacent suffix. Retain both owners in projections, nested arithmetic, qualified stars, JOIN, USING and compound SELECT arms. Check quoted UTF-8 output in a sealed mapping across restart.

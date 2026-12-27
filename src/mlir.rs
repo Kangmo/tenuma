@@ -204,22 +204,21 @@ fn expand_select(cols: &[String], exprs: &[Expr], col_defs: &[Column], tabs: &[S
     let mut out_cols = Vec::new();
     let mut out_exprs = Vec::new();
     for (i, c) in cols.iter().enumerate() {
-        if c == "*" {
+        // A quoted "*" or a star-shaped output alias is one expression.
+        let wildcard = exprs.get(i).is_none_or(|e| matches!(e, Expr::Col(name) if name == c));
+        if wildcard && (c == "*" || c.ends_with(".*")) {
+            let owner = c.strip_suffix(".*");
+            let before = out_cols.len();
             for (j, col) in col_defs.iter().enumerate() {
-                let t = tabs.get(j).cloned().unwrap_or_default();
+                let table = tabs.get(j).map(String::as_str).unwrap_or_default();
+                if owner.is_some_and(|t| !table.eq_ignore_ascii_case(t)) { continue; }
                 out_cols.push(col.name.clone());
-                out_exprs.push(Expr::Col(format!("{}.{}", t, col.name)));
+                let name = sqlmod::column_ref::quote(Some(table), &col.name);
+                out_exprs.push(Expr::Col(name));
             }
-        } else if let Some(t) = c.strip_suffix(".*") {
-            let mut found = false;
-            for (j, col) in col_defs.iter().enumerate() {
-                if tabs.get(j).map(|x| x.eq_ignore_ascii_case(t)).unwrap_or(false) {
-                    out_cols.push(col.name.clone());
-                    out_exprs.push(Expr::Col(format!("{}.{}", tabs[j], col.name)));
-                    found = true;
-                }
+            if owner.is_some() && out_cols.len() == before {
+                return Err(format!("ORA-00904: invalid identifier: {c}"));
             }
-            if !found { return Err(format!("ORA-00904: invalid identifier: {}", c)); }
         } else {
             out_cols.push(c.clone());
             // Direct-AST statements may carry column names without a matching

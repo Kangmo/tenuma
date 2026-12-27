@@ -261,3 +261,123 @@ fn merge_keeps_quoted_dots_in_destination_names() {
         .collect();
     assert_eq!(costs, [10., 20.]);
 }
+
+#[test]
+fn quoted_columns_are_distinct_from_keywords_wildcards_and_suffixes() {
+    let (out, _) = execute(
+        r#"create table dest(k int primary key,"cost.v" int,v int,"NULL" int,"NEXTVAL" int,"열""이름" int,"*" int)
+insert into dest values(1,10,99,20,30,40,50)
+select * from dest
+select dest.* from dest
+select "cost.v",v,"NULL",dest."NEXTVAL","열""이름","*" from dest
+select dest."cost.v",v from dest where "cost.v"=10
+select "cost.v"+5 as total from dest where k=1
+select "cost.v" from dest where "cost.v" is not null order by 1
+"#,
+    );
+    let rows: Vec<Vec<_>> = out
+        .lines()
+        .filter(|line| line.starts_with(|c: char| c.is_ascii_digit()) && !line.contains("row"))
+        .map(|line| {
+            line.split(" | ")
+                .map(|value| value.parse::<f64>().unwrap())
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            vec![1., 10., 99., 20., 30., 40., 50.],
+            vec![1., 10., 99., 20., 30., 40., 50.],
+            vec![10., 99., 20., 30., 40., 50.],
+            vec![10., 99.],
+            vec![15.],
+            vec![10.]
+        ],
+        "{out}"
+    );
+    assert!(
+        out.contains("\ncost.v | V | NULL | NEXTVAL | 열\"이름 | *\n"),
+        "{out}"
+    );
+    assert!(!out.contains("ORA-"), "{out}");
+}
+
+#[test]
+fn qualified_quoted_columns_keep_their_owner_in_joins() {
+    let (out, _) = execute(
+        r#"create table dest(k int primary key,"cost.v" int,v int)
+create table prices(k int,"cost.v" int)
+insert into dest values(1,10,99)
+insert into prices values(1,55)
+select dest."cost.v", prices."cost.v" from dest join prices on dest.k=prices.k
+select dest."cost.v", prices."cost.v" from dest join prices using(k)
+"#,
+    );
+    assert_eq!(
+        out.matches("10.000000000000000 | 55.000000000000000")
+            .count(),
+        2,
+        "{out}"
+    );
+}
+
+#[test]
+fn quoted_keys_and_payloads_bind_in_prepared_native_queries() {
+    use oracle_rust::sql::{
+        batch::{parse_batch, Batch},
+        run_sql_with,
+    };
+    use oracle_rust::store::Store;
+    let mut store = Store::memory();
+    for sql in [
+        r#"create table dest(k int primary key,"cost.v" int,v int)"#,
+        "insert into dest values(1,10,99),(2,11,98)",
+    ] {
+        assert!(!run_sql_with(sql, &mut store).contains("ORA-"));
+    }
+    let statements = parse_batch(
+        &[
+            r#"select "cost.v" from dest where k=2"#,
+            r#"select v from dest where "cost.v"=10"#,
+            r#"select "cost.v" from dest where v=99"#,
+        ],
+        1,
+    )
+    .unwrap();
+    let rows = Batch::prepare_executable(&mut store, &statements, 1)
+        .unwrap()
+        .execute()
+        .unwrap();
+    for (reply, expected) in rows.iter().zip([11., 99., 10.]) {
+        assert_eq!(
+            reply.lines().last().unwrap().parse::<f64>().unwrap(),
+            expected,
+            "{reply}"
+        );
+    }
+}
+
+#[test]
+fn quoted_owners_bind_after_from_and_do_not_leak_between_queries() {
+    let (out, _) = execute(
+        r#"create table dest(k int primary key,"cost.v" int,v int)
+create table prices(k int,"cost.v" int)
+insert into dest values(1,10,99)
+insert into prices values(1,55)
+select d."cost.v",p."cost.v",p."cost.v"+d."cost.v" as total from dest d join prices p on d.k=p.k
+select d.*,p.* from dest d join prices p on d.k=p.k
+select p."cost.v" from prices p union all select p."cost.v" from dest p
+"#,
+    );
+    assert!(!out.contains("ORA-"), "{out}");
+    assert!(
+        out.contains("10.000000000000000 | 55.000000000000000 | 65.000000000000000"),
+        "{out}"
+    );
+    assert!(out.contains("K | cost.v | V | K | cost.v"), "{out}");
+    assert!(
+        out.contains("\n55.000000000000000\n10.000000000000000"),
+        "{out}"
+    );
+}

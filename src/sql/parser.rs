@@ -905,6 +905,7 @@ impl Parser {
     /// Like `parse_select`, but also returns any `INTO` targets found
     /// between the select list and `FROM` (PL/SQL `SELECT ... INTO`).
     pub(crate) fn parse_select_with_into(&mut self) -> (Statement, Option<Vec<String>>) {
+        let outer_aliases = std::mem::take(&mut self.aliases);
         self.next(); // SELECT
         let distinct = if self.eat_kw("DISTINCT") { true } else { self.eat_kw("ALL"); false };
 
@@ -1033,6 +1034,15 @@ impl Parser {
                 joins.push(JoinSpec { kind, lhs_table, lhs_col, rhs_table: rt, rhs_col, on_expr });
             }
         }
+        if !self.aliases.is_empty() {
+            for (label, expr) in cols.iter_mut().zip(&mut select_exprs) {
+                let star = matches!(expr, Expr::Col(name) if name == label && name.ends_with(".*"));
+                super::column_ref::bind_projection(expr, &self.aliases);
+                if star {
+                    if let Expr::Col(name) = expr { label.clone_from(name); }
+                }
+            }
+        }
         if tables.is_empty() { tables.push("DUAL".to_string()); }
         let pivot = if self.is_kw("PIVOT") { Some(self.parse_pivot()) }
             else if self.is_kw("UNPIVOT") { Some(self.parse_unpivot()) }
@@ -1110,6 +1120,7 @@ impl Parser {
         }
         let for_update = if self.eat_kw("FOR") { self.eat_kw("UPDATE"); true } else { false };
 
+        self.aliases = outer_aliases;
         (Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived, offset, fetch_with_ties, grouping_sets, fetch_percent, sample, connect_by, connect_start, connect_nocycle, pivot, model_rules }, into_targets)
     }
 
@@ -1316,11 +1327,29 @@ impl Parser {
         self.atom()
     }
 
+    fn qualified_column(&mut self, owner: String) -> Expr {
+        let name = match self.next() {
+            Tok::QuotedIdent(name) => {
+                let owner = self.resolve_alias(&owner);
+                return Expr::Col(super::column_ref::quote(Some(&owner), &name));
+            }
+            Tok::Ident(name) if name == "NEXTVAL" || name == "CURRVAL" => {
+                return Expr::Call { name, args: vec![Expr::Col(owner)], distinct: false };
+            }
+            Tok::Ident(name) => name,
+            _ => return Expr::Col(owner),
+        };
+        let owner = self.resolve_alias(&owner);
+        Expr::Col(format!("{owner}.{name}"))
+    }
+
     fn atom(&mut self) -> Expr {
         match self.next() {
             Tok::Number(n) => Expr::Lit(Value::Int(n)),
             Tok::Float(f) => Expr::Lit(Value::Float(f)),
             Tok::Str(s) => Expr::Lit(Value::Text(s)),
+            Tok::QuotedIdent(name) if self.eat_punct('.') => self.qualified_column(name),
+            Tok::QuotedIdent(name) => Expr::Col(super::column_ref::quote(None, &name)),
             Tok::Ident(s) => {
                 if s == "CASE" { return self.parse_case(); }
                 if s == "CAST" && self.at_punct('(') {
@@ -1416,17 +1445,8 @@ impl Parser {
                     }
                     return Expr::Col(s);
                 }
-                if self.at_punct('.') {
-                    self.next();
-                    if let Tok::Ident(c) = self.next() {
-                        // sequence.NEXTVAL / sequence.CURRVAL are calls, not columns
-                        if c == "NEXTVAL" || c == "CURRVAL" {
-                            return Expr::Call { name: c, args: vec![Expr::Col(s)], distinct: false };
-                        }
-                        let t = self.resolve_alias(&s);
-                        return Expr::Col(format!("{}.{}", t, c));
-                    }
-                    return Expr::Col(s);
+                if self.eat_punct('.') {
+                    return self.qualified_column(s);
                 }
                 Expr::Col(s)
             }
@@ -1454,7 +1474,7 @@ impl Parser {
 /// name for `T.COL`, the literal text for literals, and the call form for funcs).
 fn default_col_name(e: &Expr) -> String {
     match e {
-        Expr::Col(c) => c.rsplit('.').next().unwrap_or(c).to_string(),
+        Expr::Col(c) => super::column_ref::ColumnRef::parse(c).name.into_owned(),
         Expr::Lit(v) => v.to_text(),
         other => other.to_string(),
     }

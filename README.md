@@ -98,7 +98,11 @@ connection. Existing socket clients continue using the ordinary stream.
 For clients consuming replies in place, a 512 KiB slot
 (`ORACLE_SHARED_REPLY_BYTES=524288`) covers the 96 KB and 384 KB
 results that [consistently improved](oracle-rust-benchmarks.md#mapped-client-retest-with-bounded-appends).
-It keeps the 1.54 MB case on the stream, which was faster in several runs.
+A 512 KiB slot keeps the 1.54 MB case on the stream. On the
+[latest in-place client run](oracle-rust-benchmarks.md#quoted-projections-and-local-clients-2026-12-27),
+2 MiB slots reduced median paired elapsed time by 29% for 1.54 MB
+replies. Earlier runs varied, so size the slot for the expected reply
+distribution and number of concurrent clients.
 
 ```sh
 target/release/oracle --connect work/cluster --shared-replies

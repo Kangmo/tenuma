@@ -178,6 +178,7 @@ impl fmt::Display for Expr {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Expr::Lit(v) => write!(f, "{}", v.to_text()),
+            Expr::Col(c) if c.ends_with('"') => f.write_str(c),
             Expr::Col(c) => write!(f, "\"{}\"", c),
             Expr::Prior(inner) => write!(f, "PRIOR {}", inner),
             Expr::Bin { op, left, right } => write!(f, "({} {} {})", left, op, right),
