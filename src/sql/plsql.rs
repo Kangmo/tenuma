@@ -997,6 +997,7 @@ impl<'store> PlExecutor<'store> {
 
     fn eval_pl(&mut self, expr: &Expr, env: &mut PlEnv) -> Result<Value, PlException> {
         match expr {
+            Expr::Prior(_) => Ok(Value::Null),
             Expr::Lit(value) => Ok(value.clone()),
             Expr::Col(name) => {
                 if name.contains('.') { Ok(Value::Null) } else { Ok(env.lookup(name).unwrap_or(Value::Null)) }
@@ -1327,7 +1328,7 @@ fn substitute_vars_in_expr(expr: &Expr, env: &PlEnv) -> Expr {
 
 fn substitute_vars_in_statement(statement: &Statement, env: &PlEnv) -> Statement {
     match statement {
-        Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived, offset, fetch_with_ties, grouping_sets, fetch_percent, sample } => {
+        Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived, offset, fetch_with_ties, grouping_sets, fetch_percent, sample, connect_by, connect_start, connect_nocycle, pivot } => {
             Statement::Select {
                 tables: tables.clone(),
                 joins: joins.iter().map(|join| {
@@ -1350,6 +1351,10 @@ fn substitute_vars_in_statement(statement: &Statement, env: &PlEnv) -> Statement
                 grouping_sets: grouping_sets.iter().map(|set| set.iter().map(|expr| substitute_vars_in_expr(expr, env)).collect()).collect(),
                 fetch_percent: *fetch_percent,
                 sample: *sample,
+                connect_by: connect_by.as_ref().map(|e| substitute_vars_in_expr(e, env)),
+                connect_start: connect_start.as_ref().map(|e| substitute_vars_in_expr(e, env)),
+                connect_nocycle: *connect_nocycle,
+                pivot: pivot.clone(),
             }
         }
         Statement::Compound { op, all, left, right, order, limit } => Statement::Compound {

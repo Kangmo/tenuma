@@ -811,6 +811,30 @@ fn matches_condition(cond: &Option<Expr>, r: &[Value], cols: &[Column]) -> bool 
     match cond { Some(c) => truthy(eval(c, &RowCtx::new(cols, r, &[]))), None => true }
 }
 
+/// Substitute `PRIOR expr` subexpressions with the parent row's values
+/// (as literals), so the CONNECT BY condition can be evaluated against a
+/// child row. Only used by hierarchical traversal.
+pub fn resolve_prior(expr: &Expr, parent: &RowCtx) -> Expr {
+    match expr {
+        Expr::Prior(inner) => Expr::Lit(eval(inner, parent)),
+        Expr::Bin { op, left, right } => Expr::Bin { op: op.clone(), left: Box::new(resolve_prior(left, parent)), right: Box::new(resolve_prior(right, parent)) },
+        Expr::Un { op, inner } => Expr::Un { op: op.clone(), inner: Box::new(resolve_prior(inner, parent)) },
+        Expr::Call { name, args, distinct } => Expr::Call { name: name.clone(), args: args.iter().map(|a| resolve_prior(a, parent)).collect(), distinct: *distinct },
+        Expr::In { expr, list, negated } => Expr::In { expr: Box::new(resolve_prior(expr, parent)), list: list.iter().map(|a| resolve_prior(a, parent)).collect(), negated: *negated },
+        Expr::Like { expr, pattern, escape, negated } => Expr::Like { expr: Box::new(resolve_prior(expr, parent)), pattern: Box::new(resolve_prior(pattern, parent)), escape: escape.as_ref().map(|e| Box::new(resolve_prior(e, parent))), negated: *negated },
+        Expr::Between { expr, lo, hi, negated } => Expr::Between { expr: Box::new(resolve_prior(expr, parent)), lo: Box::new(resolve_prior(lo, parent)), hi: Box::new(resolve_prior(hi, parent)), negated: *negated },
+        Expr::IsNull { expr, negated } => Expr::IsNull { expr: Box::new(resolve_prior(expr, parent)), negated: *negated },
+        Expr::DistinctFrom { left, right, negated } => Expr::DistinctFrom { left: Box::new(resolve_prior(left, parent)), right: Box::new(resolve_prior(right, parent)), negated: *negated },
+        Expr::Case { base, whens, else_ } => Expr::Case {
+            base: base.as_ref().map(|b| Box::new(resolve_prior(b, parent))),
+            whens: whens.iter().map(|(w, r)| (resolve_prior(w, parent), resolve_prior(r, parent))).collect(),
+            else_: else_.as_ref().map(|e| Box::new(resolve_prior(e, parent))),
+        },
+        Expr::Cast { expr, ty } => Expr::Cast { expr: Box::new(resolve_prior(expr, parent)), ty: ty.clone() },
+        other => other.clone(),
+    }
+}
+
 pub fn truthy_expr(expr: &Expr, row: &RowCtx) -> bool { truthy(eval(expr, row)) }
 
 fn ty_name(ty: &ColTy) -> &'static str {
@@ -1574,6 +1598,10 @@ mod tests {
             grouping_sets: vec![],
             fetch_percent: false,
             sample: None,
+            connect_by: None,
+            connect_start: None,
+            connect_nocycle: false,
+            pivot: None,
         }
     }
 
@@ -1611,6 +1639,10 @@ mod tests {
             grouping_sets: vec![],
             fetch_percent: false,
             sample: None,
+            connect_by: None,
+            connect_start: None,
+            connect_nocycle: false,
+            pivot: None,
         }, &mut st);
         assert!(out.contains("1 rows selected"), "got: {}", out);
         assert!(out.contains("2"), "got: {}", out);
@@ -1666,6 +1698,10 @@ mod tests {
             grouping_sets: vec![],
             fetch_percent: false,
             sample: None,
+            connect_by: None,
+            connect_start: None,
+            connect_nocycle: false,
+            pivot: None,
         }, &mut st);
         assert!(out.contains("1 rows selected.") && out.contains("x") && out.contains("1"), "got: {}", out);
         let _ = std::fs::remove_dir_all(root);
@@ -1709,6 +1745,10 @@ mod tests {
             grouping_sets: vec![],
             fetch_percent: false,
             sample: None,
+            connect_by: None,
+            connect_start: None,
+            connect_nocycle: false,
+            pivot: None,
         }, &mut st);
         assert!(out.contains("1 rows selected"), "got: {}", out);
         assert!(out.contains("Acme"), "join missing Acme got: {}", out);
@@ -2623,6 +2663,50 @@ mod tests {
         let first = crate::sql::run_sql_with("SELECT n FROM nums SAMPLE 50 SEED (7) ORDER BY n", &mut st);
         let second = crate::sql::run_sql_with("SELECT n FROM nums SAMPLE 50 SEED (7) ORDER BY n", &mut st);
         assert_eq!(first, second, "seeded sample must be deterministic");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn m17_connect_by_hierarchy() {
+        let root = "work/test-m17-connect";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        crate::sql::run_sql_with("CREATE TABLE org (id NUMBER, name VARCHAR2(20), mgr NUMBER)", &mut st);
+        crate::sql::run_sql_with("INSERT INTO org VALUES (1, 'ceo', NULL)", &mut st);
+        crate::sql::run_sql_with("INSERT INTO org VALUES (2, 'vp', 1)", &mut st);
+        crate::sql::run_sql_with("INSERT INTO org VALUES (3, 'dev', 2)", &mut st);
+        crate::sql::run_sql_with("INSERT INTO org VALUES (4, 'qa', 2)", &mut st);
+        let out = crate::sql::run_sql_with(
+            "SELECT id, name, LEVEL FROM org CONNECT BY PRIOR id = mgr START WITH mgr IS NULL ORDER BY LEVEL, id", &mut st);
+        assert!(out.contains("4 rows selected"), "connect by: {}", out);
+        assert!(out.contains("ceo") && out.contains("dev") && out.contains("qa"), "names: {}", out);
+        let out = crate::sql::run_sql_with(
+            "SELECT name, CONNECT_BY_ROOT(name) FROM org CONNECT BY PRIOR id = mgr START WITH mgr IS NULL", &mut st);
+        assert!(out.contains("ceo"), "root col: {}", out);
+        // CONNECT BY without START WITH: every row is a root (chain still walks).
+        let out = crate::sql::run_sql_with(
+            "SELECT id, LEVEL FROM org CONNECT BY PRIOR id = mgr", &mut st);
+        assert!(out.contains("rows selected"), "no start with: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn m17_pivot_unpivot() {
+        let root = "work/test-m17-pivot";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        // PIVOT: one column per dept, COUNT(*) per group.
+        let out = crate::sql::run_sql_with(
+            "SELECT dept, COUNT(*) FROM emp PIVOT (COUNT(*) FOR dept IN ('eng', 'ops'))", &mut st);
+        assert!(out.contains("eng") && out.contains("ops"), "pivot header: {}", out);
+        // UNPIVOT: widen a two-column row into name/value pairs.
+        crate::sql::run_sql_with("CREATE TABLE scores (name VARCHAR2(20), math NUMBER, eng NUMBER)", &mut st);
+        crate::sql::run_sql_with("INSERT INTO scores VALUES ('amy', 90, 80)", &mut st);
+        let out = crate::sql::run_sql_with(
+            "SELECT name, math, eng FROM scores UNPIVOT (score FOR subject IN (math, eng))", &mut st);
+        assert!(out.contains("2 rows selected"), "unpivot: {}", out);
+        assert!(out.contains("MATH") && out.contains("ENG") && out.contains("amy"), "unpivot content: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
 

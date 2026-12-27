@@ -564,3 +564,25 @@ Mental trace:
   outside the active set, bare columns outside the set yield NULL.
 - Tests: `m17_grouping_sets_rollup_cube`, `m17_fetch_percent_and_sample`.
   51/51 green.
+
+## M17c — CONNECT BY, PIVOT / UNPIVOT (2026-12-27)
+
+- `src/sql/ast.rs`: `Expr::Prior`; `Statement::Select` gains
+  `connect_by`, `connect_start`, `connect_nocycle`, `pivot`;
+  new `PivotSpec` for PIVOT/UNPIVOT.
+- `src/sql/parser.rs`: `PRIOR` prefix in `unary`; CONNECT BY /
+  START WITH (either order, optional NOCYCLE) after WHERE;
+  `parse_pivot` / `parse_unpivot` after the FROM clause;
+  `CONNECT_BY_ROOT`, `PIVOT`, `UNPIVOT`, `INCLUDE`, `EXCLUDE`
+  registered so they are not swallowed as aliases.
+- `src/sql/mod.rs`: `resolve_prior` substitutes PRIOR subexpressions
+  with the parent row's values as literals.
+- `src/mlir.rs`: `hierarchical_rows` walks START WITH roots
+  depth-first, appending synthetic `LEVEL` and `__ROOT_<col>`
+  columns; `CONNECT_BY_ROOT(col)` in the projection is rewritten to
+  the synthetic root column. `apply_pivot` groups projected rows by
+  the non-pivot columns and aggregates per pivot value; UNPIVOT
+  widens each listed column into name/value rows (NULLs dropped
+  unless INCLUDE NULLS).
+- Tests: `m17_connect_by_hierarchy`, `m17_pivot_unpivot`.
+  53/53 green.

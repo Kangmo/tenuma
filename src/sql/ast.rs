@@ -105,6 +105,9 @@ pub enum Expr {
     /// Scalar subquery `(SELECT ...)` — resolved to a literal by the executor
     /// before row evaluation (correlated subqueries are not supported).
     Subquery(Box<Statement>),
+    /// `PRIOR expr` — only meaningful in a CONNECT BY condition; during
+    /// hierarchical traversal it is substituted with the parent row's value.
+    Prior(Box<Expr>),
     /// `expr [NOT] IN (SELECT ...)` — resolved to a list `In` by the executor.
     InSubquery { expr: Box<Expr>, subquery: Box<Statement>, negated: bool },
     /// `EXISTS (SELECT ...)` — resolved to a boolean literal by the executor.
@@ -126,6 +129,7 @@ impl fmt::Display for Expr {
         match self {
             Expr::Lit(v) => write!(f, "{}", v.to_text()),
             Expr::Col(c) => write!(f, "\"{}\"", c),
+            Expr::Prior(inner) => write!(f, "PRIOR {}", inner),
             Expr::Bin { op, left, right } => write!(f, "({} {} {})", left, op, right),
             Expr::Un { op, inner } => write!(f, "({} {})", op, inner),
             Expr::Call { name, args, distinct } => write!(f, "{}({}{})", name, if *distinct { "DISTINCT " } else { "" }, args.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(", ")),
@@ -161,6 +165,27 @@ impl fmt::Display for Expr {
             }
         }
     }
+}
+
+/// `PIVOT (agg FOR col IN (v1, ...))` or
+/// `UNPIVOT (value FOR name IN (c1, ...))` over the projected result.
+#[derive(Debug, Clone)]
+pub struct PivotSpec {
+    pub unpivot: bool,
+    /// PIVOT: aggregate function name (SUM, COUNT, ...).
+    pub agg: String,
+    /// PIVOT: aggregate argument expression.
+    pub agg_arg: Expr,
+    /// PIVOT: source column whose values become output columns.
+    pub for_col: String,
+    /// PIVOT: literal values; UNPIVOT: source column names.
+    pub values: Vec<Value>,
+    /// UNPIVOT: name of the output column holding the source column name.
+    pub name_col: String,
+    /// UNPIVOT: name of the output column holding the value.
+    pub value_col: String,
+    /// UNPIVOT: keep rows whose value is NULL.
+    pub include_nulls: bool,
 }
 
 /// One join specification: `<lhs_table> <kind> JOIN <rhs_table> ON <lhs_col> = <rhs_col>`
@@ -256,6 +281,14 @@ pub enum Statement {
         fetch_percent: bool,
         /// `SAMPLE n [SEED (k)]`: deterministic seeded row sampling, percent.
         sample: Option<(i64, Option<i64>)>,
+        /// `CONNECT BY [NOCYCLE] cond` condition (PRIOR-marked).
+        connect_by: Option<Expr>,
+        /// `START WITH cond` for hierarchical queries.
+        connect_start: Option<Expr>,
+        /// `CONNECT BY NOCYCLE`: skip children already on the current path.
+        connect_nocycle: bool,
+        /// `PIVOT` / `UNPIVOT` applied to the projected result.
+        pivot: Option<PivotSpec>,
         /// Derived tables / CTEs materialized before this query runs:
         /// (name, defining query). Includes FROM `(SELECT ...) alias` and
         /// `WITH name AS (...)`.

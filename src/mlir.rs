@@ -611,9 +611,153 @@ fn substitute_windows(expr: &Expr, idx: usize, values: &std::collections::HashMa
     }
 }
 
+
+/// Depth-first hierarchical traversal: roots satisfy `start`, children
+/// satisfy `cond` with PRIOR evaluated against the parent row. Returns
+/// (row, root row, LEVEL) triples. Without START WITH every row is a root.
+fn hierarchical_rows(rows: &[Vec<Value>], col_defs: &[Column], tabs: &[String], cond: &Expr, start: Option<&Expr>, nocycle: bool) -> Vec<(Vec<Value>, Vec<Value>, i64)> {
+    let mut out: Vec<(Vec<Value>, Vec<Value>, i64)> = Vec::new();
+    fn visit(rows: &[Vec<Value>], col_defs: &[Column], tabs: &[String], cond: &Expr, nocycle: bool,
+             parent_idx: usize, parent_row: &Vec<Value>, root_row: &Vec<Value>, level: i64,
+             path: &mut Vec<usize>, out: &mut Vec<(Vec<Value>, Vec<Value>, i64)>) {
+        let _ = parent_idx;
+        let parent_ctx = sqlmod::RowCtx::new(col_defs, parent_row, tabs);
+        for (child_idx, child_row) in rows.iter().enumerate() {
+            if nocycle && path.contains(&child_idx) { continue; }
+            let child_ctx = sqlmod::RowCtx::new(col_defs, child_row, tabs);
+            let resolved = sqlmod::resolve_prior(cond, &parent_ctx);
+            if sqlmod::truthy_expr(&resolved, &child_ctx) {
+                out.push((child_row.clone(), root_row.to_vec(), level));
+                path.push(child_idx);
+                visit(rows, col_defs, tabs, cond, nocycle, child_idx, child_row, root_row, level + 1, path, out);
+                path.pop();
+            }
+        }
+    }
+    for (idx, row) in rows.iter().enumerate() {
+        let is_root = match start {
+            Some(start_expr) => sqlmod::truthy_expr(start_expr, &sqlmod::RowCtx::new(col_defs, row, tabs)),
+            None => true,
+        };
+        if is_root {
+            out.push((row.clone(), row.clone(), 1));
+            let mut path = vec![idx];
+            visit(rows, col_defs, tabs, cond, nocycle, idx, row, row, 2, &mut path, &mut out);
+        }
+    }
+    out
+}
+
+/// Rewrite `CONNECT_BY_ROOT(col)` calls in a projection expression into
+/// references to the synthetic `__ROOT_<col>` columns appended during
+/// hierarchical traversal.
+fn rewrite_connect_by_root(expr: &Expr) -> Expr {
+    match expr {
+        Expr::Call { name, args, .. } if name.eq_ignore_ascii_case("CONNECT_BY_ROOT") => {
+            if let Some(Expr::Col(col)) = args.first() {
+                return Expr::Col(format!("__ROOT_{}", col));
+            }
+            Expr::Lit(Value::Null)
+        }
+        Expr::Bin { op, left, right } => Expr::Bin { op: op.clone(), left: Box::new(rewrite_connect_by_root(left)), right: Box::new(rewrite_connect_by_root(right)) },
+        Expr::Un { op, inner } => Expr::Un { op: op.clone(), inner: Box::new(rewrite_connect_by_root(inner)) },
+        Expr::Call { name, args, distinct } => Expr::Call { name: name.clone(), args: args.iter().map(rewrite_connect_by_root).collect(), distinct: *distinct },
+        Expr::In { expr, list, negated } => Expr::In { expr: Box::new(rewrite_connect_by_root(expr)), list: list.iter().map(rewrite_connect_by_root).collect(), negated: *negated },
+        Expr::Like { expr, pattern, escape, negated } => Expr::Like { expr: Box::new(rewrite_connect_by_root(expr)), pattern: Box::new(rewrite_connect_by_root(pattern)), escape: escape.as_ref().map(|e| Box::new(rewrite_connect_by_root(e))), negated: *negated },
+        Expr::Between { expr, lo, hi, negated } => Expr::Between { expr: Box::new(rewrite_connect_by_root(expr)), lo: Box::new(rewrite_connect_by_root(lo)), hi: Box::new(rewrite_connect_by_root(hi)), negated: *negated },
+        Expr::IsNull { expr, negated } => Expr::IsNull { expr: Box::new(rewrite_connect_by_root(expr)), negated: *negated },
+        Expr::DistinctFrom { left, right, negated } => Expr::DistinctFrom { left: Box::new(rewrite_connect_by_root(left)), right: Box::new(rewrite_connect_by_root(right)), negated: *negated },
+        Expr::Case { base, whens, else_ } => Expr::Case {
+            base: base.as_ref().map(|b| Box::new(rewrite_connect_by_root(b))),
+            whens: whens.iter().map(|(w, r)| (rewrite_connect_by_root(w), rewrite_connect_by_root(r))).collect(),
+            else_: else_.as_ref().map(|e| Box::new(rewrite_connect_by_root(e))),
+        },
+        Expr::Cast { expr, ty } => Expr::Cast { expr: Box::new(rewrite_connect_by_root(expr)), ty: ty.clone() },
+        other => other.clone(),
+    }
+}
+
+fn collect_root_cols(expr: &Expr, found: &mut Vec<String>) {
+    match expr {
+        Expr::Call { name, args, .. } if name.eq_ignore_ascii_case("CONNECT_BY_ROOT") => {
+            if let Some(Expr::Col(col)) = args.first() {
+                if !found.iter().any(|c| c.eq_ignore_ascii_case(col)) { found.push(col.clone()); }
+            }
+            for arg in args { collect_root_cols(arg, found); }
+        }
+        Expr::Bin { left, right, .. } => { collect_root_cols(left, found); collect_root_cols(right, found); }
+        Expr::Un { inner, .. } => collect_root_cols(inner, found),
+        Expr::Call { args, .. } => { for arg in args { collect_root_cols(arg, found); } }
+        Expr::In { expr, list, .. } => { collect_root_cols(expr, found); for e in list { collect_root_cols(e, found); } }
+        Expr::Like { expr, pattern, escape, .. } => { collect_root_cols(expr, found); collect_root_cols(pattern, found); if let Some(e) = escape { collect_root_cols(e, found); } }
+        Expr::Between { expr, lo, hi, .. } => { collect_root_cols(expr, found); collect_root_cols(lo, found); collect_root_cols(hi, found); }
+        Expr::IsNull { expr, .. } => collect_root_cols(expr, found),
+        Expr::DistinctFrom { left, right, .. } => { collect_root_cols(left, found); collect_root_cols(right, found); }
+        Expr::Case { base, whens, else_ } => {
+            if let Some(b) = base { collect_root_cols(b, found); }
+            for (w, r) in whens { collect_root_cols(w, found); collect_root_cols(r, found); }
+            if let Some(e) = else_ { collect_root_cols(e, found); }
+        }
+        Expr::Cast { expr, .. } => collect_root_cols(expr, found),
+        _ => {}
+    }
+}
+
+/// Apply PIVOT / UNPIVOT to projected rows by output column name.
+fn apply_pivot(out_cols: &[String], rows: &[Vec<Value>], spec: &crate::sql::ast::PivotSpec) -> (Vec<String>, Vec<Vec<Value>>) {
+    let col_defs: Vec<Column> = out_cols.iter().map(|c| Column { name: c.clone(), ty: ColTy::Text, len: 0, ..Default::default() }).collect();
+    if !spec.unpivot {
+        let Some(for_idx) = out_cols.iter().position(|c| c.eq_ignore_ascii_case(&spec.for_col)) else {
+            return (out_cols.to_vec(), rows.to_vec());
+        };
+        let keep_idx: Vec<usize> = (0..out_cols.len()).filter(|&i| i != for_idx).collect();
+        let mut new_cols: Vec<String> = keep_idx.iter().map(|&i| out_cols[i].clone()).collect();
+        new_cols.extend(spec.values.iter().map(|v| v.to_text()));
+        let mut groups: Vec<(Vec<Value>, Vec<Vec<Value>>)> = Vec::new();
+        for row in rows {
+            let key: Vec<Value> = keep_idx.iter().map(|&i| row.get(i).cloned().unwrap_or(Value::Null)).collect();
+            match groups.iter().position(|(k, _)| k.iter().zip(key.iter()).all(|(a, b)| a.to_text() == b.to_text())) {
+                Some(pi) => groups[pi].1.push(row.clone()),
+                None => groups.push((key, vec![row.clone()])),
+            }
+        }
+        let mut out = Vec::new();
+        for (key, grows) in &groups {
+            let mut new_row = key.clone();
+            for pivot_value in &spec.values {
+                let subset: Vec<Vec<Value>> = grows.iter()
+                    .filter(|r| r.get(for_idx).map(|v| v.to_text() == pivot_value.to_text()).unwrap_or(false))
+                    .cloned().collect();
+                new_row.push(sqlmod::eval_agg(&spec.agg, std::slice::from_ref(&spec.agg_arg), false, &subset, &col_defs, &[]));
+            }
+            out.push(new_row);
+        }
+        return (new_cols, out);
+    }
+    let unpivot_idx: Vec<usize> = spec.values.iter().filter_map(|v| {
+        out_cols.iter().position(|c| c.eq_ignore_ascii_case(&v.to_text()))
+    }).collect();
+    let keep_idx: Vec<usize> = (0..out_cols.len()).filter(|i| !unpivot_idx.contains(i)).collect();
+    let mut new_cols: Vec<String> = keep_idx.iter().map(|&i| out_cols[i].clone()).collect();
+    new_cols.push(spec.name_col.clone());
+    new_cols.push(spec.value_col.clone());
+    let mut out = Vec::new();
+    for row in rows {
+        for &idx in &unpivot_idx {
+            let value = row.get(idx).cloned().unwrap_or(Value::Null);
+            if value.is_null() && !spec.include_nulls { continue; }
+            let mut new_row: Vec<Value> = keep_idx.iter().map(|&i| row.get(i).cloned().unwrap_or(Value::Null)).collect();
+            new_row.push(Value::Text(out_cols[idx].clone()));
+            new_row.push(value);
+            out.push(new_row);
+        }
+    }
+    (new_cols, out)
+}
+
 pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, Vec<Vec<Value>>), String> {
     match stmt {
-        Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived, offset, fetch_with_ties, grouping_sets, fetch_percent, sample } => {
+        Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived, offset, fetch_with_ties, grouping_sets, fetch_percent, sample, connect_by, connect_start, connect_nocycle, pivot } => {
             let _ = for_update; // parsed; row locking is out of scope for the clone
             // Materialize derived tables / CTEs in definition order, then run
             // the query; materialized tables are removed on every exit path.
@@ -645,7 +789,7 @@ pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, 
                     Some(w) => Some(resolve_subqueries(w, store)?),
                     None => None,
                 };
-                let (mut rows, col_defs, tabs) = build_base(store, tables, joins)?;
+                let (mut rows, mut col_defs, tabs) = build_base(store, tables, joins)?;
                 if let Some((percent, seed)) = sample {
                     // Deterministic LCG sampling (before WHERE, like Oracle).
                     let mut state: u64 = seed.unwrap_or(1) as u64 | 1;
@@ -655,7 +799,31 @@ pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, 
                         (state >> 33) % 10_000 < threshold
                     });
                 }
-                let (out_cols, proj_raw) = expand_select(cols, select_exprs, &col_defs, &tabs)?;
+                let (out_cols, mut proj_raw) = expand_select(cols, select_exprs, &col_defs, &tabs)?;
+                if let Some(cond) = connect_by {
+                    let cond = resolve_subqueries(cond, store)?;
+                    let start = match connect_start { Some(s_) => Some(resolve_subqueries(s_, store)?), None => None };
+                    let traversed = hierarchical_rows(&rows, &col_defs, &tabs, &cond, start.as_ref(), *connect_nocycle);
+                    let mut root_cols: Vec<String> = Vec::new();
+                    for e in &proj_raw { collect_root_cols(e, &mut root_cols); }
+                    let mut augmented: Vec<Vec<Value>> = Vec::with_capacity(traversed.len());
+                    for (row, root_row, level) in &traversed {
+                        let mut new_row = row.clone();
+                        new_row.push(Value::Int(*level));
+                        for root_col in &root_cols {
+                            let value = col_defs.iter().position(|c| c.name.eq_ignore_ascii_case(root_col))
+                                .and_then(|i| root_row.get(i).cloned()).unwrap_or(Value::Null);
+                            new_row.push(value);
+                        }
+                        augmented.push(new_row);
+                    }
+                    rows = augmented;
+                    col_defs.push(Column { name: "LEVEL".into(), ty: ColTy::Int, len: 0, ..Default::default() });
+                    for root_col in &root_cols {
+                        col_defs.push(Column { name: format!("__ROOT_{}", root_col), ty: ColTy::Text, len: 0, ..Default::default() });
+                    }
+                    proj_raw = proj_raw.iter().map(rewrite_connect_by_root).collect();
+                }
                 let mut proj = Vec::with_capacity(proj_raw.len());
                 for e in proj_raw { proj.push(resolve_subqueries(&e, store)?); }
                 let mut resolved_group_by = Vec::with_capacity(group_by.len());
@@ -760,6 +928,10 @@ pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, 
                 ops.push(fetch);
             }
             let res = execute_ops(store, &mut ops);
+            if let Some(spec) = pivot {
+                let (pivoted_cols, pivoted_rows) = apply_pivot(&out_cols, &res.rows, spec);
+                return Ok((pivoted_cols, pivoted_rows));
+            }
             Ok((out_cols, res.rows))
             })();
             for name in &materialized {

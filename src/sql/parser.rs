@@ -27,7 +27,7 @@ const KNOWN_FUNCTIONS: &[&str] = &[
     "CURRENT_TIMESTAMP", "DECODE", "FLOOR", "GREATEST", "INITCAP", "INSTR",
     "LEAST", "LENGTH", "LOWER", "LPAD", "MAX", "MIN", "MOD", "NULLIF", "NVL",
     "NVL2", "POWER", "RANK", "REPLACE", "ROUND", "ROW_NUMBER", "RPAD", "SQRT", "STDDEV", "SUBSTR", "SUM", "VARIANCE",
-    "ADD_MONTHS", "CURRVAL", "GROUPING", "EXTRACT", "LISTAGG", "MEDIAN", "MONTHS_BETWEEN", "NEXTVAL", "REGEXP_COUNT", "REGEXP_LIKE", "REGEXP_REPLACE", "REGEXP_SUBSTR", "TRANSLATE", "UID", "USER",
+    "ADD_MONTHS", "CONNECT_BY_ROOT", "CURRVAL", "GROUPING", "EXTRACT", "LISTAGG", "MEDIAN", "MONTHS_BETWEEN", "NEXTVAL", "REGEXP_COUNT", "REGEXP_LIKE", "REGEXP_REPLACE", "REGEXP_SUBSTR", "TRANSLATE", "UID", "USER",
     "SYSDATE", "SYSTIMESTAMP", "TO_CHAR", "TO_DATE", "TO_NUMBER", "TRIM",
     "TRUNC", "UPPER",
 ];
@@ -40,7 +40,7 @@ const STOP_KWS: &[&str] = &[
     "SET","VALUES","INTO","AS","SELECT","INSERT","UPDATE","DELETE","CREATE","DROP","ALTER",
     "COMMIT","ROLLBACK","DESCRIBE","DESC","SHOW","TABLE","INDEX","DATABASE","ADD","COLUMN",
     "PRIMARY","UNIQUE","REFERENCES","CHECK","DEFAULT","CONSTRAINT","OUTER","NEXT","ROW","ROWS",
-    "ONLY","BY","ALL","DISTINCT","OFFSET","SAMPLE","TABLESAMPLE","SEED","BLOCK",
+    "ONLY","BY","ALL","DISTINCT","OFFSET","SAMPLE","TABLESAMPLE","SEED","BLOCK","PIVOT","UNPIVOT","INCLUDE","EXCLUDE",
 ];
 
 pub struct Parser {
@@ -704,9 +704,9 @@ impl Parser {
             if !self.eat_punct(',') { break; }
         }
         match self.parse_select_query() {
-            Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived: mut inner_derived, offset, fetch_with_ties, grouping_sets, fetch_percent, sample } => {
+            Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived: mut inner_derived, offset, fetch_with_ties, grouping_sets, fetch_percent, sample, connect_by, connect_start, connect_nocycle, pivot } => {
                 inner_derived.append(&mut derived);
-                Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived: inner_derived, offset, fetch_with_ties, grouping_sets, fetch_percent, sample }
+                Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived: inner_derived, offset, fetch_with_ties, grouping_sets, fetch_percent, sample, connect_by, connect_start, connect_nocycle, pivot }
             }
             other => other,
         }
@@ -779,6 +779,54 @@ impl Parser {
             }
             sets
         }
+    }
+
+    /// `PIVOT (agg(arg) FOR col IN (v1, v2, ...))`.
+    fn parse_pivot(&mut self) -> crate::sql::ast::PivotSpec {
+        self.next(); // PIVOT
+        self.eat_punct('(');
+        let agg = self.ident();
+        self.eat_punct('(');
+        let agg_arg = if self.at_op("*") { self.next(); Expr::Lit(Value::Text("*".into())) } else { self.condition() };
+        self.eat_punct(')');
+        self.eat_kw("FOR");
+        let for_col = self.ident();
+        self.eat_kw("IN");
+        self.eat_punct('(');
+        let mut values = Vec::new();
+        if !self.at_punct(')') {
+            loop {
+                values.push(match self.condition() {
+                    Expr::Lit(v) => v,
+                    other => Value::Text(other.to_string()),
+                });
+                if !self.eat_punct(',') { break; }
+            }
+        }
+        self.eat_punct(')');
+        self.eat_punct(')');
+        crate::sql::ast::PivotSpec { unpivot: false, agg, agg_arg, for_col, values, name_col: String::new(), value_col: String::new(), include_nulls: false }
+    }
+
+    /// `UNPIVOT [INCLUDE|EXCLUDE NULLS] (value_col FOR name_col IN (c1, c2, ...))`.
+    fn parse_unpivot(&mut self) -> crate::sql::ast::PivotSpec {
+        self.next(); // UNPIVOT
+        let mut include_nulls = false;
+        if self.eat_kw("INCLUDE") { self.eat_kw("NULLS"); include_nulls = true; }
+        else { self.eat_kw("EXCLUDE"); self.eat_kw("NULLS"); }
+        self.eat_punct('(');
+        let value_col = self.ident();
+        self.eat_kw("FOR");
+        let name_col = self.ident();
+        self.eat_kw("IN");
+        self.eat_punct('(');
+        let mut values = Vec::new();
+        if !self.at_punct(')') {
+            loop { values.push(Value::Text(self.ident())); if !self.eat_punct(',') { break; } }
+        }
+        self.eat_punct(')');
+        self.eat_punct(')');
+        crate::sql::ast::PivotSpec { unpivot: true, agg: String::new(), agg_arg: Expr::Lit(Value::Null), for_col: String::new(), values, name_col, value_col, include_nulls }
     }
 
     /// Like `parse_select`, but also returns any `INTO` targets found
@@ -913,9 +961,25 @@ impl Parser {
             }
         }
         if tables.is_empty() { tables.push("DUAL".to_string()); }
+        let pivot = if self.is_kw("PIVOT") { Some(self.parse_pivot()) }
+            else if self.is_kw("UNPIVOT") { Some(self.parse_unpivot()) }
+            else { None };
 
         // ---- WHERE / GROUP BY / HAVING / ORDER BY / LIMIT / FETCH / FOR UPDATE ----
         let where_expr = self.opt_where();
+        let mut connect_by: Option<Expr> = None;
+        let mut connect_start: Option<Expr> = None;
+        let mut connect_nocycle = false;
+        loop {
+            if self.eat_kw("CONNECT") {
+                self.eat_kw("BY");
+                if self.eat_kw("NOCYCLE") { connect_nocycle = true; }
+                connect_by = Some(self.condition());
+            } else if self.eat_kw("START") {
+                self.eat_kw("WITH");
+                connect_start = Some(self.condition());
+            } else { break; }
+        }
         let mut group_by = Vec::new();
         let mut grouping_sets: Vec<Vec<Expr>> = Vec::new();
         if self.eat_kw("GROUP") {
@@ -947,7 +1011,7 @@ impl Parser {
         }
         let for_update = if self.eat_kw("FOR") { self.eat_kw("UPDATE"); true } else { false };
 
-        (Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived, offset, fetch_with_ties, grouping_sets, fetch_percent, sample }, into_targets)
+        (Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived, offset, fetch_with_ties, grouping_sets, fetch_percent, sample, connect_by, connect_start, connect_nocycle, pivot }, into_targets)
     }
 
     /// `CASE [base] WHEN v THEN r ... [ELSE r] END`.
@@ -1128,6 +1192,10 @@ impl Parser {
         left
     }
     fn unary(&mut self) -> Expr {
+        if self.is_kw("PRIOR") {
+            self.next();
+            return Expr::Prior(Box::new(self.unary()));
+        }
         if self.at_op("-") || self.at_op("+") {
             let op = match self.next() { Tok::Op(o) => o, _ => String::new() };
             return Expr::Un { op, inner: Box::new(self.unary()) };

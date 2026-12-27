@@ -109,7 +109,7 @@ fn lower_into(expr: &Expr, instrs: &mut Vec<Instr>) -> usize {
             let left = lower_into(left, instrs);
             push(instrs, Instr::QuantifiedValues { op: op.clone(), left, values: values.clone(), all: *all })
         }
-        Expr::Subquery(_) | Expr::InSubquery { .. } | Expr::Exists(_)
+        Expr::Prior(_) | Expr::Subquery(_) | Expr::InSubquery { .. } | Expr::Exists(_)
         | Expr::Quantified { .. } | Expr::Window { .. } => push(instrs, Instr::Opaque(expr.clone())),
     }
 }
