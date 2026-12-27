@@ -306,3 +306,46 @@ response byte, kills its own primary with SIGKILL, starts the other member
 and compares all nine tables including 19,511 rows. All three worker counts
 passed. This checks one durable commit for the whole workload. It does
 not measure independent transaction throughput or tpmC.
+
+## Packed numeric counts, 2026-12-27
+
+The stock-level loop in the C reference reads quantities directly. The SQL
+compiler can now use a numeric equality index to select a group, pack a
+second numeric column and issue an SSE2 count for a range comparison.
+The threshold is an argument to generated code. Append and update discard
+the packed values. One index retains at most one projection of up to 1 MiB.
+Mixed values, very large groups and small candidate lists use the existing
+native row loop. A traced execution used the SIMD path for all 100 stock
+counts.
+
+Eleven alternating verified rounds on the same 600-operation trace yielded
+these median mixed operations per second. The timing boundaries and CPU sets
+are those of the parallel comparison above.
+
+| Workers | SQL execution | SQL including preparation | Clang scan execution | Clang indexed execution | Clang indexed including setup |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 31,813 | 11,812 | 258,499 | 1,460,711 | 1,379,193 |
+| 2 | 39,416 | 14,718 | 375,585 | 1,281,334 | 1,217,036 |
+| 4 | 48,331 | 19,216 | 274,373 | 911,761 | 877,273 |
+
+The sequential SQL text control reached 15,761 operations/s. Four workers
+gave 1.52× the single-worker batch execution rate. Indexed C on four workers
+remained 18.9× faster in execution and 45.7× faster including measured setup.
+Its single-worker result was faster still. C starts with typed inputs and
+excludes thread creation. SQL starts with text, creates scoped workers,
+formats responses and supports rollback. These volatile rates do not
+measure durable transactions or official TPC metrics.
+
+Separate alternating pairs against e1e7877 isolate the engine change more
+closely than comparing runs from different times. Across 21 pairs on four
+workers, median execution went from 48,769 to 49,560 operations/s. Including
+preparation it went from 19,838 to 20,022. These small whole-workload
+differences may include scheduling noise. An allocation-instrumented
+control reproduced all nine final tables and all five analytical outputs.
+
+A separate single-core CLI check took the stock table and its 1,000
+updates from that trace. After setup it submitted all 100 count queries
+including SQL parsing, output and process exit. Across 21 alternating
+pairs on CPU 2 the median fell from 8.04 ms to 2.24 ms (3.59×). Every
+reply matched. This isolated operator benefit did not translate into a
+similar gain for the full parallel workload.

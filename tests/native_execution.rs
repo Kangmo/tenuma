@@ -99,3 +99,47 @@ fn resident_machine_loop_rebinds_columns_and_literals() {
     assert_eq!(trace.matches("sql-native: resident bytes=").count(), 2);
     assert!(trace.contains("sql-native: pipeline"));
 }
+
+#[test]
+fn packed_counts_track_versions_thresholds_and_lane_boundaries() {
+    let values = (0..101)
+        .map(|i| format!("({},{i})", i % 2))
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = format!(
+        "create table stock(branch int, qty int)\ninsert into stock values {values}\n\
+         select count(*) as low from stock where branch=1 and qty<51\n\
+         select count(*) as low from stock where branch=1 and qty<=51\n\
+         select count(*) as low from stock where branch=0 and qty>=98\n\
+         select count(*) as low from stock where branch=0 and qty>98\n\
+         savepoint before_update\nupdate stock set qty=4 where qty=100\n\
+         select count(*) as low from stock where branch=0 and qty>=98\nrollback to before_update\n\
+         select count(*) as low from stock where branch=0 and qty>=98\n\
+         insert into stock values (0,108)\n\
+         select count(*) as low from stock where branch=0 and qty>=98\n\
+         insert into stock values (0,null)\n\
+         select count(*) as low from stock where branch=0 and qty>=98\n\
+         select count(*) as low from stock where qty=5 and branch<2\n"
+    );
+    let (out, trace) = execute(&sql);
+    let counts: Vec<_> = out
+        .split("LOW\n")
+        .skip(1)
+        .map(|s| s.lines().next().unwrap())
+        .collect();
+    assert_eq!(
+        counts,
+        ["25", "26", "2", "1", "1", "2", "3", "3", "1"],
+        "{out}"
+    );
+    assert_eq!(
+        trace.matches("sql-native: packed-count").count(),
+        7,
+        "{trace}"
+    );
+    assert_eq!(
+        trace.matches("sql-native: resident bytes=").count(),
+        2,
+        "{trace}"
+    );
+}

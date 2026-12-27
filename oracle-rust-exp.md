@@ -324,3 +324,6 @@ Throughput measured after preparation overstated the benefit of the first parall
 
 ## M40b
 Per-statement client calls would make each write a separate durable commit. A sized batch can be processed in one transaction. Bound both the payload size and statement count because even short inputs allocate full AST records. Verify every reply before a kill and the entire table contents after restarting.
+
+## M39g
+A fast hash probe can still return the entire table. Stock quantity counts repeatedly evaluated two comparisons through the scalar ABI for each of 1,000 candidates. Reuse the validated equality group and compare a dense projection in generated SSE2 code. Distinguish the individual operation timing from overall parallel throughput because a different worker can dominate the batch.

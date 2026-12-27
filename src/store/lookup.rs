@@ -11,7 +11,14 @@ const MAX_INDEXES: usize = 8;
 #[derive(Default)]
 pub(crate) struct Lookups(Vec<Index>);
 
+struct Packed {
+    key: u64,
+    measure: usize,
+    values: Vec<f64>,
+}
+
 struct Index {
+    packed: Option<Packed>,
     version: Weak<Table>,
     column: usize,
     buckets: HashMap<u64, Vec<usize>>,
@@ -74,25 +81,35 @@ impl Store {
     ) -> Option<Vec<usize>> {
         let (column, key) = equality(condition?)??;
         let table = self.db.version(name)?;
-        if table.rows.len() < MIN_ROWS {
-            return None;
-        }
         let bare = column.rsplit('.').next()?;
         let column = table
             .cols
             .iter()
             .position(|c| c.name.eq_ignore_ascii_case(bare))?;
+        let index = Self::lookup_index(&mut self.lookups, table, column)?;
+        Some(index.buckets.get(&key).cloned().unwrap_or_default())
+    }
+
+    fn lookup_index<'a>(
+        lookups: &'a mut Lookups,
+        table: &Arc<Table>,
+        column: usize,
+    ) -> Option<&'a mut Index> {
+        if table.rows.len() < MIN_ROWS {
+            return None;
+        }
         let version = Arc::downgrade(table);
-        let indexes = &mut self.lookups.0;
+        let indexes = &mut lookups.0;
         indexes.retain(|index| index.version.strong_count() != 0);
         let position = indexes
             .iter()
             .position(|i| i.version.ptr_eq(&version) && i.column == column);
-        let index = if let Some(pos) = position {
-            &indexes[pos]
+        if let Some(pos) = position {
+            Some(&mut indexes[pos])
         } else {
             let mut new = Index {
                 version,
+                packed: None,
                 column,
                 buckets: HashMap::new(),
             };
@@ -101,9 +118,43 @@ impl Store {
                 indexes.remove(0);
             }
             indexes.push(new);
-            indexes.last()?
-        };
-        Some(index.buckets.get(&key).cloned().unwrap_or_default())
+            indexes.last_mut()
+        }
+    }
+
+    pub(crate) fn packed_values(
+        &mut self,
+        name: &str,
+        filter: &crate::codegen::packed::Filter,
+    ) -> Option<&[f64]> {
+        // Keep one contiguous projection per index. Smaller buckets already
+        // have cheap point probes. Bound extra storage to 1 MiB per index.
+        const MIN_GROUP: usize = 32;
+        const MAX_GROUP: usize = (1024 * 1024) / size_of::<f64>();
+        let table = self.db.version(name)?;
+        let index = Self::lookup_index(&mut self.lookups, table, filter.group)?;
+        let key = filter.key;
+        let measure = filter.measure;
+        if !index
+            .packed
+            .as_ref()
+            .is_some_and(|p| p.key == key && p.measure == measure)
+        {
+            let positions = index.buckets.get(&key)?;
+            if !(MIN_GROUP..=MAX_GROUP).contains(&positions.len()) {
+                return None;
+            }
+            let mut values = Vec::with_capacity(positions.len());
+            for &i in positions {
+                values.push(f64::from_bits(table.rows[i].get(measure)?.numeric_key()?));
+            }
+            index.packed = Some(Packed {
+                key,
+                measure,
+                values,
+            });
+        }
+        Some(&index.packed.as_ref()?.values)
     }
 
     pub(crate) fn append_rows(&mut self, name: &str, rows: Vec<Vec<Value>>) {
@@ -124,6 +175,7 @@ impl Store {
             if !index.version.ptr_eq(&old) {
                 return true;
             }
+            index.packed = None;
             index.version = Arc::downgrade(next);
             index.extend(&next.rows[start..], start).is_some()
         });
@@ -155,6 +207,7 @@ impl Store {
         let next = self.db.version(name).unwrap();
         for index in &mut self.lookups.0 {
             if index.version.ptr_eq(&old) {
+                index.packed = None;
                 index.version = Arc::downgrade(next);
             }
         }

@@ -34,3 +34,4 @@ The CLI has usage and startup, a local SQL session (line input, results/errors, 
 - [x] M40a. Online backup while a transaction is open, no replacement, damaged replica, independent restore, typed metadata and cold recovery.
 - [x] M39f. Parallel front end with odd partition sizes. Reject invalid input and worker limits. Verify ordered outputs and measure full latency.
 - [x] M40b. Durable native batch CLI. Publish one generation, reject duplicate keys without partial commit, leave read-only generation unchanged, kill during explicit transaction and validate new primary.
+- [x] M39g. Native dense filtered counts, lane boundaries, key and threshold changes, mutation, rollback, mixed values, selective lookups.

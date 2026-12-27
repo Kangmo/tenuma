@@ -10,6 +10,7 @@
 // other non-finite results are detected by the caller and re-evaluated by the
 // typed JIT, which applies Oracle's NULL-propagation rules.
 
+pub(crate) mod packed;
 use crate::jit_cache::{Cache, Code};
 use std::sync::{Arc, LazyLock, Mutex};
 

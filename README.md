@@ -167,7 +167,7 @@ returns replies in statement order. A failed worker rolls back the whole
 batch. An existing transaction can still roll back a successful batch.
 The compiler rejects joins, session-dependent expressions, foreign keys,
 CHECK constraints, defaults and other unproven dependencies before launch. The ordinary SQL entry points
-support the broader syntax. See [paired measurements](oracle-rust-benchmarks.md#parallel-parsing-and-compilation)
+support the broader syntax. See [paired measurements](oracle-rust-benchmarks.md#packed-numeric-counts-2026-12-27)
 for execution and preparation costs.
 
 To use the same execution path on a running HA primary, pass all statements

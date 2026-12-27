@@ -38,3 +38,5 @@
 - M39f reviewed scoped parser, compiler and execution lanes plus total time reporting. All 4,851 statements and remaining checks matched after fresh export. One core remains active on the caller. Error results are collected in lane order.
 - M39f post-commit. Traced parse_batch to lexing, parsing and limit checks. Inspected scoped chunk borrow lifetimes and the generated worker programs. No further defects found.
 - M40b reviewed CLI framing, length and worker limits, transaction completion and release replay. All three worker counts matched every reply and all nine tables after SIGKILL.
+- e1e7877 post-commit. Traced main through connect_batch, receive and server-side transaction completion. Checked framing on partial reads and client exit on an error. The dedicated client submits one frame and drops the socket. No additional defect found.
+- M39g reviewed packed numeric comparisons, executable mapping lifetime, loop bounds, key binding and invalidation. Differential checks cover all four predicates, every tail length from zero to ten, negative and fractional input, zero and duplicate values.

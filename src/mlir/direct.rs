@@ -2,6 +2,7 @@
 //! Machine code depends only on output width. Column offsets, literals,
 //! candidates and results are local to the invocation, including after DDL.
 use super::*;
+use crate::codegen::packed::Filter;
 use crate::jit_emitter::{operations, Context, Emitter, MachineCode};
 use crate::sql::{plsql::PlException, PreparedExpr, RowCtx};
 use std::sync::OnceLock;
@@ -82,6 +83,7 @@ pub(crate) struct Plan<'a> {
     name: &'a str,
     pub(crate) columns: &'a [String],
     condition: &'a Expr,
+    packed: Option<Filter>,
     slots: [usize; MAX_COLUMNS],
     width: usize,
     predicate: PreparedExpr,
@@ -168,11 +170,26 @@ impl<'a> Plan<'a> {
             condition,
             slots,
             width,
+            packed: if count {
+                Filter::bind(condition, &schema)
+            } else {
+                None
+            },
             predicate: PreparedExpr::new(condition),
         })
     }
 
     pub(crate) fn execute(self, store: &mut Store) -> Result<Vec<Vec<Value>>, String> {
+        if let Some(filter) = &self.packed {
+            if let Some(values) = store.packed_values(self.name, filter) {
+                if let Some(count) = filter.count(values) {
+                    if sqlmod::native::tracing() {
+                        eprintln!("sql-native: packed-count rows={}", values.len());
+                    }
+                    return Ok(vec![vec![Value::Int(count)]]);
+                }
+            }
+        }
         let Self {
             name,
             condition,
