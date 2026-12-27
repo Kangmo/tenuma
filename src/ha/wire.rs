@@ -2,7 +2,16 @@
 //! followed by UTF-8 lines. An invalid frame closes the session before SQL.
 use super::{io, BufRead, Path, Read, UnixStream, Write, MAX_REQUEST};
 
-pub(super) fn read_batch(header: &str, input: &mut impl Read) -> io::Result<(usize, String)> {
+use std::io::IoSlice;
+
+/// The callback cannot return a borrow of input. It may return replies
+/// backed by a separate pool, even when the request is consumed below.
+pub(super) fn with_batch<T>(
+    header: &str,
+    input: &mut io::BufReader<impl Read>,
+    scratch: &mut String,
+    process: impl FnOnce(usize, &str) -> T,
+) -> io::Result<T> {
     let mut fields = header.split_whitespace();
     let invalid = || io::Error::other("invalid batch header");
     let workers = fields
@@ -18,11 +27,31 @@ pub(super) fn read_batch(header: &str, input: &mut impl Read) -> io::Result<(usi
     if fields.next().is_some() || bytes > MAX_REQUEST {
         return Err(invalid());
     }
-    let mut body = String::new();
-    if input.take(bytes).read_to_string(&mut body)? as u64 != bytes {
+    if bytes == 0 {
+        return Ok(process(workers, ""));
+    }
+    // Header and body often arrive together. Even if they arrive
+    // separately, the first body read may contain the entire frame.
+    let received = input.fill_buf()?;
+    if let Some(body) = received.get(..bytes as usize) {
+        let text =
+            std::str::from_utf8(body).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let result = process(workers, text);
+        input.consume(bytes as usize);
+        return Ok(result);
+    }
+
+    // Keep split UTF-8 sequences together. Grow only as bytes arrive.
+    const MAX_IDLE_INPUT: usize = 1024 * 1024;
+    scratch.clear();
+    if input.take(bytes).read_to_string(scratch)? as u64 != bytes {
         return Err(io::Error::other("incomplete batch"));
     }
-    Ok((workers, body))
+    let result = process(workers, scratch);
+    if scratch.capacity() > MAX_IDLE_INPUT {
+        *scratch = String::new();
+    }
+    Ok(result)
 }
 
 pub(super) fn batch_len(rows: &[&str]) -> usize {
@@ -31,7 +60,6 @@ pub(super) fn batch_len(rows: &[&str]) -> usize {
 
 /// The wire payload is exactly rows.join("\n"), without the joined allocation.
 pub(super) fn write_batch_reply(out: &mut impl Write, rows: &[&str]) -> io::Result<()> {
-    use std::io::IoSlice;
     const CHUNK: usize = 64;
     let header = (batch_len(rows) as u64).to_be_bytes();
     if rows.is_empty() {
@@ -48,18 +76,36 @@ pub(super) fn write_batch_reply(out: &mut impl Write, rows: &[&str]) -> io::Resu
                 slices.push(IoSlice::new(row.as_bytes()));
             }
         }
-        let mut pending = slices.as_mut_slice();
-        while !pending.is_empty() {
-            match out.write_vectored(pending) {
-                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-                Ok(n) => IoSlice::advance_slices(&mut pending, n),
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e),
-            }
-        }
+        write_slices(out, &mut slices)?;
         slices.clear();
     }
     Ok(())
+}
+
+fn write_slices(out: &mut impl Write, mut pending: &mut [IoSlice<'_>]) -> io::Result<()> {
+    while !pending.is_empty() {
+        match out.write_vectored(pending) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => IoSlice::advance_slices(&mut pending, n),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+fn write_batch_request(out: &mut impl Write, workers: usize, body: &str) -> io::Result<()> {
+    let header = format!("@batch {workers} {}\n", body.len());
+    if body.is_empty() {
+        return out.write_all(header.as_bytes());
+    }
+    write_slices(
+        out,
+        &mut [
+            IoSlice::new(header.as_bytes()),
+            IoSlice::new(body.as_bytes()),
+        ],
+    )
 }
 
 fn receive(socket: &mut UnixStream, out: &mut impl Write, fail_on_error: bool) -> io::Result<()> {
@@ -111,8 +157,7 @@ pub fn connect_batch(root: &Path, workers: usize) -> io::Result<()> {
         return Err(io::Error::other("oversized batch"));
     }
     let mut socket = UnixStream::connect(root.join("primary.sock"))?;
-    writeln!(socket, "@batch {workers} {size}")?;
-    socket.write_all(body.as_bytes())?;
+    write_batch_request(&mut socket, workers, &body)?;
     receive(&mut socket, &mut io::stdout().lock(), true)
 }
 
@@ -123,11 +168,69 @@ mod tests {
     #[test]
     fn reject_truncated_oversized_and_extra_fields_before_execution() {
         for header in ["2 8", "1 999999999", "2 1 more", "1", "bad 2"] {
-            assert!(read_batch(header, &mut &b"abc"[..]).is_err());
+            let mut input = io::BufReader::new(&b"abc"[..]);
+            assert!(with_batch(header, &mut input, &mut String::new(), |_, _| panic!()).is_err());
         }
-        let mut input = &b"abcNEXT"[..];
-        assert_eq!(read_batch("3 3", &mut input).unwrap(), (3, "abc".into()));
-        assert_eq!(input, b"NEXT");
+        for capacity in [1, 8] {
+            let mut input = io::BufReader::with_capacity(capacity, &b"a\xffb"[..]);
+            assert!(with_batch("1 3", &mut input, &mut String::new(), |_, _| panic!()).is_err());
+        }
+    }
+
+    #[test]
+    fn borrow_the_received_body_and_leave_the_next_frame() {
+        let mut input = io::BufReader::new(&b"abcNEXT"[..]);
+        let first = input.fill_buf().unwrap().as_ptr();
+        let mut scratch = String::new();
+        with_batch("3 3", &mut input, &mut scratch, |workers, body| {
+            assert_eq!((workers, body), (3, "abc"));
+            assert_eq!(body.as_ptr(), first);
+        })
+        .unwrap();
+        assert_eq!(scratch.capacity(), 0);
+        with_batch("1 0", &mut input, &mut scratch, |_, body| {
+            assert!(body.is_empty())
+        })
+        .unwrap();
+        assert_eq!(input.buffer(), b"NEXT");
+    }
+
+    #[test]
+    fn fragmented_utf8_reuses_scratch_and_caps_idle_capacity() {
+        let mut scratch = String::new();
+        let mut input = io::BufReader::with_capacity(2, "서울café!".as_bytes());
+        let first = with_batch("1 6", &mut input, &mut scratch, |_, body| {
+            assert_eq!(body, "서울");
+            body.as_ptr()
+        })
+        .unwrap();
+        assert_eq!(scratch.as_ptr(), first);
+        assert!(scratch.capacity() >= 6);
+        with_batch("1 5", &mut input, &mut scratch, |_, body| {
+            assert_eq!(body, "café");
+            assert_eq!(body.as_ptr(), first);
+        })
+        .unwrap();
+        let mut next = String::new();
+        input.read_to_string(&mut next).unwrap();
+        assert_eq!(next, "!");
+        let data = "x".repeat(1024 * 1024 + 1);
+        let mut input = io::BufReader::new(data.as_bytes());
+        with_batch("1 1048577", &mut input, &mut scratch, |_, body| {
+            assert_eq!(body, data)
+        })
+        .unwrap();
+        assert_eq!(scratch.capacity(), 0);
+    }
+
+    #[test]
+    fn batch_request_uses_the_utf8_byte_length() {
+        let mut output = Vec::new();
+        write_batch_request(&mut output, 3, "서울\n").unwrap();
+        assert_eq!(output, "@batch 3 7\n서울\n".as_bytes());
+        output.clear();
+        write_batch_request(&mut output, 1, "").unwrap();
+        assert_eq!(output, b"@batch 1 0\n");
     }
 
     #[test]

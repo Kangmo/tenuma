@@ -1217,3 +1217,23 @@ process killed with an open transaction in the Docker harness.
   At most 128 nonempty slices reach each call. The session drops oversized
   idle pools after success or SQL error. Dropping the connection also
   releases the buffers. The owned API pays for the requested copies.
+
+## M39ab4a — Local batch input
+
+- Traced connect_batch through write_batch_request and the shared
+  write_slices loop. The byte count uses UTF-8 length. Empty bodies
+  send only the header. Partial writes advance the remaining vectors
+  by the actual returned size. Both callers omit empty trailing vectors.
+- Reviewed handle, with_batch, Session::batch and complete through the
+  response write. Scope the input borrow to validation, parse, bind and
+  execution. The result can borrow only external storage. The zero-byte
+  branch does not wait for the next frame. consume advances exactly the
+  validated length. The 16 MiB check precedes the usize conversion.
+- Partial input stays in the reader until take consumes the exact bounded
+  frame. read_to_string validates split UTF-8. An error returns from handle
+  and drops the private session. Complete invalid input never reaches
+  execution. Long inputs cannot permanently enlarge the scratch buffer.
+- The test client now separates receiving from sending. Its existing
+  one-request helper still calls the same length-prefixed receiver.
+  The pipelined test sends several frames before reading and verifies
+  the committed generation independently on a second connection's error.

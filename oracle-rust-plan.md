@@ -748,3 +748,33 @@ M39ab2b and M39ab3 remain open. I16 EXISTS / GAP for cold projection
 and isolated UPDATE elapsed time. I15 remains open against 401cbff.
 M39ac, M40d2, the PL/SQL gaps, physical multi-socket validation and
 production qualification remain outside this milestone.
+
+#### M39ab4 — Network receive feasibility
+
+Inspect the deployed kernel configuration, physical adapter queue and
+header split settings and read-only netdev capability attributes. Compare
+the upstream TCP, io_uring ZC Rx and AF_XDP receive paths before selecting
+an API. Separate the current local SQL transport from remote TCP. Do not
+change production interfaces or substitute a userspace TCP implementation.
+
+#### M39ab4a — Borrow contiguous Unix socket requests
+
+- EXISTS / PARTIAL. The header reader can already hold the full body.
+  Use a scoped callback to validate and borrow those bytes, consuming
+  exactly the declared body after processing. Leave pipelined input
+  untouched. Keep the zero-byte case independent of following input.
+- COMPOSITION / GAP. A fragmented request must handle splits inside
+  UTF-8. Retain one bounded session String for the incomplete case.
+  Read at most the declared bytes. Do not reserve a large allocation
+  solely on an untrusted header. Drop oversized scratch after use.
+- COMPOSITION / GAP. Use the existing write-all-vectored logic to submit
+  header and body together from the batch CLI. Verify short writes,
+  interruption, truncation, malformed UTF-8, pipelining, pointer alias,
+  rollback, recovery and syscall count. Do not change the wire bytes.
+
+M39ab4 assessment EXISTS / HAVE for the local adapter and Linux receive
+paths. M39ab4a COMPOSITION / HAVE for direct Unix request borrowing,
+fragmented reuse and vectored submission. The current wired NIC reports
+no TCP data split and only one XSK zero-copy segment. Remote SQL, any
+opt-in descriptor protocol, M39ab2b typed layout and M39ab3 cache and
+synchronization work remain open. No hardware settings changed.

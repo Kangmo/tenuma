@@ -135,3 +135,5 @@ reverse engineer it; build an Oracle DBMS server binary from scratch in Rust.
 - After result-buffer reuse, investigate cache-aware memory access and reduce synchronization overhead. Evaluate memory fences and atomic operations where a proved ownership and publication protocol can replace expensive mutex operations safely.
 - Evaluate grouping per-column flags at the start of each row to minimize reset writes. Consider one typed row and column representation shared by necessary intermediate operators and the final result set.
 - Reuse intermediate results by reference without copying their payload. Use scatter/gather I/O to communicate discontiguous buffers without an application-side concatenation copy.
+- Check kernel receive code and whether network hardware can place scattered payload buffers directly into application memory without an intervening socket payload copy.
+- Investigate reducing copies on the local Unix socket path as well as the hardware receive path.

@@ -1585,3 +1585,47 @@ versus 57,801 ns. Across that run and two reruns on CPUs 2 and 44,
 paired cold projection time increased 1.04–3.46% and UPDATE time
 increased 4.11–4.77%. The 1,024 mixed write probe changed by less than
 0.2% each time. I16 tracks the two repeatable isolated regressions.
+
+## Local batch transport and NIC receive assessment, 2026-12-27
+
+In the live M39ab4a probe, all eight complete batch bodies (54 to
+6,912 bytes) arrived with their headers in the existing 8 KiB socket
+reader. The old helper always copied the body into an owned String.
+The new handler validates UTF-8 on the exact received slice, lends it
+to the batch callback and advances only after it returns. When a
+request spans reads it assembles the bytes in reusable session storage
+and validates the complete body. It releases input capacity over 1 MiB
+after the request. This threshold is independent of the 16 MiB request
+limit and the idle reply pool limit.
+
+The old client sent a 2,700-byte request with six sendto calls. The
+new client used one writev with 14 header bytes and 2,700 SQL bytes.
+This was observed with strace against private HA instances in both
+builds. Short writes may need more calls. The server still parses
+statements, allocates tokens and formats text. The prepared resident
+replay does not include the network protocol.
+
+### Kernel paths
+
+Read-only checks used the running 7.0.0-56-generic configuration,
+ethtool ring and queue queries and generic netlink NETDEV_CMD_DEV_GET.
+The source references are upstream Linux v7.0. Distribution patches
+were not audited.
+
+| Path | Feasibility |
+|---|---|
+| Local Unix stream | The normal [send and receive actors](https://github.com/torvalds/linux/blob/v7.0/net/unix/af_unix.c#L2312-L2325) use socket buffers. The [read actor](https://github.com/torvalds/linux/blob/v7.0/net/unix/af_unix.c#L2935-L2944) copies to the destination iterator. Vectors avoid application concatenation. They do not bypass the kernel copies. |
+| Ordinary TCP | The [TCP receive loop](https://github.com/torvalds/linux/blob/v7.0/net/ipv4/tcp.c#L2715) copies into the destination iterator. readv can scatter to several buffers. The separate [TCP page mapping path](https://github.com/torvalds/linux/blob/v7.0/net/ipv4/tcp.c#L2177-L2220) requires eligible page fragments and unaligned bytes need handling. |
+| TCP with io_uring ZC Rx | The kernel has CONFIG_IO_URING_ZCRX. [Hardware prerequisites](https://docs.kernel.org/networking/iou-zcrx.html) include TCP header/data split, steering and RSS. [Receive code](https://github.com/torvalds/linux/blob/v7.0/io_uring/zcrx.c#L1263-L1280) returns references to eligible queue fragments and copies other fragments. The wired igb interface has two combined queues and RSS, but ethtool reports TCP data split unavailable. |
+| AF_XDP | The [igb driver](https://github.com/torvalds/linux/blob/v7.0/drivers/net/ethernet/intel/igb/igb_main.c#L3153-L3154) advertises XSK zero-copy. The live wired adapter returned XDP features 0xb, RX_SG false and ZC_MAX_SEGS 1. This allows a single zero-copy segment per packet. It lacks [multi-buffer zero-copy](https://docs.kernel.org/networking/af_xdp.html#multi-buffer-support). AF_XDP supplies raw packets and would require a separate transport design. |
+
+The SQL server uses Unix streams. The TCP listener currently answers
+TNS CONNECT only. No interface, kernel or queue setting was changed.
+For very large local results a possible opt-in transport is a
+[sealed memfd](https://man7.org/linux/man-pages/man2/memfd_create.2.html)
+passed with [SCM_RIGHTS](https://man7.org/linux/man-pages/man7/unix.7.html).
+The producer would have to write directly to the mapped area. Copying
+a finished String there would add a pass. Validate size, offsets and
+seals, scope descriptors to each client and bound outstanding mappings
+until disconnect. Measure descriptor and mapping costs against the
+current stream first. No descriptor protocol is enabled.

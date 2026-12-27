@@ -159,6 +159,7 @@ fn handle(stream: &mut UnixStream, engine: &Engine) -> io::Result<()> {
     let mut input = BufReader::new(stream);
     let mut session = Session::default();
     let mut buffers = crate::sql::batch::ReplyBuffers::default();
+    let mut scratch = String::new();
     let mut line = String::new();
     loop {
         line.clear();
@@ -170,8 +171,10 @@ fn handle(stream: &mut UnixStream, engine: &Engine) -> io::Result<()> {
             return Err(io::Error::other("oversized or incomplete request"));
         }
         if let Some(header) = line.strip_prefix("@batch ") {
-            let (workers, body) = wire::read_batch(header, &mut input)?;
-            match session.batch(&body, workers, engine, &mut buffers) {
+            let result = wire::with_batch(header, &mut input, &mut scratch, |workers, body| {
+                session.batch(body, workers, engine, &mut buffers)
+            })?;
+            match result {
                 Ok(rows) => wire::write_batch_reply(input.get_mut(), &rows)?,
                 Err(error) => reply(input.get_mut(), &error)?,
             }

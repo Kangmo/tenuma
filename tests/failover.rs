@@ -97,6 +97,9 @@ impl Client {
     }
     fn sql(&mut self, line: &str) -> String {
         writeln!(self.0, "{line}").unwrap();
+        self.receive()
+    }
+    fn receive(&mut self) -> String {
         let mut len = [0; 8];
         self.0.read_exact(&mut len).unwrap();
         let mut buf = vec![0; u64::from_be_bytes(len) as usize];

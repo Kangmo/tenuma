@@ -303,6 +303,13 @@ with vectored writes and releases the pool if it would retain more than
 1 MiB between requests. This idle memory bound is separate from the
 configured payload limit. A new CLI invocation opens a new connection.
 
+A complete batch body already in the socket reader is parsed directly
+from that buffer. Fragmented input uses separate reusable storage with
+a 1 MiB idle cap. The CLI sends header and body together using vectored
+I/O. These changes avoid extra application copies. See the
+[transport measurements and kernel paths](oracle-rust-benchmarks.md#local-batch-transport-and-nic-receive-assessment-2026-12-27)
+for the limits of Unix sockets and the tested NIC.
+
 Integer keys and projected cells with magnitude at least 2^53 retain
 their signed 64-bit values in the typed native path. These integers
 print as digits without a decimal suffix. The SQL engine still uses

@@ -94,3 +94,40 @@ fn reply_limit_is_checked_before_publication_and_rollback() {
     recovered.count(4);
     recovered.check("select count(*) from u", "COUNT(*)\n1");
 }
+
+#[test]
+fn pipelined_batches_keep_exact_boundaries_and_reject_invalid_utf8() {
+    let dir = Cluster::new("batch-input");
+    let mut writer = dir.start("0");
+    let mut client = dir.primary("0", &mut writer);
+    client.check("create table t(id int, v varchar2(100))", "created");
+    client.check("insert into t values(1,'서울')", "1 row inserted");
+    let status = client.sql("STATUS");
+    let query = "select v from t where id=1";
+    let expected = "1 rows selected.\nV\n서울\n";
+    // Interleave frames that fit the reader with frames larger than it.
+    for padding in [0, 8191, 8192, 16384, 1] {
+        let padded = batch(&format!("{}{query}", " ".repeat(padding)));
+        let input = format!("{padded}\n{}\nSTATUS\n", batch(query));
+        client.0.write_all(input.as_bytes()).unwrap();
+        assert_eq!(client.receive(), expected);
+        assert_eq!(client.receive(), expected);
+        assert_eq!(client.receive(), status);
+    }
+    client.0.write_all(b"@batch 1 0\nSTATUS\n").unwrap();
+    assert!(client.receive().starts_with("ORA-00096"));
+    assert_eq!(client.receive(), status);
+
+    for padding in [0, 16384] {
+        let mut bad = Client::connect(&dir.0).unwrap();
+        let mut body = b"update t set v='lost' where id=1\n".to_vec();
+        body.resize(body.len() + padding, b' ');
+        body.push(0xff);
+        writeln!(bad.0, "@batch 1 {}", body.len()).unwrap();
+        bad.0.write_all(&body).unwrap();
+        bad.0.shutdown(std::net::Shutdown::Write).unwrap();
+        assert_eq!(bad.0.read(&mut [0]).unwrap(), 0);
+        assert_eq!(client.sql("STATUS"), status);
+        assert_eq!(client.sql(&batch(query)), expected);
+    }
+}

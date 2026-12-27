@@ -578,3 +578,12 @@ that requested a full payload. Growing one large buffer can copy the
 entire output while adding very few calls. Compare warm requested bytes
 against a separately metered owned copy of exactly the same replies.
 Track that sum separately from live memory and linker-visible copies.
+
+## M39ab4a — A repeated pointer can be a new allocation
+
+The old fragmented input reader passed a test comparing addresses across
+two callbacks. The allocator reused the address after freeing the first
+String. Assert that the caller's live scratch still owns that pointer
+and has enough capacity between invocations. Both old-reader negative
+controls then failed. The complete-frame test compares addresses while
+both borrows remain live.
