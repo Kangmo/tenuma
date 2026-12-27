@@ -252,8 +252,16 @@ fn arg_text(args: &[Expr], row: &RowCtx, f: impl Fn(&str) -> String) -> Value {
 /// thread-local storage rather than the persisted store; `eval` (which has
 /// no store access) reads and advances it for NEXTVAL / CURRVAL.
 thread_local! {
-    static SEQUENCES: std::cell::RefCell<std::collections::HashMap<String, (i64, Option<i64>, i64)>> =
+    static SEQUENCES: std::cell::RefCell<Sequences> =
         std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+pub(crate) type Sequences = std::collections::HashMap<String, (i64, Option<i64>, i64)>;
+
+// The evaluator has no Store argument. HA lends it the private transaction's
+// registry for one statement, then takes the updated registry back.
+pub(crate) fn swap_sequences(registry: &mut Sequences) {
+    SEQUENCES.with(|slot| std::mem::swap(&mut *slot.borrow_mut(), registry));
 }
 
 fn sequence_name_arg(args: &[Expr]) -> Option<String> {
@@ -1240,11 +1248,16 @@ fn validate_candidate<'a>(
             return Err("ORA-02290: check constraint violated".to_string());
         }
     }
+    validate_references(&store.db, table, candidate)
+}
+
+pub(crate) fn validate_references(db: &crate::store::Db, table: &Table, candidate: &[Value]) -> Result<(), String> {
     // Foreign keys: every non-NULL local key must exist in the parent table.
     for fk in &table.constraints.foreign_keys {
         let local: Vec<usize> = fk.cols.iter().filter_map(|n| col_index(table, n)).collect();
         if local.len() != fk.cols.len() || local.iter().any(|&i| candidate.get(i).map(Value::is_null).unwrap_or(true)) { continue; }
-        let parent = match store.db.table(&fk.ref_table) { Some(t) => t, None => continue };
+        let parent = db.table(&fk.ref_table)
+            .ok_or_else(|| "ORA-02291: referenced table missing".to_string())?;
         let ref_idxs: Vec<usize> = if fk.ref_cols.is_empty() {
             let pk: Vec<String> = if !parent.constraints.primary_key.is_empty() {
                 parent.constraints.primary_key.clone()
@@ -1255,7 +1268,7 @@ fn validate_candidate<'a>(
         } else {
             fk.ref_cols.iter().filter_map(|n| col_index(parent, n)).collect()
         };
-        if ref_idxs.len() != fk.cols.len() { continue; }
+        if ref_idxs.len() != fk.cols.len() { return Err("ORA-02291: referenced key missing".into()); }
         let found = parent.rows.iter().any(|prow| {
             local.iter().zip(&ref_idxs).all(|(&li, &ri)| {
                 cmp_val(candidate.get(li).unwrap_or(&Value::Null), prow.get(ri).unwrap_or(&Value::Null)) == std::cmp::Ordering::Equal

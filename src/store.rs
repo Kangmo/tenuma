@@ -4,7 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-#[derive(Debug, Clone, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
 pub struct Db {
     pub tables: Vec<Arc<Table>>,
     /// Session-scoped view definitions (name, query). Not persisted.

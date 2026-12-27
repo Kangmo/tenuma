@@ -1,6 +1,6 @@
 # Oracle Rust Clone
 
-Single-user Rust SQL and PL/SQL engine with a resident database and optional JSON persistence. Build and run a local SQL session from the project root.
+Rust SQL and PL/SQL engine with a volatile local session, optional legacy JSON persistence and a durable multi-session primary and standby service. Build and run a local SQL session from the project root.
 
 ```sh
 cargo build --release
@@ -12,6 +12,37 @@ SQL
 ```
 
 Each line is a complete statement. EOF closes the session. **The default database is volatile.** Restarting loses all changes, including committed rows. Use `-d work/dbms-data` to reopen the previous default directory or `-d DIR` for another persistent database. SQL still autocommits each DML statement. SAVEPOINT and ROLLBACK TO use typed snapshots. Explicit COMMIT or ROLLBACK clears savepoints. The TNS listener remains the default without `--sql`. It answers CONNECT only. SQL*Plus interoperability remains open.
+
+## Durable transactions and automatic failover
+
+Use a private directory on a persistent Linux filesystem shared by both members of the same host. Each member keeps its own resident database. Start member 0, wait for its primary message, then start member 1 in a second terminal. Choose CPUs and memory nodes available on your machine. In Docker, bind the same directory into both containers and use the one-node cpusets shown below with automatic placement.
+
+```sh
+mkdir -m 700 work/cluster
+target/release/oracle --ha work/cluster --member 0 --numa node:0
+target/release/oracle --ha work/cluster --member 1 --numa node:1
+```
+
+Use another terminal for each client. The same Unix socket follows the primary.
+
+```sh
+target/release/oracle --connect work/cluster <<'SQL'
+STATUS
+CREATE TABLE accounts (id INT PRIMARY KEY, balance INT CHECK (balance >= 0))
+INSERT INTO accounts VALUES (1,100),(2,100)
+BEGIN
+UPDATE accounts SET balance=balance-25 WHERE id=1
+UPDATE accounts SET balance=balance+25 WHERE id=2
+COMMIT
+SELECT * FROM accounts ORDER BY id
+SQL
+```
+
+- One statement per line, up to 16 MiB including newline. Statements autocommit outside `BEGIN`. Inside a transaction, `SAVEPOINT name`, `ROLLBACK TO name`, `ROLLBACK` and `COMMIT` operate on the session's private version. Disconnect discards unfinished work. A SQL error aborts the transaction. Use `ROLLBACK` to clear the error. HA sequences share the same transaction boundary, including last value. This differs from Oracle sequences and Oracle's implicit DDL commits.
+- Readers use a stable snapshot. Concurrent writers based on an older generation fail with ORA-08177. Retry the entire transaction on that error. This coarse conflict check serializes writes even to different tables. The existing SQL subset and constraint checks apply. Parent references are rechecked at commit.
+- The writer syncs changed tables and the typed catalog to both `copy0` and `copy1`, then atomically publishes and syncs `CURRENT` before acknowledging. A changed table is copied and encoded in full. Batch writes in one transaction. Reserve RAM for private versions and serialization. The two alternating slots per table, checksums and format tag support recovery with this binary version. Keep backups and do not edit the files. Both copies share a device unless mounted separately.
+- The standby refreshes from committed storage on a 25 ms polling interval. After losing a process, the survivor takes the kernel writer lock and reconciles the published generation before listening. Restart a dead member with its prior ID to rejoin. After both exit, either can recover first. Reconnect after a lost connection and check business keys before replaying any writes. A lost commit response can mean the commit already succeeded.
+- Use trusted local clients, a directory accessible only to the service account and a filesystem with reliable file locks, atomic rename and fsync. No network election, host redundancy, recovery from destroyed shared storage or protection against a hung writer. The shared commit marker is required for recovery. A corrupt replica can be read from the other copy. Restore damaged storage before relying on redundancy again. Both copies failing validation stops startup.
 
 ## NUMA placement
 

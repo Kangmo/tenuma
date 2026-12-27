@@ -1,0 +1,153 @@
+use super::{Engine, Snapshot, State};
+use crate::sql::{self, ast::Statement, lexer::Lexer, parser::Parser};
+use crate::store::Store;
+
+struct Transaction {
+    base: u64,
+    store: Store,
+    sequences: sql::Sequences,
+    savepoints: Vec<(String, sql::Sequences)>,
+    dirty: bool,
+}
+
+impl Transaction {
+    fn new(snapshot: &Snapshot) -> Self {
+        let mut store = Store::memory();
+        store.db = snapshot.state.db.clone();
+        Self {
+            base: snapshot.generation,
+            store,
+            sequences: snapshot.state.sequences.clone(),
+            savepoints: Vec::new(),
+            dirty: false,
+        }
+    }
+
+    fn apply(&mut self, stmt: &Statement) -> Result<String, String> {
+        let read = matches!(
+            stmt,
+            Statement::Select { .. }
+                | Statement::Compound { .. }
+                | Statement::Values(_)
+                | Statement::Describe(_)
+                | Statement::Show(..)
+                | Statement::Savepoint(_)
+                | Statement::RollbackTo(_)
+                | Statement::Empty
+        );
+        let before = read.then(|| self.sequences.clone());
+        sql::swap_sequences(&mut self.sequences);
+        let reply = sql::exec_stmt(stmt, &mut self.store);
+        sql::swap_sequences(&mut self.sequences);
+        if matches!(stmt, Statement::Error(_)) || reply.starts_with("ORA-") {
+            return Err(reply);
+        }
+        match stmt {
+            Statement::Savepoint(name) => {
+                self.savepoints
+                    .retain(|(n, _)| !name.eq_ignore_ascii_case(n));
+                self.savepoints.push((name.clone(), self.sequences.clone()));
+            }
+            Statement::RollbackTo(name) => {
+                if let Some(index) = self
+                    .savepoints
+                    .iter()
+                    .rposition(|(n, _)| name.eq_ignore_ascii_case(n))
+                {
+                    self.sequences = self.savepoints[index].1.clone();
+                    self.savepoints.truncate(index + 1);
+                }
+            }
+            _ => {}
+        }
+        self.dirty |= before.as_ref() != Some(&self.sequences);
+        Ok(reply)
+    }
+
+    fn finish(self, engine: &Engine) -> Result<(), String> {
+        if !self.dirty {
+            return Ok(());
+        }
+        let db = self.store.db;
+        // Candidate validation covers the child side. A parent delete or key
+        // update can also invalidate previously committed child rows.
+        for table in &db.tables {
+            if !table.constraints.foreign_keys.is_empty() {
+                for row in &table.rows {
+                    sql::validate_references(&db, table, row)?;
+                }
+            }
+        }
+        engine.commit(
+            self.base,
+            State {
+                db,
+                sequences: self.sequences,
+            },
+        )
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Session {
+    transaction: Option<Transaction>,
+    aborted: bool,
+}
+
+impl Session {
+    pub fn execute(&mut self, line: &str, engine: &Engine) -> String {
+        let command = line.trim_end_matches(';').trim_end();
+        if command.eq_ignore_ascii_case("status") {
+            return format!(
+                "PRIMARY member={} generation={}",
+                engine.member,
+                engine.snapshot().generation
+            );
+        }
+        if command.eq_ignore_ascii_case("rollback") {
+            self.transaction = None;
+            self.aborted = false;
+            return "Rollback".into();
+        }
+        if self.aborted {
+            return "ORA-02091: transaction rolled back, issue ROLLBACK".into();
+        }
+        if ["begin", "begin transaction", "start transaction"]
+            .iter()
+            .any(|s| command.eq_ignore_ascii_case(s))
+        {
+            if self.transaction.is_some() {
+                return "ORA-01453: transaction already active".into();
+            }
+            self.transaction = Some(Transaction::new(&engine.snapshot()));
+            return "Begin".into();
+        }
+
+        let explicit = self.transaction.is_some();
+        let mut tx = self
+            .transaction
+            .take()
+            .unwrap_or_else(|| Transaction::new(&engine.snapshot()));
+        sql::plsql::restore_routine_names(&tx.store.db.routines);
+        let stmt = Parser::new(Lexer::new(line).tokens()).parse();
+        match stmt {
+            Statement::Commit => return tx.finish(engine).map_or_else(|e| e, |_| "Commit".into()),
+            Statement::Rollback => return "Rollback".into(),
+            Statement::Savepoint(_) | Statement::RollbackTo(_) if !explicit => {
+                return "ORA-01086: start a transaction first".into();
+            }
+            _ => {}
+        }
+        match tx.apply(&stmt) {
+            Err(error) => {
+                self.aborted = explicit;
+                error
+            }
+            Ok(reply) if explicit => {
+                self.transaction = Some(tx);
+                reply
+            }
+            Ok(reply) => tx.finish(engine).map_or_else(|e| e, |_| reply),
+        }
+    }
+}

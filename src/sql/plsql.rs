@@ -18,10 +18,10 @@ use std::collections::{HashMap, HashSet};
 pub const MAX_LOOP_ITERATIONS: i64 = 100_000;
 pub const MAX_CALL_DEPTH: usize = 64;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub enum PlParamMode { In, Out, InOut }
 
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct PlParam {
     pub name: String,
     pub mode: PlParamMode,
@@ -29,14 +29,14 @@ pub struct PlParam {
     pub default: Option<Expr>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub enum PlDeclKind {
     Variable,
     Exception,
     Cursor,
 }
 
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct PlDeclaration {
     pub name: String,
     pub kind: PlDeclKind,
@@ -46,7 +46,7 @@ pub struct PlDeclaration {
     pub cursor_query: Option<Box<Statement>>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub enum PlStmt {
     Assign { target: String, value: Expr },
     Sql(Statement),
@@ -68,20 +68,20 @@ pub enum PlStmt {
     CloseCursor(String),
 }
 
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct PlHandler {
     pub names: Vec<String>,
     pub body: Vec<PlStmt>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct PlBlock {
     pub declarations: Vec<PlDeclaration>,
     pub body: Vec<PlStmt>,
     pub handlers: Vec<PlHandler>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct PlRoutine {
     pub name: String,
     pub is_function: bool,
@@ -102,6 +102,12 @@ pub struct PlRoutine {
 thread_local! {
     static ROUTINE_NAMES: std::cell::RefCell<HashSet<String>> =
         std::cell::RefCell::new(HashSet::new());
+}
+
+pub(crate) fn restore_routine_names(routines: &[PlRoutine]) {
+    ROUTINE_NAMES.with(|names| {
+        *names.borrow_mut() = routines.iter().map(|r| r.name.to_uppercase()).collect();
+    });
 }
 
 pub fn register_routine_name(name: &str) {

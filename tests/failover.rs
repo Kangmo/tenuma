@@ -1,0 +1,275 @@
+// Real processes, real file locks and forced exits. No production database paths.
+use std::fs;
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+
+const ORACLE: &str = env!("CARGO_BIN_EXE_oracle");
+struct Member(Child);
+impl Drop for Member {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        self.0.wait().unwrap();
+    }
+}
+struct Cluster(PathBuf);
+impl Drop for Cluster {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+impl Cluster {
+    fn new(name: &str) -> Self {
+        let path = PathBuf::from(format!("work/{}-{}", name, std::process::id()));
+        fs::create_dir_all("work").unwrap();
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+    fn start(&self, member: &str) -> Member {
+        Member(
+            Command::new(ORACLE)
+                .arg("--ha")
+                .arg(&self.0)
+                .args(["--member", member])
+                .spawn()
+                .unwrap(),
+        )
+    }
+    fn primary(&self, id: &str, member: &mut Member) -> Client {
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < deadline {
+            assert_eq!(member.0.try_wait().unwrap(), None, "server exited");
+            if let Ok(mut c) = Client::connect(&self.0) {
+                if c.sql("STATUS").contains(&format!("member={id} ")) {
+                    return c;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        panic!("no primary");
+    }
+    fn rejected(&self, id: &str) {
+        let mut m = self.start(id);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Some(status) = m.0.try_wait().unwrap() {
+                assert!(!status.success());
+                return;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+}
+struct Client(UnixStream);
+impl Client {
+    fn connect(root: &Path) -> std::io::Result<Self> {
+        let socket = UnixStream::connect(root.join("primary.sock"))?;
+        socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+        Ok(Self(socket))
+    }
+    fn sql(&mut self, line: &str) -> String {
+        writeln!(self.0, "{line}").unwrap();
+        let mut len = [0; 8];
+        self.0.read_exact(&mut len).unwrap();
+        let mut buf = vec![0; u64::from_be_bytes(len) as usize];
+        self.0.read_exact(&mut buf).unwrap();
+        String::from_utf8(buf).unwrap()
+    }
+    fn check(&mut self, line: &str, expected: &str) {
+        let got = self.sql(line);
+        assert!(
+            got.contains(expected),
+            "{line} expected {expected:?}, got {got:?}"
+        );
+    }
+    fn count(&mut self, n: usize) {
+        assert_eq!(
+            self.sql("select count(*) from t").trim(),
+            format!("1 rows selected.\nCOUNT(*)\n{n}")
+        );
+    }
+}
+
+#[test]
+fn serializable_transactions() {
+    let dir = Cluster::new("transactions");
+    let mut primary = dir.start("0");
+    let mut a = dir.primary("0", &mut primary);
+    dir.rejected("0");
+    let mut b = Client::connect(&dir.0).unwrap();
+    a.check("create table t(id int primary key)", "created");
+    a.check("begin;", "Begin");
+    a.check("insert into t values(1)", "inserted");
+    b.count(0);
+    a.check("savepoint keep", "created");
+    a.check("insert into t values(2)", "inserted");
+    a.check("rollback to keep", "Rolled back");
+    a.count(1);
+    a.check("commit", "Commit");
+    b.count(1);
+    a.check("begin", "Begin");
+    b.check("insert into t values(3)", "inserted");
+    a.count(1);
+    a.check("insert into t values(4)", "inserted");
+    a.check("commit", "ORA-08177");
+    b.count(2);
+    a.check("begin", "Begin");
+    a.check("insert into t values(5)", "inserted");
+    a.check("insert into t values(3)", "ORA-00001");
+    a.check("commit", "ORA-");
+    a.check("rollback", "Rollback");
+    b.count(2);
+    b.check(
+        "create table child (id int, foreign key(id) references t(id))",
+        "created",
+    );
+    b.check("insert into child values(1)", "inserted");
+    b.check("delete from t where id=1", "ORA-02291");
+    b.count(2);
+    a.check("begin", "Begin");
+    a.check("delete from t where id=3", "deleted");
+    drop(a);
+    b.count(2);
+}
+
+#[test]
+fn promotion_rejoin_and_cold_recovery() {
+    let dir = Cluster::new("promotion");
+    let mut first = dir.start("0");
+    let mut a = dir.primary("0", &mut first);
+    let mut second = dir.start("1");
+    a.check("create table t(id int primary key)", "created");
+    a.check("begin", "Begin");
+    a.check("insert into t values(1)", "inserted");
+    a.check("insert into t values(2)", "inserted");
+    a.check("commit", "Commit");
+    a.check("create view vt as select id from t", "created");
+    a.check("create sequence s start with 12", "created");
+    a.check("select s.nextval from dual", "12");
+    a.check("begin", "Begin");
+    a.check("insert into t values(3)", "inserted");
+    drop(first);
+    let mut b = dir.primary("1", &mut second);
+    b.count(2);
+    b.check("select * from vt", "2 rows");
+    b.check("select s.nextval from dual", "13");
+    let mut first = dir.start("0");
+    b.check("insert into t values(3)", "inserted");
+    drop(second);
+    dir.primary("0", &mut first).count(3);
+    drop(first);
+    let damaged = |id| {
+        for entry in fs::read_dir(dir.0.join(format!("copy{id}"))).unwrap() {
+            let path = entry.unwrap().path();
+            if path
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("table-")
+            {
+                fs::write(path, b"damaged").unwrap();
+            }
+        }
+    };
+    damaged(0);
+    let mut cold = dir.start("1");
+    dir.primary("1", &mut cold).count(3);
+    drop(cold);
+    damaged(1);
+    dir.rejected("0");
+}
+
+#[test]
+fn kill_after_writing_both_replicas_before_publication() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = Cluster::new("interrupted-commit");
+    let mut first = dir.start("0");
+    let mut a = dir.primary("0", &mut first);
+    a.check("create table t(id int primary key)", "created");
+    a.check("insert into t values(1)", "inserted");
+    let mut second = dir.start("1");
+    // A FIFO at the staging path holds the writer in write(2) *after* both
+    // replica directories have been synced. No fault hooks in the engine.
+    let staging = dir.0.join("CURRENT.next");
+    assert!(Command::new("mkfifo")
+        .arg(&staging)
+        .status()
+        .unwrap()
+        .success());
+    let reader = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&staging)
+        .unwrap();
+    // Opening the FIFO for reading lets open(2) return. Hold the writer by
+    // using a full pipe so the short, atomic header write must block.
+    let mut filler = fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&staging)
+        .unwrap();
+    while filler.write(&[0u8; 4096]).is_ok() {}
+    writeln!(a.0, "insert into t values(2)").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let proc = format!("/proc/{}/fd", first.0.id());
+    let path = staging.canonicalize().unwrap();
+    while !fs::read_dir(&proc)
+        .unwrap()
+        .flatten()
+        .any(|fd| fs::read_link(fd.path()).ok().as_ref() == Some(&path))
+    {
+        assert!(
+            Instant::now() < deadline,
+            "writer did not reach CURRENT.next"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(first);
+    drop((reader, filler));
+    fs::remove_file(staging).unwrap();
+    let mut b = dir.primary("1", &mut second);
+    b.count(1);
+    b.check("insert into t values(3)", "inserted");
+    b.count(2);
+    drop(second);
+    fs::remove_file(dir.0.join("CURRENT")).unwrap();
+    dir.rejected("0");
+}
+
+#[test]
+fn transfers_and_savepoints() {
+    let dir = Cluster::new("transfer");
+    let mut first = dir.start("0");
+    let mut a = dir.primary("0", &mut first);
+    a.check(
+        "create table acct(id int primary key, balance int check(balance >= 0))",
+        "created",
+    );
+    a.check("insert into acct values(1,100),(2,100)", "inserted");
+    a.check("create sequence seq start with 21", "created");
+    a.check("begin", "Begin");
+    a.check("update acct set balance=balance-50 where id=1", "updated");
+    a.check("savepoint debit", "created");
+    a.check("select seq.nextval from dual", "21");
+    a.check("rollback to debit", "Rolled back");
+    a.check("select seq.nextval from dual", "21");
+    a.check("update acct set balance=balance+50 where id=2", "updated");
+    a.check("commit", "Commit");
+    a.check("begin", "Begin");
+    a.check("update acct set balance=balance+100 where id=2", "updated");
+    a.check(
+        "update acct set balance=balance-100 where id=1",
+        "ORA-02290",
+    );
+    a.check("rollback", "Rollback");
+    drop(first);
+    let mut second = dir.start("1");
+    let mut b = dir.primary("1", &mut second);
+    b.check("select seq.nextval from dual", "22");
+    b.check("select balance from acct where id=1", "\n50.");
+    b.check("select balance from acct where id=2", "\n150.");
+}

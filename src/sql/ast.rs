@@ -1,10 +1,10 @@
 // ast.rs — data model shared by parser and executor.
 use std::fmt;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub enum ColTy { Int, Float, Text, Date }
 
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct Column {
     pub name: String,
     pub ty: ColTy,
@@ -25,7 +25,7 @@ impl Default for Column {
 }
 
 /// One foreign key: local columns referencing columns of another table.
-#[derive(Debug, Clone, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
 pub struct ForeignKey {
     pub cols: Vec<String>,
     pub ref_table: String,
@@ -34,7 +34,7 @@ pub struct ForeignKey {
 
 /// Table-level constraints parsed from `CREATE TABLE` (kept on `Table`,
 /// enforced on INSERT/UPDATE/MERGE; not persisted to disk).
-#[derive(Debug, Clone, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
 pub struct TableConstraints {
     /// Table-level `PRIMARY KEY (cols)`.
     pub primary_key: Vec<String>,
@@ -45,7 +45,7 @@ pub struct TableConstraints {
     pub foreign_keys: Vec<ForeignKey>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct Table {
     pub name: String,
     pub cols: Vec<Column>,
@@ -59,7 +59,7 @@ impl Default for Table {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub enum Value { Null, Int(i64), Float(f64), Text(String), Bool(bool) }
 
 impl Value {
@@ -78,7 +78,7 @@ impl Value {
     pub fn is_null(&self) -> bool { matches!(self, Value::Null) }
 }
 
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub enum Expr {
     Lit(Value),
     Col(String),
@@ -169,7 +169,7 @@ impl fmt::Display for Expr {
 
 /// `PIVOT (agg FOR col IN (v1, ...))` or
 /// `UNPIVOT (value FOR name IN (c1, ...))` over the projected result.
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct PivotSpec {
     pub unpivot: bool,
     /// PIVOT: aggregate function name (SUM, COUNT, ...).
@@ -189,7 +189,7 @@ pub struct PivotSpec {
 }
 
 /// One `MODEL ... RULES` assignment: `measure[dim, ...] = value`.
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct ModelRule {
     pub measure: String,
     pub dims: Vec<Expr>,
@@ -199,7 +199,7 @@ pub struct ModelRule {
 /// One join specification: `<lhs_table> <kind> JOIN <rhs_table> ON <lhs_col> = <rhs_col>`
 /// (or `USING (col)`). `kind` is INNER | LEFT | RIGHT | FULL | CROSS. Table fields may be
 /// empty when the ON side was a bare column name (resolved against combined columns).
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct JoinSpec {
     pub kind: String,
     pub lhs_table: String,
@@ -211,7 +211,7 @@ pub struct JoinSpec {
     pub on_expr: Option<Expr>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub enum Statement {
     CreateDatabase(String),
     DropDatabase(String),
@@ -345,14 +345,14 @@ pub enum Statement {
     DropRoutine(String),
 }
 /// Source of a MERGE: a plain table or a subquery.
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub enum MergeSource {
     Table(String),
     Query(Box<Statement>),
 }
 
 /// One `INTO ... [WHEN cond THEN] VALUES (...)` branch of INSERT ALL/FIRST.
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct InsertMultiBranch {
     pub table: String,
     pub cols: Vec<String>,

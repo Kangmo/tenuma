@@ -1,8 +1,10 @@
 // Oracle DBMS server and local, single-session SQL entry point.
-use oracle_rust::{net::Server, numa, sql::run_sql_with, store::Store};
+use oracle_rust::{ha, net::Server, numa, sql::run_sql_with, store::Store};
 use std::io::{self, BufRead};
 
 const USAGE: &str = "Usage: oracle [-srvr | --sql] [-l port] [--memory | -d dir] [--numa policy]
+  --ha DIR --member N  run HA member 0 or 1 on a shared local directory
+  --connect DIR       SQL session with current HA primary
   -srvr, -server      start the TNS listener (default)
   -l, --listen port   TCP port (default 1521)
   --sql               execute one SQL statement per stdin line until EOF
@@ -12,6 +14,9 @@ const USAGE: &str = "Usage: oracle [-srvr | --sql] [-l port] [--memory | -d dir]
   -h, --help          print usage";
 
 fn run() -> io::Result<()> {
+    let mut cluster = None;
+    let mut member = None;
+    let mut connect = None;
     let mut port = None;
     let mut directory = None;
     let mut memory = false;
@@ -27,6 +32,9 @@ fn run() -> io::Result<()> {
         };
         match option.as_str() {
             "-srvr" | "-server" => server = true,
+            "--ha" => cluster = Some(value()?),
+            "--member" => member = Some(value()?.parse::<u8>().map_err(io::Error::other)?),
+            "--connect" => connect = Some(value()?),
             "--sql" => local = true,
             "--memory" => memory = true,
             "-d" | "--datadir" => directory = Some(value()?),
@@ -39,10 +47,22 @@ fn run() -> io::Result<()> {
             _ => return Err(io::Error::other(format!("unknown option {option}"))),
         }
     }
-    if memory && directory.is_some() || local && (server || port.is_some()) {
+    let ha_mode = cluster.is_some() || connect.is_some();
+    if memory && directory.is_some()
+        || local && (server || port.is_some())
+        || cluster.is_some() != member.is_some()
+        || cluster.is_some() && connect.is_some()
+        || ha_mode && (local || server || memory || directory.is_some() || port.is_some())
+    {
         return Err(io::Error::other("conflicting startup options"));
     }
+    if let Some(path) = connect {
+        return ha::connect(path.as_ref());
+    }
     eprintln!("oracle: NUMA {}", numa::configure(&policy)?);
+    if let (Some(path), Some(id)) = (cluster, member) {
+        return ha::serve(path.as_ref(), id);
+    }
     if directory.is_none() {
         eprintln!("oracle: volatile memory database, all changes lost on exit");
     }

@@ -13,3 +13,6 @@ The CLI has usage and startup, a local SQL session (line input, results/errors, 
 - [x] TC-09 Adapted TPC-H and TPC-C workloads, verified counts and results.
 - [x] TC-10 Many distinct SQL predicates and PL/SQL blocks, eviction while a statement holds compiled code.
 - [x] TC-11 Docker one-node placement, allowed CPUs and memory, simultaneous independent SQL sessions, cross-node rejection and heap residency.
+- [x] TC-12 HA service and client startup, STATUS, explicit and automatic transactions, savepoints, rollback, constraint failures, snapshot consistency, conflicting commits and disconnect.
+- [x] TC-13 Primary kill during an open transaction, rejoin, failback, cold recovery, checksum fallback and refusal of unrecoverable data.
+- [ ] TC-14 Docker HA pair on distinct nodes, live SQL, SIGKILL, restart and cold recovery.

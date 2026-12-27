@@ -261,3 +261,9 @@ interaction the client expects. Live `oracle -srvr` capture is a dead end
 ## 2026-12-27 M27
 - Explicit set_mempolicy failed in default Docker → seccomp restricts it → set matching CPU and single memory-node cgroups and leave auto enabled. Verify the process masks and actual pages.
 - First minimal guest missed libgcc_s during staging → the pipeline hid the loader failure because the first image already had the library → check the loader directly, include its dependencies in the guest and retest with only BusyBox in the image.
+
+## 2026-12-27 M28
+- The original server rejected --ha and the legacy store could not preserve an atomic multi-table change or its full catalog across SIGKILL. Added a separately selected service with typed, checksummed replicas and one synced publication point. Validate both interruption before publication and recovery after acknowledgement.
+- A standby can skip more than one publication. A slot number alone can denote a later table after two changes. Carry the writing generation in every table descriptor and hold the publication lock through a refresh.
+- The expression evaluator keeps sequences and the parser keeps routine names in thread-local state. New clients and promoted members otherwise lose them. Restore from the transaction snapshot and persist alongside the catalog. Check sequence rollback to a savepoint, promotion and cold restart.
+- A scratch fixture made with the initial development layout failed closed on the new table-generation descriptor. Preserved the prototype separately and regenerated the fixture with the release binary. Do not mix snapshot layouts. Future incompatible changes need a new format tag or migration.
