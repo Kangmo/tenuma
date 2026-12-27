@@ -182,3 +182,9 @@ I3 and the reload portion of I5 concern the legacy JSON path. The HA service per
 - Cause. resolve_order only searches the projected column labels and reports ORA-00904.
 - Proposed solution. Bind eligible source expressions to hidden order slots and strip them at the output boundary while preserving DISTINCT and grouping rules.
 - Resolved no. Logged while preparing the independent ordered filter probe. Existing benchmark SQL projects the order keys.
+
+## I12 — Materialized numeric result formatting cost (M39x)
+- Reproduce with the uninstrumented rows mode in tests/benchmark/tpcc/costs.sh at 1,024 rows on CPU 2. Alternate 15 pairs with da447e6. See the embedded result writers section of oracle-rust-benchmarks.md.
+- Cause under investigation. Byte checks are gone but objdump shows a separate result test after calling write_field for each String field. The original c5415f8 caller handled formatting failure inside the callee. The timing contribution of this difference has not been isolated.
+- Proposed solution. Measure the String specialization and direct number conversion independently. Keep byte checks on the HA path and compare exact output across numeric boundaries.
+- Resolved no. Prepared projection improved in 15 of 15 pairs but the standalone materialized formatter regressed in 12.

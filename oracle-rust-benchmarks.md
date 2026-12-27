@@ -1086,3 +1086,59 @@ parallel wall time.
 | DISTRICT | 400 | 301 | 400 | 287 |
 | WAREHOUSE | 100 | 95 | 100 | 91 |
 | HISTORY | 100 | 30 | 100 | 29 |
+
+## Embedded result writers, 2026-12-27
+
+Ran 15 alternating pairs against da447e6 at each worker count on one
+physical node. Each run executes 600 mixed operations on the same nine
+in-memory tables. Seed A has 4,851 SQL statements and B has 4,852.
+Parsing, binding and JIT compilation finish before the timer. The
+single-use plan must report every statement prebound. Both execution
+times include worker launch and join. Index construction on first SQL
+access is timed. The C program prepares its specialized indexes separately
+in about 28 µs, uses typed results and omits SQL rollback support.
+
+The same Clang 21.1.8 binaries use -O3, -DNDEBUG, native CPU and tuning,
+full LTO and profile feedback. CPU masks were 2, 2–3 and 2–5. Throughput
+is the median in mixed operations per second. The last column uses
+the median within-pair change in SQL throughput. These volatile results
+are specific to this workload and cannot be reported as audited tpmC.
+
+| Seed | Workers | SQL prepare ms | SQL execute ms | Prepared SQL ops/s | C scan ops/s | Indexed C ops/s | Paired SQL change |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 23.853 | 5.171 | 116,031 | 228,782 | 1,238,265 | +0.97% |
+| A | 2 | 18.476 | 4.040 | 148,508 | 308,919 | 1,020,068 | +1.31% |
+| A | 4 | 13.392 | 2.483 | 241,664 | 267,342 | 725,013 | +3.91% |
+| B | 1 | 24.230 | 5.347 | 112,202 | 230,180 | 1,159,931 | -1.85% |
+| B | 2 | 18.518 | 4.125 | 145,455 | 288,000 | 1,059,633 | -0.99% |
+| B | 4 | 13.382 | 2.579 | 232,679 | 249,994 | 709,989 | -3.32% |
+
+SQL improved in 41 of 90 pairs. There was no consistent warehouse
+throughput gain. With four workers indexed C was 3.00× and 3.05× faster.
+All SQL replies, canonical reads and final tables were checked separately
+from timing. The C results matched the canonical reads and final tables.
+
+Replaying the equality keys against the initial rows and inserts gives
+a further diagnostic. ORDER_LINE probes on A admit 7,545 positions for
+755 full-key matches. B admits 7,600 for 760. The ORDERS district probes
+alone admit 21,971 and 21,954 positions before checking pending status.
+These counts describe the access path. They do not measure CPU time.
+
+On A, the separate allocation probe recorded 6,700 allocations and 54
+growth requests at one worker, 6,728 and 52 at four. Of the 6,754
+single-worker requests, 2,551 started SELECT replies and 2,300 built
+affected-row replies. These are per statement. The 16 prepared
+1,024-row projections used 28 allocations and 9 growth requests in
+total. The same projections made only two munmap calls. The execution
+trace for all 4,851 statements showed 24 munmap calls and one brk on
+one worker, and 142 calls including thread setup and synchronization
+on four. Neither run published executable code after preparation.
+
+Separate uninstrumented CPU 2 probes used 15 alternating pairs at 1,024
+rows. Prepared projection fell from 83.29 to 76.02 µs per statement,
+an 8.83% paired reduction, faster in all 15 pairs. Isolated formatting
+of already materialized numbers rose from 32.38 to 34.33 µs, a 5.13%
+paired regression in 12 of 15 pairs. Against c5415f8, before the HA
+budget, the corresponding paired changes were −3.96% and +26.93%.
+The latter still needs work. The isolated formatter does not execute
+a prepared query and does not enter the C comparison.

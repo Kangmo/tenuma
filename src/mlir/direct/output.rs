@@ -5,7 +5,7 @@ use super::{pipeline::OrderSource, Table, Value, MAX_COLUMNS};
 use crate::mlir::{ReplyText, REPLY_TOO_LARGE};
 use crate::sql::plsql::PlException;
 use std::borrow::Cow;
-use std::fmt::{self, Write};
+use std::fmt;
 
 pub(super) struct Projection<'a> {
     pub table: &'a Table,
@@ -58,12 +58,7 @@ impl Output<'_> {
     ) -> Result<(), PlException> {
         match self {
             Self::Rows(rows) => rows.last_mut().unwrap().push(value.into_owned()),
-            Self::Reply(text) => {
-                text.field(column, &value).map_err(too_large)?;
-                if last {
-                    text.write_char('\n').map_err(too_large)?;
-                }
-            }
+            Self::Reply(text) => text.field(column, &value, last).map_err(too_large)?,
         }
         Ok(())
     }

@@ -42,29 +42,69 @@ impl ReplyText {
         self.text
             .try_reserve_exact(initial)
             .map_err(|_| fmt::Error)?;
-        writeln!(self, "{count} rows selected.")?;
-        if count > 0 {
-            for (index, name) in cols.iter().enumerate() {
-                if index > 0 {
-                    self.write_str(" | ")?;
-                }
-                self.write_str(name)?;
-            }
-            self.write_char('\n')?;
+        if self.limit == usize::MAX {
+            write_header(&mut self.text, cols, count)
+        } else {
+            write_header(self, cols, count)
         }
-        Ok(())
     }
 
-    pub(super) fn field(&mut self, index: usize, value: &Value) -> fmt::Result {
-        if index > 0 {
-            self.write_str(" | ")?;
+    // Direct machine code emits one field at a time. Choose a concrete
+    // writer before formatting any part of the value or its separators.
+    pub(super) fn field(&mut self, index: usize, value: &Value, last: bool) -> fmt::Result {
+        if self.limit == usize::MAX {
+            write_field(&mut self.text, index, value, last)
+        } else {
+            write_field(self, index, value, last)
         }
-        value.write_text(self)
     }
+}
+
+fn write_header(out: &mut impl Write, cols: &[String], count: usize) -> fmt::Result {
+    writeln!(out, "{count} rows selected.")?;
+    if count > 0 {
+        for (index, name) in cols.iter().enumerate() {
+            if index > 0 {
+                out.write_str(" | ")?;
+            }
+            out.write_str(name)?;
+        }
+        out.write_char('\n')?;
+    }
+    Ok(())
+}
+
+fn write_field(out: &mut impl Write, index: usize, value: &Value, last: bool) -> fmt::Result {
+    if index > 0 {
+        out.write_str(" | ")?;
+    }
+    value.write_text(out)?;
+    if last {
+        out.write_char('\n')?;
+    }
+    Ok(())
+}
+
+fn write_rows(out: &mut impl Write, rows: &[Vec<Value>]) -> fmt::Result {
+    for row in rows {
+        for (index, value) in row.iter().enumerate() {
+            write_field(out, index, value, false)?;
+        }
+        // Also terminate zero-column rows.
+        out.write_char('\n')?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    static CHECKED_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Write for ReplyText {
     fn write_str(&mut self, s: &str) -> fmt::Result {
+        #[cfg(test)]
+        CHECKED_WRITES.set(CHECKED_WRITES.get() + 1);
         let len = self.text.len();
         if s.len() > self.limit - len {
             return Err(fmt::Error);
@@ -100,13 +140,13 @@ pub(crate) fn render(
 pub(crate) fn format_bounded(cols: &[String], rows: &[Vec<Value>], limit: Option<usize>) -> String {
     render(limit, |out| {
         out.header(cols, rows.len())?;
-        for row in rows {
-            for (index, value) in row.iter().enumerate() {
-                out.field(index, value)?;
-            }
-            out.write_char('\n')?;
+        // Select once for the entire materialized row set. The two
+        // monomorphizations share all SQL formatting semantics.
+        if limit.is_none() {
+            write_rows(&mut out.text, rows)
+        } else {
+            write_rows(out, rows)
         }
-        Ok(())
     })
 }
 
@@ -129,4 +169,46 @@ fn oversized_fields_fail_before_copying_or_extending_the_buffer() {
         format_bounded(&["T".into()], &rows, Some(16)),
         REPLY_TOO_LARGE
     );
+}
+
+#[test]
+fn only_bounded_selects_enter_the_budget_writer() {
+    use crate::sql::{
+        batch::{parse_batch, Batch},
+        run_sql_with,
+    };
+    use crate::store::Store;
+    let mut store = Store::memory();
+    assert_eq!(
+        run_sql_with("create table t(v varchar2(16), n number)", &mut store),
+        "Table T created"
+    );
+    assert_eq!(
+        run_sql_with("insert into t values ('서울', 3),('ab',4)", &mut store),
+        "2 rows inserted"
+    );
+    let query = "select v,n from t where n>=3";
+    let parsed = parse_batch(&[query], 1).unwrap();
+    let expected = "2 rows selected.\nV | N\n서울 | 3.000000000000000\nab | 4.000000000000000\n";
+    for limit in (0..=expected.len()).map(Some).chain([None]) {
+        store.reply_limit = limit;
+        CHECKED_WRITES.set(0);
+        let single = run_sql_with(query, &mut store);
+        let single_checks = CHECKED_WRITES.replace(0);
+        let plan = Batch::prepare_executable(&mut store, &parsed, 1).unwrap();
+        let batch = plan.execute();
+        let direct_checks = CHECKED_WRITES.replace(0);
+        if limit.is_some_and(|max| max < expected.len()) {
+            assert_eq!(single, REPLY_TOO_LARGE);
+            assert_eq!(batch.unwrap_err(), REPLY_TOO_LARGE);
+        } else {
+            assert_eq!(single, expected);
+            assert_eq!(batch.unwrap(), [expected]);
+        }
+        assert_eq!(
+            (single_checks > 0, direct_checks > 0),
+            (limit.is_some(), limit.is_some()),
+            "limit={limit:?}, ordinary={single_checks}, direct={direct_checks}"
+        );
+    }
 }

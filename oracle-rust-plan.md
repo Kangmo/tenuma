@@ -518,3 +518,24 @@ inclusive byte boundary in both worker orders and after restart. M40d2
 GAP for execution deadlines, cancellation and memory held by intermediate
 results, in-flight worker buffers and retained snapshots. M39x also has
 an observed overhead in the shared output writer for unlimited sessions.
+
+### M39x — Specialize result writing by output policy
+
+EXISTS / PARTIAL. The 15-pair formatter result regressed 14.37% with
+the HA writer. Count visits to the budget check in tests for ordinary
+and directly projected prepared SELECT. Share one header and field
+layout through fmt::Write generics. Use String for unbounded output
+and keep the budget on HA responses. Compare every byte and test every
+prefix limit below a UTF-8 result. Recheck the frozen workload, paired
+standalone rendering, native publication, placement and recovery.
+
+M39x EXISTS / HAVE for writer selection and checked-output equivalence.
+The full workload changed in opposite directions on the two seeds.
+M39y EXISTS / GAP for the time spent building indexes, checking surplus
+candidates and ranking pending orders. Compare the first lookup with
+subsequent prepared probes and separate index construction from residual
+evaluation. Check the observed 10:1 ORDER_LINE candidate ratio against
+the composite layout in reference.c. Preserve table order, version
+invalidation, native predicates and rollback. M40d2 remains open.
+M39z EXISTS / GAP for I12. Isolate the materialized number formatting
+regression independently of the direct prepared projection improvement.

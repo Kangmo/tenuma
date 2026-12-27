@@ -473,3 +473,12 @@ publishes a transaction. For batches reserve separators first, then charge
 each successful statement once across all lanes. Test the separator alone
 crossing the limit and verify the recovered generation. UTF-8 limits count
 bytes. Row formatting must check an individual text field before copying.
+
+### M39x — Empty budgets and unlimited results
+
+The same two-row result made 16 visits to the byte accounting writer in
+each unlimited SELECT path. The safety check for HA had become part of
+every formatting fragment in the embedded API. Select the concrete
+writer before rendering, then reuse the same formatting logic. Test a
+zero-byte allowance separately from an absent allowance and count bytes
+through the exact end of a multibyte result.

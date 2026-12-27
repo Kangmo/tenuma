@@ -1057,3 +1057,17 @@ embedded API leaves reply_limit unset. The existing unbounded memory
 use of intermediates remains in I10. Simultaneous workers can each have
 an unfinished output before charging the batch. The merged payload also
 requires a contiguous allocation.
+
+### M39x — Choosing the result writer
+
+Traced ordinary SELECT through format_bounded and direct prepared output
+through Output::start, field and count. Header reservation uses saturating
+arithmetic and the smaller of the request limit and the estimate. Header
+and field delimiters go through the same generic helpers in both paths.
+The materialized path terminates even an empty row. Direct output writes
+exactly one terminator at the last column. A rejected fragment never
+increases the checked length, so subtracting that length from the budget
+is safe. The unlimited sentinel is above the HA configuration range on
+the supported x86-64 target. Returning text and typed row ownership are
+unchanged. The test counter is thread-local and compiled out of release
+products. No new unsafe code or changed transaction boundary.
