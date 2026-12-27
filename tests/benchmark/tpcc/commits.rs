@@ -145,37 +145,12 @@ fn report(clients: usize, label: &str, samples: &[Sample], elapsed: Duration) {
         micros(50),micros(95),micros(99),micros(100));
 }
 
-fn standby(dir: &Cluster) -> Member {
-    let log = dir.0.join("standby.log");
-    let mut member = Member(
-        Command::new(ORACLE)
-            .arg("--ha")
-            .arg(&dir.0)
-            .args(["--member", "1"])
-            .stderr(fs::File::create(&log).unwrap())
-            .spawn()
-            .unwrap(),
-    );
-    let deadline = Instant::now() + TIMEOUT;
-    while Instant::now() < deadline {
-        assert_eq!(member.0.try_wait().unwrap(), None);
-        if fs::read_to_string(&log)
-            .unwrap()
-            .contains("standby member=1 generation=2\n")
-        {
-            return member;
-        }
-        thread::sleep(Duration::from_millis(15));
-    }
-    panic!("standby failed to load the fixture");
-}
-
 fn exercise(fixture: &Fixture, count: usize) {
     let dir = Cluster::new("durable-warehouse");
     let mut primary = dir.start("0");
     let mut control = dir.primary("0", &mut primary);
     fixture.initialize(&mut control);
-    let mut replica = standby(&dir);
+    let mut replica = dir.standby_at(2);
     let mut clients: Vec<_> = (0..count)
         .map(|_| {
             let client = Client::connect(&dir.0).unwrap();

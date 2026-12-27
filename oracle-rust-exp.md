@@ -416,3 +416,10 @@ development. Check target slots before staging, reserve undo space before
 publication and replay whole rows and cells in reverse chronological order.
 The staging callback only needs independent frame lifetimes. The compiler
 rejects borrowing it through the more restrictive constructor impl.
+
+M40g. A client saw EOF on COMMIT both before and after the manifest
+changed. A failed rename kept the old state. After successful rename a
+root directory sync failure stopped the writer with the new state already
+visible. Inspect the recovered business keys before retrying. An injected
+syscall number alone is weak evidence because helper calls are counted
+per thread. Check the syscall and actual target in the trace as well.

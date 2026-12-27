@@ -195,6 +195,23 @@ IMAGE=busybox:local sh tests/docker-ha.sh 0:0 1:1
 The script verifies the live kernel masks, standby generation, SQL results and exit status 137 after each targeted SIGKILL. It holds an uncommitted insert open during the first kill, verifies primary-key enforcement and rollback after promotion, restarts the former writer as a standby, kills the new writer, then tests recovery with both members down. Only the containers created by that run are removed. Keep the cluster directory for inspection. The script assumes a local Docker daemon and access to its host process IDs.
 
 
+### Publication failure test
+
+On Linux with strace fault injection available, run the following from
+the project root. It traces only disposable test writers.
+
+```sh
+cargo test --release --locked --test failover publication::publication_boundaries -- --exact --ignored --nocapture
+```
+
+The test injects one I/O error per run and waits for a warm standby to
+promote. Both replica directory syncs, the temporary manifest sync and a
+failed rename must leave the prior generation visible. If the root sync
+fails after rename, the new generation can already be visible despite the
+lost reply. The test checks both tables after promotion and again after a
+new commit and cold restart. It covers process recovery with the filesystem
+still mounted. A power cut can have a different outcome.
+
 ## Parallel SQL batches
 
 For a closed list of SQL strings, parse them with

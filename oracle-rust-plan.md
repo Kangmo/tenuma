@@ -417,3 +417,18 @@ keys. Measure the 5,414 index vector growth calls. Retain mixed types,
 duplicates, precision collisions, appends, invalidation and packed counts.
 M39v EXISTS / GAP. Investigate 3,600 UPDATE and 1,000 INSERT reply buffer
 requests, plus version-token cost. Preserve response and snapshot semantics.
+
+M40g design. Use the existing failover Cluster and standby readiness
+handshake at generation 2. Trace only the private restarted writer and
+inject EIO at the two replica directory syncs, temporary manifest sync,
+rename and root directory sync. Check the exact syscall target and
+require disconnect and primary exit. On promotion require the previous
+two-table state up to and including failed rename. After successful
+rename require both new values on this mounted filesystem. In each case
+commit a subsequent update and verify both tables on cold restart. Run
+as an explicit Linux strace test without production fault hooks.
+
+M40g EXISTS / HAVE for the five mounted-filesystem publication failures.
+M40h EXISTS / GAP. Verify abrupt device or host power loss on an isolated
+test target. Host failure, storage loss and independent fault domains are
+outside the existing same-host failover guarantee.

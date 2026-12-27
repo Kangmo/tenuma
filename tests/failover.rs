@@ -50,6 +50,31 @@ impl Cluster {
         }
         panic!("no primary");
     }
+    fn standby_at(&self, generation: u64) -> Member {
+        let log = self.0.join("standby.log");
+        let mut member = Member(
+            Command::new(ORACLE)
+                .arg("--ha")
+                .arg(&self.0)
+                .args(["--member", "1"])
+                .stderr(fs::File::create(&log).unwrap())
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            assert_eq!(member.0.try_wait().unwrap(), None);
+            if fs::read_to_string(&log)
+                .unwrap()
+                .contains(&format!("standby member=1 generation={generation}\n"))
+            {
+                return member;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        panic!("standby failed to load the fixture");
+    }
+
     fn rejected(&self, id: &str) {
         let mut m = self.start(id);
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -84,6 +109,20 @@ impl Client {
             got.contains(expected),
             "{line} expected {expected:?}, got {got:?}"
         );
+    }
+    fn expect_failed_commit(&mut self, writer: &mut Member) {
+        writeln!(self.0, "commit").unwrap();
+        assert_eq!(
+            self.0.read(&mut [0]).unwrap(),
+            0,
+            "unexpected commit response"
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while writer.0.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "primary failed to stop");
+            std::thread::yield_now();
+        }
+        assert_eq!(writer.0.try_wait().unwrap().unwrap().code(), Some(1));
     }
     fn count(&mut self, n: usize) {
         assert_eq!(
@@ -613,14 +652,7 @@ fn failed_replica_sync_keeps_every_table_at_the_last_acknowledgement() {
     for table in tables {
         a.check(&format!("insert into {table} values(2)"), "inserted");
     }
-    writeln!(a.0, "commit").unwrap();
-    assert_eq!(a.0.read(&mut [0]).unwrap(), 0, "unexpected commit response");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while primary.0.try_wait().unwrap().is_none() {
-        assert!(Instant::now() < deadline, "primary failed to stop");
-        std::thread::yield_now();
-    }
-    assert_eq!(primary.0.try_wait().unwrap().unwrap().code(), Some(1));
+    a.expect_failed_commit(&mut primary);
     assert!(pipe.read(&mut [0; 1024]).unwrap() > 0);
     drop(pipe);
     fs::remove_file(inactive).unwrap();
@@ -687,3 +719,6 @@ fn limited_file_descriptors_preserve_large_publications() {
         );
     }
 }
+
+#[path = "failover/publication.rs"]
+mod publication;

@@ -957,3 +957,18 @@ truncating appends. Swapping a whole row between two cell updates restores
 the right row for each earlier cell. No new unsafe code or raw pointer
 dereference. The new identity test compares addresses only. The staging
 and undo buffers still use memory proportional to the write set.
+
+### M40g — publication failure regression
+
+Traced publication_boundaries into the private writer and existing
+Cluster, Client and Member guards. The startup database has generation 2
+before tracing begins. The writer is the guarded child even under strace.
+The shared readiness routine checks a complete log line and child status.
+The commit helper requires EOF and exit 1 within bounded waits. The
+trace check requires a single EIO on the exact file, directory or rename
+pair. A worker count or syscall sequence change will fail this check.
+The standby has loaded the previous version before the fault. Exact SQL
+values after promotion rule out partial publication. Another commit and
+cold start check recovery with the next set of inactive slots. A fault
+after rename can expose the new state without acknowledgement. No
+production fault hooks, protocol changes or global process controls.
