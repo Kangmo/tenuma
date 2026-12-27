@@ -3,6 +3,8 @@
 use super::{Db, Replacement, Store};
 use crate::sql::ast::{Expr, Table, Value};
 mod buckets;
+#[cfg(test)]
+mod versions;
 use buckets::Buckets;
 use std::sync::{Arc, Weak};
 
@@ -91,6 +93,47 @@ impl Probe {
 }
 
 impl Lookups {
+    // Release our own weak tokens before Arc::make_mut. Otherwise even
+    // an exclusive write moves the table into a new allocation. External
+    // readers and tokens must still trigger normal copy-on-write behavior.
+    fn detach(&mut self, table: &Arc<Table>, changes: &[Replacement]) -> bool {
+        let mut detached = false;
+        self.0.retain_mut(|index| {
+            if index.version.as_ptr() != Arc::as_ptr(table) {
+                // Also discard any empty token left by an interrupted edit.
+                return index.version.strong_count() != 0;
+            }
+            if !changes
+                .iter()
+                .all(|change| index.preserves_key(table, change))
+            {
+                return false;
+            }
+            index.version = Weak::new();
+            index.packed = None;
+            detached = true;
+            true
+        });
+        detached
+    }
+
+    // No other lookup can run between detach and refresh. Only indexes
+    // for this edit have empty tokens. Never adopt another version's keys.
+    fn refresh(&mut self, table: &Arc<Table>, appended_from: Option<usize>) {
+        self.0.retain_mut(|index| {
+            if !index.version.ptr_eq(&Weak::new()) {
+                return true;
+            }
+            index.version = Arc::downgrade(table);
+            appended_from.is_none_or(|start| {
+                index
+                    .buckets
+                    .append(&table.rows, start, index.column)
+                    .is_some()
+            })
+        });
+    }
+
     /// None requires a scan. An empty slice is a proven index miss.
     /// A borrow prevents eviction or mutation until the last position is read.
     pub(crate) fn probe(&mut self, table: &Arc<Table>, probe: Option<&Probe>) -> Option<&[usize]> {
@@ -185,33 +228,18 @@ impl Store {
         let Some(table) = self.db.version(name) else {
             return;
         };
-        let old = Arc::downgrade(table);
         let start = table.rows.len();
+        let detached = self.lookups.detach(table, &[]);
         self.db.table_mut(name).unwrap().rows.extend(rows);
-        let next = self.db.version(name).unwrap();
-        self.lookups.0.retain_mut(|index| {
-            if !index.version.ptr_eq(&old) {
-                return true;
-            }
-            index.packed = None;
-            index.version = Arc::downgrade(next);
-            index
-                .buckets
-                .append(&next.rows, start, index.column)
-                .is_some()
-        });
+        if detached {
+            self.lookups
+                .refresh(self.db.version(name).unwrap(), Some(start));
+        }
     }
 
     pub(crate) fn replace_rows(&mut self, name: &str, changes: &mut Vec<Replacement>) {
-        let table = self.db.version(name).unwrap();
-        let old = Arc::downgrade(table);
-        // Keep an index only if every replacement preserves its key.
-        self.lookups.0.retain(|index| {
-            !index.version.ptr_eq(&old)
-                || changes
-                    .iter()
-                    .all(|change| index.preserves_key(table, change))
-        });
+        let detached = !self.lookups.0.is_empty()
+            && self.lookups.detach(self.db.version(name).unwrap(), changes);
         let target = self.db.table_mut(name).unwrap();
         let mut undo = self.undo.get_mut(&target.name);
         if let Some(log) = &mut undo {
@@ -225,12 +253,8 @@ impl Store {
         } else {
             changes.clear();
         }
-        let next = self.db.version(name).unwrap();
-        for index in &mut self.lookups.0 {
-            if index.version.ptr_eq(&old) {
-                index.packed = None;
-                index.version = Arc::downgrade(next);
-            }
+        if detached {
+            self.lookups.refresh(self.db.version(name).unwrap(), None);
         }
     }
 }

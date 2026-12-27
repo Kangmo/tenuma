@@ -464,3 +464,21 @@ are test targets. Physical device power loss remains a separate gap.
 M40h COMPOSITION / HAVE. Four boots with three transaction cut points
 passed on the local Ubuntu kernel. The wrong-generation case failed
 on boot two. GAP remains for device failure and independent host loss.
+
+### M39v — Preserve exclusive table allocations during writes
+
+EXISTS / PARTIAL. The one-worker trace attributes 1,800 allocations
+to table_mut. Verify with pointer stability on an exclusively held
+table, with and without cached indexes, across update and append.
+Release only local matching weak tokens before make_mut. Keep only
+indexes covering unchanged keys, clear packed values and refresh them
+on the resulting version. External weak references, snapshots, rollback,
+key changes and unrelated tables require independent checks. Re-run
+the same fully prepared C comparison and allocation probes. Reply
+formatting remains a separate milestone.
+
+M39v EXISTS / HAVE. Original pointer regression now passes, including
+multiple local indexes, separate weak observers, savepoints and rollback.
+Execution allocations dropped, with no consistent timing gain. M39w
+remains open for owned reply buffer growth. Parity with indexed C and
+production qualification remain open.

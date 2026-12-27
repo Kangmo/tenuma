@@ -441,3 +441,15 @@ on assertion failure triggered a guest kernel panic. Report the expected
 and actual generations, emit GUEST_FAILURE and hold init for bounded
 host cleanup. A second race allowed grep to run before the child opened
 the serial log. Create each log in the parent before background launch.
+
+### M39v — Weak index tokens moved exclusively held tables
+
+Execution profiling attributed a 184-byte allocation to each update.
+The local Arc::make_mut implementation moves even a uniquely owned table
+when a Weak exists. A temporary weak version alone triggered this on
+unindexed writes. Release only the local matching tokens before mutation
+and restore the surviving proofs afterward. Check the address after
+each operation. In the failing test the allocator reused the original
+address after the second move, hiding both moves in a final-only check.
+DDL reports the table name and stored integer values retain their variant
+even when direct SELECT projects them as decimal text.

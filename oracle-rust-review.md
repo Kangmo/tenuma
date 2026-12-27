@@ -1009,3 +1009,17 @@ commit through restart. Only the fixture FIFO can be removed. Checked
 exact private results, absence of a commit reply while blocked, complete
 ledger IDs and both balances. Verified the wrong-generation failure and
 repaired diagnostic truncation and the serial log creation race.
+
+### M39v — Local index ownership across writes
+
+Traced native Update::execute and publish_inserts to replace_rows and
+append_rows, the cache, Db::table_mut and Partition::drop. Each Weak keeps
+its allocation reserved, so pointer identity is sufficient without an
+extra downgrade. Drop changed keys before taking the mutable table and
+clear packed values on every retained key. External weak observers
+still force a move. Live snapshots still force a clone. The unique
+store borrow precludes interleaved cache changes. A token left empty by
+unwinding is evicted by the next detach or lookup. Direct calls to
+Db::table_mut still invalidate live indexes. Tested ordinary writes,
+duplicate appends, unrelated indexes, external weak invalidation and
+savepoint and transaction rollback. No new unsafe operations.

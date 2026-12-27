@@ -949,3 +949,51 @@ Every sample also grew a buffer once. The consecutive case requested
 3,201 bytes at all sizes. The grouped case required 3,849 / 5,769 /
 13,449 bytes. All six syscall traces had only two munmap calls each.
 Neither full warehouse execution trace published executable code.
+
+## Exclusive table writes, 2026-12-27
+
+Compared with 8f8e248 in 15 alternating pairs per seed and worker count.
+Used the same Clang binary, datasets, CPU masks and checks as the preceding
+experiment. The execution clock starts after all statements are parsed,
+bound and compiled and includes worker startup and join on both sides.
+These are 600 adapted mixed operations per batch, with 4,851 SQL statements
+on A and 4,852 on B. The replay checks all SQL replies, reads and final
+tables after timing. This is a resident execution test without durable
+commit latency. The C driver uses typed results and has no SQL undo log.
+
+| Seed | Workers | SQL prepare ms | SQL execute ms | Prepared SQL ops/s | C scan ops/s | Indexed C ops/s | Paired SQL change |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 23.294 | 5.414 | 110,827 | 243,202 | 1,216,550 | -0.74% |
+| A | 2 | 18.391 | 4.158 | 144,314 | 303,833 | 1,044,579 | -0.69% |
+| A | 4 | 13.340 | 2.399 | 250,107 | 263,434 | 741,486 | +0.10% |
+| B | 1 | 23.814 | 5.465 | 109,785 | 246,670 | 1,204,195 | -0.79% |
+| B | 2 | 18.316 | 4.171 | 143,846 | 297,262 | 1,048,051 | +0.24% |
+| B | 4 | 13.326 | 2.370 | 253,153 | 267,886 | 715,032 | -1.01% |
+
+The new SQL version won 36 of 90 pairs. The paired medians range from
+−1.01% to +0.24%, so the experiment shows no consistent speedup.
+Indexed C remained 2.96× and 2.82× faster at four workers. Inspection
+of its optimized execute symbol found no direct allocator calls. The C
+loader reserves its table storage in advance. The worker contains barrier,
+mutex, yield and copy calls. Static call sites do not tell us how often
+those calls ran.
+
+On A, avoiding unnecessary table moves reduced allocation and growth
+requests from 11,354 to 9,054 with one worker and from 10,980 to 9,080
+with four workers. Requested bytes fell by 23.03% and 19.80% respectively.
+The one-worker reduction was exactly 2,300 allocations of 184 bytes.
+In the isolated 16-statement prepared UPDATE case, allocations dropped
+from 45 to 29 at each of 64, 256 and 1,024 rows.
+
+The traced one-worker execution made 24 munmap calls and one brk call.
+Four workers made 109 system calls including three clone3 and eight
+futex calls. Neither execution phase published machine code. Warm
+single-row and all-row UPDATE loops recorded no system calls at all
+three cardinalities. Counts and elapsed times come from separate runs.
+
+The allocation stack sample matched the single-worker meter exactly.
+The 1,800 UPDATE table moves and 500 INSERT table moves disappeared.
+Formatting the 1,800 UPDATE replies still caused 3,600 allocation and
+growth requests. The 500 INSERT replies used 1,000 and opening SELECT
+result buffers used 2,551. Allocation frequency alone does not establish
+how much time each operation consumes.
