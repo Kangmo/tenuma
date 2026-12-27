@@ -39,7 +39,6 @@ pub(super) enum Kind {
 
 impl Kind {
     pub(super) fn reply(self, count: usize) -> String {
-        use std::fmt::Write;
         let (single, plural) = match self {
             Self::Insert => ("1 row inserted", " rows inserted"),
             Self::Update => ("1 row updated", " rows updated"),
@@ -48,11 +47,10 @@ impl Kind {
         if count == 1 {
             return single.to_owned();
         }
-        // A short format beginning with a placeholder otherwise grows
-        // after the digits. Reserve the complete reply, including zero.
-        let digits = count.checked_ilog10().unwrap_or(0) as usize + 1;
-        let mut reply = String::with_capacity(digits + plural.len());
-        write!(reply, "{count}").unwrap();
+        let mut buffer = itoa::Buffer::new();
+        let digits = buffer.format(count);
+        let mut reply = String::with_capacity(digits.len() + plural.len());
+        reply.push_str(digits);
         reply.push_str(plural);
         reply
     }

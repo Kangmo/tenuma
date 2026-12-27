@@ -85,14 +85,15 @@ impl Value {
     pub(crate) fn write_text(&self, out: &mut impl fmt::Write) -> fmt::Result {
         match self {
             Value::Null => out.write_str("NULL"),
-            Value::Int(n) => write!(out, "{n}"),
+            Value::Int(n) => out.write_str(itoa::Buffer::new().format(*n)),
             Value::Float(n) => {
                 // Direct projections promote integers to f64. Exact whole
                 // values need no decimal conversion. Keep the sign of -0.
                 const EXACT_LIMIT: f64 = (1_u64 << f64::MANTISSA_DIGITS) as f64;
                 let whole = *n as i64;
                 if n.abs() < EXACT_LIMIT && (whole as f64).to_bits() == n.to_bits() {
-                    write!(out, "{whole}.000000000000000")
+                    out.write_str(itoa::Buffer::new().format(whole))?;
+                    out.write_str(".000000000000000")
                 } else {
                     write!(out, "{n:.15}")
                 }

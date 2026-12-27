@@ -1202,3 +1202,65 @@ is down 87.01% and 86.49% from 21,971 and 21,954. The diagnostic median
 time for 100 calls outside index construction fell from 640.51 to 189.12
 µs on A and 604.09 to 169.60 µs on B. Index construction still cost
 40.37 and 39.13 µs.
+
+## Integer result conversion, 2026-12-27
+
+A test writer counted 218 general formatting calls across signed
+integer boundaries, exact whole floats and SELECT headers. Converting
+digits through itoa's stack buffer removed all 218 calls. The five
+control cases, including negative zero, still entered standard floating
+formatting. The release and debug SQL clients produced exactly the
+80,468 bytes expected for 1,554 independently formatted values.
+
+The following comparison repeats the two frozen 600-operation traces.
+The same Clang C binaries use native tuning, -O3, full LTO and profile
+feedback. The SQL clock starts after all 4,851 or 4,852 statements
+are fully bound and native kernels are ready. Both execution intervals
+include worker launch and join. Timing excludes canonical verification.
+Each row uses 15 alternating pairs with the preceding 4d619e4 SQL
+implementation on the same CPU mask. Rates are volatile mixed operations
+per second, outside the durable recovery tests.
+
+| Seed | Workers | SQL prepare ms | SQL execute ms | Prepared SQL ops/s | C scan ops/s | Indexed C ops/s | Paired SQL change |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 23.872 | 4.649 | 129,071 | 240,941 | 1,203,094 | +2.78% |
+| A | 2 | 18.536 | 3.411 | 175,919 | 305,358 | 1,031,117 | +2.46% |
+| A | 4 | 13.417 | 2.128 | 281,949 | 276,790 | 708,332 | +2.20% |
+| B | 1 | 23.875 | 4.696 | 127,777 | 245,943 | 1,197,873 | +2.72% |
+| B | 2 | 17.653 | 3.137 | 191,268 | 332,838 | 1,048,410 | +1.93% |
+| B | 4 | 13.102 | 2.125 | 282,316 | 280,886 | 733,510 | +0.82% |
+
+The current SQL execution won 78 of 90 pairs across the two traces
+and three worker counts. Both four-worker rates narrowly exceeded
+the scan-based C variant in these samples. The hand-indexed C worker
+was still 2.51× faster on A and 2.60× faster on B. Its indexes are
+prepared separately, it produces typed results and it does not provide
+the SQL engine's rollback semantics.
+
+Seed A had 6,750 allocation and growth requests with one worker and
+6,775 with four, unchanged from the previous release. strace recorded
+25 and 133 syscalls including worker management. No native code was
+published within either timed execution phase.
+
+Separate CPU 2 row tests used 15 alternating pairs per baseline with
+1,024 rows. The first two time columns are median microseconds per
+materialized result. The last two are median within-pair elapsed time
+changes. All 15 pairs improved for each operation and baseline.
+
+| Prior SQL revision | Prior format µs | Current format µs | Format change | Prepared projection change |
+|---|---:|---:|---:|---:|
+| 4d619e4, ordered groups | 32.253 | 9.392 | −70.43% | −31.45% |
+| da447e6, checked writer | 32.345 | 9.224 | −72.16% | −33.57% |
+| c5415f8, before byte limits | 26.211 | 8.946 | −65.67% | −31.41% |
+
+The first-row query on the unindexed fixture changed by +0.21% against
+4d619e4. It emits only one row. The improvement measured here applies
+to the numeric formatting and projection cases.
+
+For the combined change, reran bd67d3d and the current binary directly
+in 15 alternating four-worker pairs per seed, verifying fixture identity,
+all replies, reads and nine final tables. On A the two medians were
+261,503 and 279,470 operations/s with a paired change of +5.81%. On B
+they were 266,049 and 281,364 with a paired change of +5.77%. Each seed
+improved in 14 of 15 pairs. Use these direct pairs for the cumulative
+change. Individual runs have different baselines and should not be added.

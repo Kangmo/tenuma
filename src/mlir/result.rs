@@ -61,7 +61,8 @@ impl ReplyText {
 }
 
 fn write_header(out: &mut impl Write, cols: &[String], count: usize) -> fmt::Result {
-    writeln!(out, "{count} rows selected.")?;
+    out.write_str(itoa::Buffer::new().format(count))?;
+    out.write_str(" rows selected.\n")?;
     if count > 0 {
         for (index, name) in cols.iter().enumerate() {
             if index > 0 {
@@ -211,4 +212,56 @@ fn only_bounded_selects_enter_the_budget_writer() {
             "limit={limit:?}, ordinary={single_checks}, direct={direct_checks}"
         );
     }
+}
+
+#[test]
+fn integer_results_bypass_general_formatting() {
+    #[derive(Default)]
+    struct Output {
+        text: String,
+        format_calls: usize,
+    }
+    impl Write for Output {
+        fn write_str(&mut self, text: &str) -> fmt::Result {
+            self.text.push_str(text);
+            Ok(())
+        }
+
+        fn write_fmt(&mut self, args: fmt::Arguments<'_>) -> fmt::Result {
+            self.format_calls += 1;
+            fmt::write(self, args)
+        }
+    }
+
+    let mut out = Output::default();
+    for count in [0, 1, 10, usize::MAX] {
+        out.text.clear();
+        write_header(&mut out, &["N".into()], count).unwrap();
+        let columns = if count > 0 { "N\n" } else { "" };
+        assert_eq!(out.text, format!("{count} rows selected.\n{columns}"));
+    }
+    let mut numbers = vec![i64::MIN, i64::MAX, 0];
+    for exponent in 0..=18 {
+        let power = 10i64.pow(exponent);
+        for n in [power - 1, power, power + 1] {
+            numbers.extend([n, -n]);
+        }
+    }
+    for n in numbers {
+        out.text.clear();
+        Value::Int(n).write_text(&mut out).unwrap();
+        assert_eq!(out.text, n.to_string());
+        if n.unsigned_abs() < 1u64 << f64::MANTISSA_DIGITS {
+            out.text.clear();
+            Value::Float(n as f64).write_text(&mut out).unwrap();
+            assert_eq!(out.text, format!("{:.15}", n as f64));
+        }
+    }
+    assert_eq!(out.format_calls, 0);
+    for n in [-0.0, 1.25, f64::MAX, f64::INFINITY, f64::NAN] {
+        out.text.clear();
+        Value::Float(n).write_text(&mut out).unwrap();
+        assert_eq!(out.text, format!("{n:.15}"));
+    }
+    assert_eq!(out.format_calls, 5);
 }

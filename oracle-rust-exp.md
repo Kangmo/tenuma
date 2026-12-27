@@ -496,3 +496,18 @@ ORA-02070 before execution. The parser stores a unary expression and
 the insert binder accepts only literal nodes. The live control and
 regression use priorities 1 and 0, which preserve both inversions.
 I13 tracks support for signed SQL constants separately.
+
+### M39z — Stack formatting for integers
+
+Removing the byte check alone left the cost of constructing generic
+formatting arguments for every whole number. A counting writer observed
+218 such calls across the signed-boundary fixture and header controls.
+Convert digits through the local itoa buffer and append the exact fixed
+suffix for round-tripping whole floats. Keep the original f64 checks
+for negative zero and the precision limit. The short-lived stack slice
+must be consumed before another conversion reuses the buffer.
+
+The numeric RETURNING recovery check initially expected generation 2.
+The initial empty database is already generation 1. Check initial STATUS
+before counting DDL and DML commits. The rejected reply must leave the
+preceding generation unchanged after a cold restart.

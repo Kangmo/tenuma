@@ -1092,3 +1092,19 @@ reaches the same projection with zero rows. COUNT and unordered scans
 cannot set the early stop flag. The new test counter lives only in each
 test thread. The one-worker harness runs on that thread. No new memory
 ownership, unchecked offsets, external calls or executable mappings.
+
+### M39z — Integer text conversion
+
+Checked Value::write_text through Display, to_text, direct and ordinary
+result writers, INSERT RETURNING and the header helper. The temporary
+itoa buffer lives through the synchronous write_str call. The count
+buffer in Kind::reply lives through push_str and supplies the exact
+digit length for the owned string. The largest usize plus a fixed suffix
+cannot overflow the capacity calculation. The converter has no dynamic
+allocation, build script or required transitive dependency.
+
+The existing exact f64 round trip excludes negative zero, fractional
+numbers, infinities and NaNs. Large floats keep standard fixed precision.
+Each digits or suffix write still checks the remaining bytes independently
+and propagates failure. A partially rendered string stays local to render
+or Plan::reply and never reaches a successful transaction response.

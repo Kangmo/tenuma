@@ -187,7 +187,7 @@ I3 and the reload portion of I5 concern the legacy JSON path. The HA service per
 - Reproduce with the uninstrumented rows mode in tests/benchmark/tpcc/costs.sh at 1,024 rows on CPU 2. Alternate 15 pairs with da447e6. See the embedded result writers section of oracle-rust-benchmarks.md.
 - Cause under investigation. Byte checks are gone but objdump shows a separate result test after calling write_field for each String field. The original c5415f8 caller handled formatting failure inside the callee. The timing contribution of this difference has not been isolated.
 - Proposed solution. Measure the String specialization and direct number conversion independently. Keep byte checks on the HA path and compare exact output across numeric boundaries.
-- Resolved no. Prepared projection improved in 15 of 15 pairs but the standalone materialized formatter regressed in 12.
+- Resolved yes in M39z. A test writer isolated 218 general formatting calls in the integer fixture. The itoa stack buffer removed all 218, and 1,024-row materialized formatting now beats the pre-budget baseline by 65.67% in paired elapsed time. The individual contribution of the earlier error branch was not isolated.
 
 ## I13 — Strict preparation of signed INSERT literals (M39y)
 - Reproduce with Batch::prepare_executable on INSERT INTO jobs VALUES(1,64,-2,NULL) after creating four numeric columns. It returns ORA-02070. Ordinary SQL accepts the same row.

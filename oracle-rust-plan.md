@@ -560,3 +560,23 @@ traces matched the independent winner oracle. M39z GAP covers integer
 formatting in materialized and projected output. M39aa GAP covers
 the measured ORDER_LINE index build and composite candidate cost.
 I13 and the M40d2 resource limits remain open.
+
+### M39z — Direct integer result conversion
+
+COMPOSITION / PARTIAL. I12 measurements show an isolated regression
+in formatting numeric rows. Test for generic write_fmt dispatch while
+checking every output byte against Rust's reference formatting. Reuse
+the locally available itoa stack buffer for signed integers, exactly
+representable whole floats, header counts and affected-row counts.
+Retain the standard formatter for negative zero, fractions, large floats
+and non-finite values. Exercise signed bounds, transitions between digit
+lengths, short buffers, RETURNING and prepared native projection. Run
+paired comparisons against M39y, M40d1 and the pre-budget M39w formatter,
+plus the existing workload and recovery gates.
+
+M39z EXISTS / HAVE. General integer-format calls fell to zero. Both
+materialized formatting and prepared projection beat all three prior
+versions on the paired 1,024-row cases. I12 is resolved for these
+fixtures. M39aa EXISTS / GAP for the first ORDER_LINE lookup and
+surplus residual checks. I13 remains open for signed INSERT values
+during strict preparation. M40d2 remains open for query resource limits.
