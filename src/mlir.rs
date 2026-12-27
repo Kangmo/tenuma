@@ -683,7 +683,7 @@ fn general_rows(
             }
             Ok((out_cols, model_rows))
         }
-        Statement::Compound { .. } => compound::execute(store,stmt),
+        Statement::Compound { .. } | Statement::QueryTail { .. } => compound::execute(store,stmt),
         Statement::Error(msg) => Err(msg.clone()),
         _ => Err("ORA-00900: invalid SQL statement".to_string()),
     }

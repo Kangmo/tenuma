@@ -674,4 +674,8 @@ strings and use the current unmetered cost runner for borrowed output.
 - Bincode encodes fields sequentially. Reading three extra fields
   consumed bytes belonging to the following catalog entries. Restore
   the original Compound variant. Keep extended result limits in a
-  distinct appended variant and round-trip the old bytes. Resolved no.
+  distinct appended variant and round-trip the old bytes. Resolved yes
+  in M39ac2s1. The frozen catalog re-encodes exactly. Cold restarts
+  preserved views and synonyms across the upgrade and common forms
+  across a downgrade. Keep 08b8e8f out of deployment. All readers
+  must support QueryTail before storing that new variant.

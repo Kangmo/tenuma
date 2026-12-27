@@ -1110,3 +1110,17 @@ suppressed and prove rejection with an actual 64 KiB slot.
 - A scratch driver named random.py shadowed the standard random module.
   Renaming the probe before running the independent model restored its
   deterministic seed. Keep driver names separate from their imports.
+
+### M39ac2s1, 2026-12-28
+
+- An old primary's catalog failed after adding offset and tie options
+  to Compound. Bincode encodes fields and enum tags positionally,
+  including SQL embedded in durable views and routines. Restoring the
+  original fields and appending QueryTail preserved the old bytes.
+  Check an actual prior catalog as well as a current round trip.
+- An outer ORDER BY replaced the inner FETCH in a parenthesized
+  compound. Generate a separate result stage when the child already
+  has a sort or limit. Assert which row survives both stages.
+- The native dispatch macro expands each pattern in a let statement.
+  A bare alternation failed to compile. Separate entries reuse the
+  same execute_select function and keep the existing macro unchanged.

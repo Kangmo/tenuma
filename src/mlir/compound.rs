@@ -26,57 +26,75 @@ fn lower<'b>(
     code: &mut Emitter<Compound>,
     done: Label,
 ) {
-    if let Statement::Compound {
-        op,
-        all,
-        left,
-        right,
-        order,
-        limit,
-        offset,
-        fetch_with_ties,
-        fetch_percent,
-    } = stmt
-    {
-        lower(left, inputs, code, done);
-        lower(right, inputs, code, done);
-        let (op, all, order, limit) = (op.clone(), *all, order.clone(), *limit);
-        let (offset, ties, percent) = (*offset, *fetch_with_ties, *fetch_percent);
-        code.call(done, move |f: &mut Frame| {
-            let (rc, rr) = f.stack.pop().unwrap();
-            let (lc, lr) = f.stack.pop().unwrap();
-            if lc.len() != rc.len() {
-                return Err(PlException::from_ora_message(
-                    "ORA-01789: Query has wrong number of result columns",
-                ));
-            }
-            let keys =
-                ordering::outputs(&order, &lc).map_err(|e| PlException::from_ora_message(&e))?;
-            let mut rows = sqlmod::combine_sets(&op, all, lr, rr);
-            pipeline::sort_result(&mut rows, &keys);
-            if limit.is_some() || offset.is_some() {
-                pipeline::fetch_rows(
-                    &mut rows,
-                    &keys,
-                    limit.unwrap_or(i64::MAX),
-                    offset.unwrap_or(0),
-                    ties,
-                    percent,
-                );
-            }
-            f.stack.push((lc, rows));
-            Ok(true)
-        });
-    } else {
-        let index = inputs.len();
-        inputs.push(stmt);
-        code.call(done, move |f: &mut Frame| {
-            let result = select_rows(f.store, f.inputs[index])
-                .map_err(|e| PlException::from_ora_message(&e))?;
-            f.stack.push(result);
-            Ok(true)
-        });
+    let (order, limit, offset, ties, percent) = match stmt {
+        Statement::Compound {
+            op,
+            all,
+            left,
+            right,
+            order,
+            limit,
+        } => {
+            lower(left, inputs, code, done);
+            lower(right, inputs, code, done);
+            let (op, all) = (op.clone(), *all);
+            code.call(done, move |f: &mut Frame| {
+                let (rc, rr) = f.stack.pop().unwrap();
+                let (lc, lr) = f.stack.pop().unwrap();
+                if lc.len() != rc.len() {
+                    return Err(PlException::from_ora_message(
+                        "ORA-01789: Query has wrong number of result columns",
+                    ));
+                }
+                f.stack.push((lc, sqlmod::combine_sets(&op, all, lr, rr)));
+                Ok(true)
+            });
+            (order, *limit, None, false, false)
+        }
+        Statement::QueryTail {
+            query,
+            order,
+            limit,
+            offset,
+            fetch_with_ties,
+            fetch_percent,
+        } => {
+            lower(query, inputs, code, done);
+            (order, *limit, *offset, *fetch_with_ties, *fetch_percent)
+        }
+        _ => {
+            let index = inputs.len();
+            inputs.push(stmt);
+            code.call(done, move |f: &mut Frame| {
+                let result = select_rows(f.store, f.inputs[index])
+                    .map_err(|e| PlException::from_ora_message(&e))?;
+                f.stack.push(result);
+                Ok(true)
+            });
+            return;
+        }
+    };
+    if order.is_empty() && limit.is_none() && offset.is_none() {
+        return;
     }
+    let order = order.clone();
+    code.call(done, move |f: &mut Frame| {
+        let (cols, rows) = f.stack.last_mut().expect("query result");
+        let keys =
+            ordering::outputs(&order, cols).map_err(|e| PlException::from_ora_message(&e))?;
+        pipeline::sort_result(rows, &keys);
+        if limit.is_some() || offset.is_some() {
+            pipeline::fetch_rows(
+                rows,
+                &keys,
+                limit.unwrap_or(i64::MAX),
+                offset.unwrap_or(0),
+                ties,
+                percent,
+            );
+        }
+        Ok(true)
+    });
 }
 
 pub(super) fn execute(store: &mut Store, stmt: &Statement) -> Result<Relation, String> {

@@ -34,6 +34,7 @@ impl Transaction {
             stmt,
             Statement::Select { .. }
                 | Statement::Compound { .. }
+                | Statement::QueryTail { .. }
                 | Statement::Values(_)
                 | Statement::Describe(_)
                 | Statement::Show(..)

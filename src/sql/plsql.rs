@@ -665,7 +665,7 @@ impl<'store> PlExecutor<'store> {
 
     fn exec_sql_statement(&mut self, statement: &Statement, env: &mut PlEnv) -> Result<(), PlException> {
         let substituted = substitute_vars_in_statement(statement, env);
-        let is_select = matches!(substituted, Statement::Select { .. } | Statement::Compound { .. });
+        let is_select = matches!(substituted, Statement::Select { .. } | Statement::Compound { .. } | Statement::QueryTail { .. });
         let result_text = crate::sql::exec_stmt(&substituted, self.store);
         if result_text.starts_with("ORA-") {
             return Err(PlException::from_ora_message(&result_text));
@@ -998,11 +998,16 @@ fn substitute_vars_in_statement(statement: &Statement, env: &PlEnv) -> Statement
                 model_rules: model_rules.clone(),
             }
         }
-        Statement::Compound { op, all, left, right, order, limit, offset, fetch_with_ties, fetch_percent } => Statement::Compound {
+        Statement::Compound { op, all, left, right, order, limit } => Statement::Compound {
             op: op.clone(),
             all: *all,
             left: Box::new(substitute_vars_in_statement(left, env)),
             right: Box::new(substitute_vars_in_statement(right, env)),
+            order: order.clone(),
+            limit: *limit,
+        },
+        Statement::QueryTail { query, order, limit, offset, fetch_with_ties, fetch_percent } => Statement::QueryTail {
+            query: Box::new(substitute_vars_in_statement(query, env)),
             order: order.clone(),
             offset: *offset,
             fetch_with_ties: *fetch_with_ties,

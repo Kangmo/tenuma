@@ -48,3 +48,20 @@ fn append_checks_storage_identity_instead_of_sql_equality() {
     new.constraints.primary_key.push("ID".into());
     assert!(!is_append(&old, &new).unwrap());
 }
+
+// Actual OR01 catalog. cab47a5 created JOBS, inserted two rows, then
+// created a UNION ALL view followed by a synonym in separate commits.
+#[test]
+fn compound_catalog_remains_byte_compatible() {
+    let bytes = include_bytes!("../../../tests/fixtures/compound-catalog-v1.bin");
+    let catalog: super::Catalog<super::Blob> = super::decode(bytes).unwrap();
+    assert_eq!(catalog.generation, 5);
+    assert_eq!(catalog.tables.len(), 1);
+    let db = &catalog.state.db;
+    assert_eq!(db.synonyms, [("SEEN".to_string(), "JOBS".to_string())]);
+    assert_eq!(db.views[0].0, "UV");
+    assert!(
+        matches!(&db.views[0].1, crate::sql::ast::Statement::Compound { op, all: true, .. } if op == "UNION")
+    );
+    assert_eq!(super::encode(&catalog).unwrap(), bytes);
+}

@@ -2349,3 +2349,15 @@ including view and routine syntax trees. This contradicts my initial
 assumption that changing the public AST fields only affected Rust
 callers. A catalog from cab47a5 with a compound view and synonym
 failed to decode at generation 5. I31 blocks upgrade qualification.
+
+### M39ac2s1 pre-build desk check, 2026-12-28
+
+Followed persisted Statement fields through both catalog formats,
+PL/SQL substitution, native dispatch, HA read classification and
+compound lowering. Old tags and fields retain their positions.
+Each leaf pushes one result. A successful binary operation consumes
+two and produces one. Ordering touches only the current result, and
+a failed input or mismatched width exits before the next operation.
+No new unsafe access or unbounded input buffer was introduced.
+A reader predating QueryTail cannot load a view that stores that new
+variant. Upgrade both members before using extended compound paging.

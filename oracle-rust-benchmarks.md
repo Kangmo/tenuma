@@ -5638,3 +5638,80 @@ eligible mapped pairs beat the reusable socket client.
 | 96,052 | 49.60 | 34.17 | -31.22% | 32/32 |
 | 384,149 | 124.88 | 57.92 | -53.71% | 32/32 |
 | 1,536,533 | 421.38 | 145.47 | -65.57% | 32/32 |
+
+## Durable compound queries, 2026-12-28
+
+Use this corrected build in place of 08b8e8f. Restoring the original
+Compound fields preserves the catalog containing the prior release's
+UNION view and synonym. New paging options live in a separate result
+stage. On the same private storage, SIGKILL and reopen verified the
+common views in both directions between cab47a5 and the corrected
+version. The corrected version also reopened its own OFFSET and WITH
+TIES views. Upgrade all readers before storing new result stages.
+
+### Prepared warehouse retest
+
+The [19 SQL shapes and counts](tests/benchmark/tpcc/warehouse-sql.md)
+cover 600 requests per trace. Reused the same checked Clang 21.1.8
+executables, tables and expected outputs as in the
+[unmodified comparison](#unmodified-warehouse-comparison). The prior
+SQL executable is cab47a5. All 720 runs matched every canonical read
+and final table. Both SQL executables also matched the formatted
+replies. Throughput counts in-process requests/s. Prepare and execute
+times are medians for a complete trace. Only execute time contributes
+to the rates. The CPU column is the first CPU of a contiguous set.
+
+| Seed | Workers | CPU | Prior SQL | Current SQL | Change | Wins | Prep ms | Execute ms | Scan C | Indexed C | C / SQL |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 271,568 | 274,888 | +1.28% | 12/15 | 22.656 | 2.183 | 223,033 | 1,168,909 | 4.25× |
+| A | 1 | 44 | 273,685 | 277,705 | +1.25% | 12/15 | 22.462 | 2.161 | 227,528 | 1,187,099 | 4.27× |
+| A | 2 | 2 | 368,485 | 371,701 | +2.47% | 12/15 | 16.526 | 1.614 | 296,944 | 999,339 | 2.69× |
+| A | 2 | 44 | 370,459 | 378,452 | +2.13% | 15/15 | 16.171 | 1.585 | 322,200 | 989,545 | 2.61× |
+| A | 4 | 2 | 591,719 | 584,204 | -0.90% | 7/15 | 11.836 | 1.027 | 268,469 | 742,420 | 1.27× |
+| A | 4 | 44 | 675,903 | 676,484 | +0.16% | 8/15 | 11.228 | 0.887 | 342,815 | 962,060 | 1.42× |
+| B | 1 | 2 | 274,610 | 273,886 | -0.30% | 6/15 | 22.409 | 2.191 | 212,458 | 1,171,081 | 4.28× |
+| B | 1 | 44 | 279,102 | 278,847 | +0.17% | 8/15 | 22.044 | 2.152 | 233,747 | 1,218,945 | 4.37× |
+| B | 2 | 2 | 374,593 | 374,207 | -0.71% | 5/15 | 15.846 | 1.603 | 334,223 | 1,071,469 | 2.86× |
+| B | 2 | 44 | 374,020 | 376,016 | -0.01% | 7/15 | 15.803 | 1.596 | 348,645 | 1,073,255 | 2.85× |
+| B | 4 | 2 | 590,302 | 589,686 | -0.17% | 7/15 | 11.606 | 1.017 | 281,064 | 733,185 | 1.24× |
+| B | 4 | 44 | 675,241 | 665,893 | -0.13% | 7/15 | 11.141 | 0.901 | 358,051 | 945,802 | 1.42× |
+
+The paired median was +0.61% with 106 wins in 180 pairs. Results
+varied by seed and placement. Treat throughput as essentially unchanged.
+Indexed C led by 1.42× on both four-worker traces on CPUs 44–47.
+The scan-only C version trailed prepared SQL on all 12 placements.
+These traces follow the local generator's five grouped request types
+and simplified stock check. They do not measure official tpmC or
+durable transactions per second.
+
+### Recovery checks
+
+All 266 debug and 266 optimized tests passed. The supplemental NUMA
+placement and publication fault tests passed separately. Each build
+matched 800 independently sorted results containing 15,339 labels.
+Both the prior and corrected releases matched 3,100 count queries.
+Killing the only Docker member on physical node 0 preserved committed
+work and discarded the open transaction. A guest with two virtual
+NUMA nodes ran one container per node. It passed promotion, rejoin,
+failback and cold recovery. Physical multi-socket testing remains open.
+
+The guest reset series passed at open, staged and acknowledged writes
+on both new and reused slots. Ordinary and mapped recovery matched all
+nine tables on both traces. The 503 narrower ordered reads passed
+again at one, two and four workers. All 96 eligible mapped client
+pairs won against a reused socket buffer. At 96,052, 384,149 and
+1,536,533 bytes median paired times fell 30.35%, 53.69% and 65.44%.
+The five analytical smoke queries completed without engine errors in
+8.405 ms summed medians.
+
+### Execution allocation check
+
+Separate allocator and syscall probes counted 1,744 allocations and
+24 munmap calls per one-worker trace. Four workers made 1,773 allocations
+and 89 system calls on each trace including thread setup and teardown.
+The 1,024-row update loops made no system calls. For 16 projections
+of 1,024 rows each, using empty reply buffers requested 1,526,666
+allocation bytes. Reusing the buffers requested 872 bytes in eight
+allocations with no reallocations. Both executions made two munmap
+calls. The counts exclude the initial fill in the reuse case and the
+subsequent conversion to owned strings.

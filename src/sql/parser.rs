@@ -698,7 +698,7 @@ impl Parser {
             if !all { self.eat_kw("DISTINCT"); }
             let right = self.parse_query_primary(true);
             left = Statement::Compound { op: op.to_string(), all, left: Box::new(left), right: Box::new(right),
-                order: Vec::new(), limit: None, offset: None, fetch_with_ties: false, fetch_percent: false };
+                order: Vec::new(), limit: None };
         }
         // A trailing ORDER BY after a lone parenthesized select belongs to it.
         if matches!(left, Statement::Select { .. }) && self.is_kw("ORDER") {
@@ -709,11 +709,24 @@ impl Parser {
             }
             return left;
         }
-        // The outer sort sees only the columns exported by the set.
-        if let Statement::Compound { order, limit, offset, fetch_with_ties, fetch_percent, .. } = &mut left {
+        // Preserve a parenthesized input's own sort and limit. A simple
+        // result sort still fits the original durable Compound layout.
+        if matches!(left, Statement::Compound { .. } | Statement::QueryTail { .. })
+            && (self.is_kw("ORDER") || self.is_kw("OFFSET") || self.is_kw("LIMIT") || self.is_kw("FETCH"))
+        {
             let ordered = self.is_kw("ORDER");
-            *order = self.parse_order_keys();
-            (*limit, *offset, *fetch_with_ties, *fetch_percent) = self.parse_row_limit(ordered);
+            let order = self.parse_order_keys();
+            let (limit, offset, fetch_with_ties, fetch_percent) = self.parse_row_limit(ordered);
+            if let Statement::Compound { order: keys, limit: count, .. } = &mut left {
+                if keys.is_empty() && count.is_none() && offset.is_none() && !fetch_with_ties && !fetch_percent {
+                    *keys = order;
+                    *count = limit;
+                    return left;
+                }
+            }
+            return Statement::QueryTail {
+                query: Box::new(left), order, limit, offset, fetch_with_ties, fetch_percent,
+            };
         }
         left
     }

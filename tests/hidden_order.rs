@@ -247,3 +247,12 @@ fn hidden_order_null_does_not_tie_with_the_text_null() {
         &["b"],
     );
 }
+
+#[test]
+fn hidden_order_keeps_parenthesized_compound_limits_and_procedural_substitution() {
+    let mut store = fixture();
+    let sql = "(select label from jobs union all select label from jobs order by 1 fetch first 3 rows only) order by 1 desc offset 1 rows fetch next 1 rows only";
+    check(&mut store, sql, "LABEL", &["four"]);
+    let block = "declare x varchar2(20); begin select (select label from jobs where id=1 union all select label from jobs where id>1 order by label desc offset 1 rows fetch next 1 rows only) into x from dual; dbms_output.put_line(x); end;";
+    assert_eq!(run_sql_with(block, &mut store).trim(), "three");
+}

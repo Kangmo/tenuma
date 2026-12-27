@@ -1996,9 +1996,8 @@ results and times query receipt through consumption and ACK.
   general keys as temporary columns. Share comparison across sorting
   and fetch. Direct, grouped, window, join and compound tests passed.
 - EXISTS / PARTIAL. Arbitrary unselected expressions and window frames
-  remain under I6. Rust applications constructing Statement::Compound
-  directly must supply the new offset, fetch_with_ties and fetch_percent
-  fields. Existing SQL text and persistent storage need no migration.
+  remain under I6. The initial Compound field change broke durable
+  catalog decoding under I31. See M39ac2s1 for the correction.
 - COMPOSITION / GAP. Fix explicit cursor declaration order under I30.
   Keep I16 open for projection timing, including the ordered scan
   control. Address resource budgets, remaining PL/SQL features and
@@ -2017,3 +2016,16 @@ results and times query receipt through consumption and ACK.
   transaction classification, procedural substitution, repeated
   restart and actual previous-release data. Recheck durable service
   and normal warehouse and client gates on the corrected build.
+
+#### Gap Registry after M39ac2s1
+
+- EXISTS / HAVE. The catalog from cab47a5 decodes and re-encodes
+  exactly. A newly written simple compound also reopened on cab47a5.
+  I31 is resolved for the original schema. Exclude 08b8e8f.
+- COMPOSITION / HAVE. Native lowering, separate inner and outer result
+  stages, variable substitution and read classification passed. The
+  current service recovered both extended views after SIGKILL.
+- EXISTS / PARTIAL. Deploy matching readers before using QueryTail.
+  An older reader cannot interpret that new variant. Physical two-node
+  qualification, resource bounds, projection timing, the indexed
+  C throughput gap and the I30 cursor declaration defect remain open.

@@ -1591,6 +1591,7 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
         Statement::Merge { .. } => exec_merge(stmt, store),
         Statement::Select { .. } => mlir::execute_select(store, stmt),
         Statement::Compound { .. } => mlir::execute_select(store, stmt),
+        Statement::QueryTail { .. } => mlir::execute_select(store, stmt),
         Statement::Update(table, assigns, cond) => mutation::update(store,table,assigns,cond.as_ref()),
         Statement::Delete(table, cond) => mutation::delete(store,table,cond.as_ref()),
         Statement::Commit => store.commit().map(|_| "Commit".to_string()).unwrap_or_else(storage_error),
