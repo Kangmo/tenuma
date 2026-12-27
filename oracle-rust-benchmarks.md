@@ -605,3 +605,39 @@ widely. The latest trace included 447 futex calls in execution. In the
 separate counter run, four-worker execution made 40,427 allocations and
 7,357 growth requests. Plain five-run median times were 7.36 ms parsing,
 5.15 ms binding and 3.93 ms executing. Preparing the batch now dominates.
+
+## Independent durable transactions, 2026-12-27
+
+Run `bash tests/benchmark/tpcc/commits.sh TRACE_DIRECTORY` after
+`check.sh`. The trace records the byte boundaries of the original 600
+requests. Each is sent in its own one-worker batch to a local HA primary
+with a warm standby. These are end-to-end service measurements including
+SQL preparation, socket I/O, serialization retries and synchronous storage.
+They are separate from the volatile prepared execution comparison.
+
+Each row below is one verified run on CPUs 2–5 and local ext4 storage.
+Latency starts at the first send and includes explicit conflict retries.
+Throughput includes all five phases and dependency waits. The two seeds
+ran successively, so differences may include changes in storage load.
+
+| Seed | Clients | Requests/s | Median ms | p99 ms | Serialization aborts |
+|---|---:|---:|---:|---:|---:|
+| A | 1 | 18.22 | 78.1 | 109.2 | 0 |
+| A | 2 | 18.12 | 78.2 | 767.1 | 253 |
+| A | 4 | 18.12 | 80.7 | 1254.9 | 692 |
+| B | 1 | 12.74 | 109.5 | 139.2 | 0 |
+| B | 2 | 12.59 | 112.3 | 780.2 | 251 |
+| B | 4 | 12.75 | 112.9 | 1861.6 | 732 |
+
+Each run checked all replies, 400 independent commits and 200 reads,
+then killed the writer with an open write. All nine tables at generation
+402 survived promotion and another kill followed by cold restart, byte
+for byte. Initial comparison to serial execution permits independent
+append order and less than 1e-7 absolute drift in W_YTD. Only an explicit
+ORA-08177 is retried. An uncertain commit fails the experiment.
+
+A separate traced NewOrder transaction spent 125.315 ms inside 14 serial
+fsync calls. Eight protected four changed tables in two copies, two
+protected the catalogs, two the copy directories, one the next manifest
+and one the directory after rename. This single diagnostic sample
+identifies a storage cost per commit. It does not measure per-row cost.

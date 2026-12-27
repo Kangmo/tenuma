@@ -367,3 +367,9 @@ code key. The compiler emits one procedure per shape per table and the
 lookup maps are discarded before execution. The live worker trace can
 arrive in either order. Compare diagnostics as a set and SQL in input
 order. An initial probe exposed a separate nonprojected ordering gap, I11.
+
+M40e. One large batch concealed the cost of individual commits. Original
+driver byte ranges restored transaction boundaries without splitting SQL
+on delimiters. A private NewOrder trace isolated 14 blocking fsync calls.
+More clients raised conflict rates and tail latency without increasing
+throughput. Preserve ordering and crash safety when optimizing publication.

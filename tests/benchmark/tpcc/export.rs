@@ -21,6 +21,10 @@ fn main() {
             "trace::start(&store);",
         ),
         (
+            "durations_millis.push(started.elapsed().as_secs_f64() * 1000.0);",
+            "trace::end_transaction();",
+        ),
+        (
             "let total_attempts: usize = statistics_list.iter()",
             "trace::finish(&store);",
         ),

@@ -299,3 +299,21 @@ M39n EXISTS / HAVE. Typed assignments and ordered native filters reuse
 compiled code on both workloads. M39o EXISTS / GAP for the now dominant
 parsing cost, 195,283 allocations and 15,655 growths at four workers.
 Investigate worker heap contention with the same paired oracle.
+
+M40e. Capture request boundaries from the existing driver, including
+variable OrderStatus reads. Do not change SQL, tables or request order
+within a dependency chain. Run one native batch per transaction using
+the process-test harness, a warm standby, the same five phases and the
+Clang driver's stock and district scheduling. Check each complete reply
+against a verified serial run. Report service latency through retries
+of explicit serialization conflicts only, plus wall time including queue
+dependencies. Check all 400 independent commits and 200 read requests.
+Kill the writer with another open write, verify promotion and cold restart.
+Compare all nine tables, allowing only independent append order and the
+existing cent precision for the shared warehouse total. Reject corrupted
+or incomplete evidence. Measure both seeds at one, two and four clients.
+
+M40e EXISTS / HAVE. Both seeds passed with three client counts, a live
+standby, two kills and cold recovery. M40f EXISTS / GAP. Investigate
+bounded concurrent or batched file synchronization before publishing a
+generation. Preserve both durable copies and test every failure boundary.

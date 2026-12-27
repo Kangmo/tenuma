@@ -575,3 +575,6 @@ fn payload_update_checks_changed_keys_and_recovers_only_committed_rows() {
     recovered.check("status", "generation=3");
     assert_eq!(recovered.sql(query), committed);
 }
+
+#[path = "benchmark/tpcc/commits.rs"]
+mod commits;

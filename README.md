@@ -226,3 +226,8 @@ durable generation. A read-only batch uses the current snapshot. A dropped
 connection after publication can leave the client uncertain about the
 outcome. Check business keys before retrying. Assign no more workers than
 available CPUs and budget memory for private copies of modified HA tables.
+
+For the opt-in durable warehouse test, run `bash tests/benchmark/tpcc/check.sh`
+and pass its trace directory to `bash tests/benchmark/tpcc/commits.sh DIR`.
+This creates disposable local processes, kills them and verifies recovery
+with 1, 2 and 4 clients. See [durable measurements](oracle-rust-benchmarks.md#independent-durable-transactions-2026-12-27).

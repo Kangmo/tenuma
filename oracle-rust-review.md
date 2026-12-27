@@ -841,3 +841,18 @@ the cache is dropped. Oversized shapes use the same native compiler
 without retention. Checked typed NULL/text kernels and numeric exits,
 including expression trees with repeated literals. No new unsafe code.
 The ordinary scan, partial join and batch use the same filter emitter.
+
+## M40e
+Traced export through the original driver's transaction return, statement
+bytes and independent replay export. SQL and reply byte offsets include
+one final newline, with the existing socket client writing the last request
+newline itself. Checked strict UTF-8 ranges and complete coverage. The
+five scheduled phases use the same dependency keys as the C reference.
+Only earlier indices can block a NewOrder. Waits have deadlines, and
+only explicit serialization aborts retry. Each response is compared
+to the frozen statement replies, including affected-row counts. Recovery
+requires the expected generation and all nine tables on promotion and cold
+restart. The initial comparison allows independent append order and less
+than 1e-7 absolute rounding drift in the single final warehouse total.
+Post-kill comparisons require the exact prior bytes, including row order.
+The test uses real engine processes in disposable directories only.

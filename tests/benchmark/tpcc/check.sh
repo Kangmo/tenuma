@@ -29,6 +29,11 @@ test "$(grep -Ec '^(INSERT|UPDATE) ' workload.sql)" = 2300
 for mode in text parsed batch-1 batch-2 batch-4; do
     timeout 30 ./replay "$mode"
 done
+timeout 30 ./replay export
+test "$(wc -l < transactions.tsv)" = 600
+read -r sql_bytes reply_bytes < <(tail -1 transactions.tsv)
+test "$sql_bytes" = "$(wc -c < workload.sql)"
+test "$reply_bytes" = "$(wc -c < replies.expected)"
 for file in reads.expected final.expected workload.sql; do
     mv "$file" "$file.good"
     tail -n +2 "$file.good" > "$file"
