@@ -2570,3 +2570,23 @@ reply or sibling worker still unwinds changes in reverse order. No
 new lifetime, bounds, rollback or publication defect found. Verified
 capture 93 and the deployed local binary against the measured build.
 I38–I40 remain open.
+
+### M39ac2z — Pre-commit trace of one-row updates
+
+- Both standalone and batch execution use Update::execute on the
+  current table. The exclusive borrow precedes the cardinality test.
+  Only a different row can conflict. For zero candidates nothing is
+  staged. At one row the only row cannot collide with itself. The
+  original checks run from two rows onward, even after an INSERT in
+  the same program. No proof crosses a statement or snapshot.
+- A key edit still checks the final assigned value and any unassigned
+  required columns. A CHECK or an outgoing reference still requires
+  the candidate row. Repeated assignments use the original row for
+  evaluation and the last value for validation. Only successful
+  statements swap cells. A later failure unwinds applied entries in
+  reverse order and truncates appended rows before returning tables.
+- The two new tests cover row and string identity without reading
+  a freed buffer, staged key collisions at one and two workers,
+  snapshot rollback, key swaps, NULL, CHECK and foreign-key rejection.
+  No new unsafe code or changes to native bounds or storage formats.
+  The separate parent-edit defect I41 also reproduces on 674e9a9.

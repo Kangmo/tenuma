@@ -182,3 +182,41 @@ fn unchanged_primary_key_does_not_exempt_other_constraints() {
     }
     assert_eq!(run_sql_with("update t set a=2", &mut db), "80 rows updated");
 }
+
+#[test]
+fn singleton_key_edits_keep_required_columns_checks_and_references() {
+    let mut store = Store::memory();
+    for sql in [
+        "create table parent(x int, y int, primary key(x,y))",
+        "insert into parent values(1,2)",
+        "create table customer(id int primary key)",
+        "insert into customer values(5)",
+        "create table child(id int primary key, pid int references customer(id), qty int check(qty>0))",
+        "insert into child values(1,5,4)",
+    ] {
+        assert!(!run_sql_with(sql, &mut store).starts_with("ORA-"), "{sql}");
+    }
+    let original = run_sql_with("select * from parent", &mut store);
+    let child = run_sql_with("select * from child", &mut store);
+    store.begin();
+    assert_eq!(
+        run_sql_with("update parent set x=y,y=x", &mut store),
+        "1 row updated"
+    );
+    let swapped = run_sql_with("select * from parent", &mut store);
+    assert_eq!(
+        swapped,
+        "1 rows selected.\nX | Y\n2.000000000000000 | 1.000000000000000\n"
+    );
+    for (sql, expected) in [
+        ("update parent set x=1,y=null", "ORA-01400"),
+        ("update child set qty=0", "ORA-02290"),
+        ("update child set pid=10", "ORA-02291"),
+    ] {
+        assert!(run_sql_with(sql, &mut store).starts_with(expected), "{sql}");
+        assert_eq!(run_sql_with("select * from parent", &mut store), swapped);
+        assert_eq!(run_sql_with("select * from child", &mut store), child);
+    }
+    store.rollback().unwrap();
+    assert_eq!(run_sql_with("select * from parent", &mut store), original);
+}

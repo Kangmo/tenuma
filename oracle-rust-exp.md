@@ -1201,3 +1201,16 @@ change. A fixed-path repeat with identical controls did not reproduce
 the initial large four-worker slowdown. Isolate each table as well.
 A separate one-row key proof gap was visible only after counting
 the tiny WAREHOUSE group's allocations and varying its text fields.
+
+### M39ac2z — Check for a competing row before copying values
+
+A single WAREHOUSE row took the most allocations of all eight
+groups. A small table cannot supply the numeric index normally used
+to prove a key distinct. This led to copying the complete row and
+six untouched fields for every payment. Use current cardinality
+before collecting conflicting keys and let the existing cell path
+check required values. All fourteen text and key variants now need
+12 allocations per group. Counting at preparation would allow
+duplicates after an earlier insert, so test that transition inside
+one native batch. A different check protects parent changes at HA
+commit. Standalone publication is missing that check (I41).

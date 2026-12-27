@@ -812,3 +812,38 @@ strings and use the current unmetered cost runner for borrowed output.
   account for 600 of the extra allocations. Prove uniqueness by
   cardinality under the current version borrow, keep required and
   row-level checks and exercise rollback and table growth. Resolved no.
+
+### I41 — Parent edits can orphan children in standalone SQL, M39ac2z
+
+- In the volatile CLI create parent(id primary key) and child(pid
+  references parent(id)), insert 5 into both, then change the parent
+  key to 9 or delete it. Both the previously measured 674e9a9 and
+  the current implementation allow the orphan. An explicit local
+  COMMIT returned success on 674e9a9.
+- Direct SQL validates the changed row's outgoing references.
+  The local publish path omits the HA transaction's final child
+  validation. Share that check and protect standalone autocommit
+  from publishing an invalid candidate. Test repair before commit,
+  rollback, child NULLs and the current HA behavior. Resolved no.
+
+### I40 — Resolved in M39ac2z
+
+- Replayed 100 WAREHOUSE payments on both original inputs with
+  the primary key. Checking live cardinality before collecting
+  possible conflicts reduced allocations from 912 to 12 and bytes
+  from 58,592 to 10,792. No storage changes for untouched fields.
+  Adding a second row in the same batch reenabled duplicate checks
+  and the failed batch restored both tables. Resolved yes.
+
+### I42 — Local JSON drops foreign-key metadata, M39ac2z
+
+- Create parent and child tables with a reference in a fresh
+  standalone -d directory. Insert a valid pair. Close the shell,
+  reopen the directory and insert a child with an absent parent.
+  The insert succeeds. The saved child contains only column flags.
+- The local JSON encoder omits table constraints and decode_table
+  initializes defaults. The HA snapshot uses separate typed
+  serialization. Extend local persistence with a compatible,
+  validated metadata representation and restart tests. An old
+  file with no declaration has no basis to infer missing keys.
+  Resolved no.

@@ -395,11 +395,13 @@ impl Update {
         let target = &store.db.tables[slot];
         let mut pending_keys = Vec::new();
         // The current version remains exclusively borrowed until publication.
-        // No staged row can change an unassigned key. All other constraints
-        // still see earlier staged updates and skip just the current row.
+        // A key can only conflict with a different row. Check the live
+        // count here because earlier statements may have inserted rows.
+        // No staged row can change an unassigned key.
         // An unrelated key proof can evict the probe index. Finish all
         // proofs before taking the slice used by the native loop.
         if !rules.keys.is_empty()
+            && target.rows.len() > 1
             && !store
                 .lookups
                 .probe(target, self.probe.as_ref())

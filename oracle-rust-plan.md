@@ -2225,3 +2225,32 @@ results and times query receipt through consumption and ACK.
   including read-only ITEM without changing the workload. Physical
   multi-node, full compatibility and production qualification remain
   open. Keep preparation outside every execution interval.
+
+### M39ac2z — Uniqueness with one live row
+
+- EXISTS / HAVE. Reuse the existing bound UPDATE cell journal,
+  WriteRules::validate_required and needs_row. The unique check
+  compares against every row except the affected row. No possible
+  competitor exists when the table has zero or one row.
+- COMPOSITION / HAVE. Check cardinality on the live version inside
+  Update::execute before collecting pending keys. Never cache the
+  decision at binding. Keep all INSERT checks, the multiple-row
+  path, row validation, row-length guards, snapshot isolation, last
+  assignment validation and reverse undo. Test storage identity,
+  key changes, NULL failures, append and collision in one prepared
+  batch, rollback, composite keys, references and CHECK.
+- COMPOSITION / HAVE. Repeat the 14 text and constraint variations
+  and both single-group allocation probes. Compare precompiled
+  traces and identical Clang inputs with placement controls.
+  Kill a Docker member with a private key edit, then verify the
+  prior committed key, payload and balance. Verify the full gates.
+- EXISTS / HAVE. Both traces removed 900 allocations each.
+  WAREHOUSE time fell 59.70% with 96/96 wins. I40 is resolved.
+  Overall paired throughput rose 2.68%. Physical multi-node
+  verification and parity with indexed C remain open.
+- COMPOSITION / GAP. I41. Reuse the HA commit check for standalone
+  parent edits. Test all eight failing write paths, private repair
+  before commit, failure atomicity and rollback.
+- COMPOSITION / GAP. I42. Preserve local JSON foreign keys across
+  restarts without changing the existing HA serialization. Validate
+  catalog round trips, compatibility and malformed data.

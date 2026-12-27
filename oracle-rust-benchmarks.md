@@ -6483,3 +6483,112 @@ allocation counts and bytes matched 0f2b598. The single-worker
 interval made 24 munmap calls per trace. Four workers made 89
 system calls per trace, including startup and teardown. The
 isolated 1,024-row UPDATE probes made none.
+
+## One-row warehouse payments, 2026-12-28
+
+[Payment SQL 8](tests/benchmark/tpcc/warehouse-sql.md#sql-8)
+adds an amount to W_YTD. The indexed C program sums payments
+per worker and changes just the total. SQL must expose each new
+value to the next statement. It now journals only the assigned
+cells when the live table has a single row and no CHECK or
+foreign-key evaluation needs a full candidate. A key cannot
+collide with a different row until a second row exists. Determine
+this at execution, including after an INSERT in the same batch.
+
+### Prepared execution
+
+Use the same two 600-request local TPC-C-style traces, unchanged
+schema and inputs, 674e9a9 as prior SQL and 74ace02 Clang with
+native optimization, full LTO, PGO and pthreads. Each row gives
+medians across 15 rotations with a contiguous affinity mask
+starting at CPU. Rates are requests/s, percentages are paired
+changes and times are ms. Exclude preparation, client I/O and
+durable publication. Include worker startup, join and SQL reply
+formatting. C emits typed results. All 720 executions verified
+the reads and nine final tables. SQL also verified each reply.
+
+| Seed | Workers | CPU | Prior SQL | Current SQL | Change | Wins | SQL prep | SQL exec | Scan C | Indexed C | C/SQL |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 283,548 | 290,236 | +2.31% | 14/15 | 22.691 | 2.067 | 220,897 | 1,368,123 | 4.71× |
+| A | 1 | 44 | 285,691 | 292,031 | +2.50% | 14/15 | 22.537 | 2.055 | 225,567 | 1,366,254 | 4.68× |
+| A | 2 | 2 | 381,515 | 395,656 | +4.21% | 15/15 | 16.622 | 1.516 | 332,367 | 1,080,124 | 2.73× |
+| A | 2 | 44 | 384,892 | 391,730 | +2.56% | 11/15 | 16.299 | 1.532 | 322,707 | 1,103,895 | 2.82× |
+| A | 4 | 2 | 591,238 | 606,939 | +2.61% | 13/15 | 12.029 | 0.989 | 273,126 | 750,279 | 1.24× |
+| A | 4 | 44 | 674,212 | 702,998 | +3.70% | 12/15 | 11.461 | 0.853 | 341,815 | 1,012,634 | 1.44× |
+| B | 1 | 2 | 282,905 | 290,687 | +2.70% | 15/15 | 22.766 | 2.064 | 227,494 | 1,358,164 | 4.67× |
+| B | 1 | 44 | 286,292 | 292,413 | +2.11% | 14/15 | 22.693 | 2.052 | 226,280 | 1,371,194 | 4.69× |
+| B | 2 | 2 | 377,690 | 391,247 | +3.03% | 15/15 | 16.599 | 1.534 | 329,990 | 1,105,363 | 2.83× |
+| B | 2 | 44 | 378,353 | 388,576 | +2.41% | 15/15 | 16.428 | 1.544 | 343,921 | 1,119,708 | 2.88× |
+| B | 4 | 2 | 590,283 | 615,618 | +4.30% | 8/15 | 12.135 | 0.975 | 276,066 | 742,814 | 1.21× |
+| B | 4 | 44 | 683,313 | 709,117 | +3.12% | 12/15 | 11.595 | 0.846 | 343,162 | 986,771 | 1.39× |
+
+Median paired improvement was 2.68%, with 158 wins in 180
+comparisons. Another 432 runs rotated two identical copies of
+674e9a9 and the new executable. The following changes compare the
+new rate with the mean of the controls. The four-worker effect was
+smaller than typical variation between controls on CPUs 2–5.
+On CPUs 44–47 the four-worker change was +5.40% with 21/24 wins
+and a median absolute control gap of 2.17%.
+
+| Workers | Median absolute control gap | Change | Wins |
+|---:|---:|---:|---:|
+| 1 | 0.71% | +2.40% | 46/48 |
+| 2 | 1.09% | +3.42% | 47/48 |
+| 4 | 4.44% | +2.96% | 34/48 |
+
+### Attribution
+
+A separate instrumented replay measured calls between completed
+preparation and the return of each group. WAREHOUSE allocations
+fell from 912 to 12, allocated bytes from 58,592 to 10,792 and
+frees from 938 to 38 on each seed. The 900 avoided allocations
+include 600 unchanged text fields. All seven other groups matched
+their original allocation and memory-operation counts. Both
+whole traces used 600 fewer out-of-line memcpy calls (5,000 bytes)
+and 100 fewer memset calls (2,000 bytes). The four-worker
+memmove byte count rose from 432 to 480 in the diagnostic run.
+All fourteen combinations of zero through six text fields and
+PRIMARY KEY versus NOT NULL now allocate 12 times.
+
+Median group time in µs for 96 triples at a single executable path
+with rotated CPU, input, version and group order. Paired changes
+and wins are against 674e9a9. The separate two-version comparison
+also improved WAREHOUSE in 64/64 pairs (−59.32%).
+
+| Group | 0f2b598 | 674e9a9 | Current | Time change | Wins |
+|---|---:|---:|---:|---:|---:|
+| STOCK | 511.31 | 490.64 | 490.48 | -0.41% | 56/96 |
+| ITEM | 321.30 | 325.29 | 321.78 | -1.16% | 68/96 |
+| ORDERS | 318.42 | 318.57 | 318.33 | +0.37% | 43/96 |
+| DISTRICT | 93.06 | 88.88 | 88.95 | +0.74% | 41/96 |
+| ORDER_LINE | 401.31 | 402.49 | 397.94 | -1.01% | 66/96 |
+| CUSTOMER | 205.88 | 200.91 | 202.35 | +0.53% | 40/96 |
+| HISTORY | 22.39 | 21.97 | 21.46 | -2.47% | 74/96 |
+| WAREHOUSE | 78.98 | 74.68 | 29.68 | -59.70% | 96/96 |
+
+### Correctness checks
+
+The original worker replaced the row and text buffers even while
+returning the right result. The new test verifies storage identity,
+then adds a second row and attempts a conflicting key edit in the
+same prepared program. Both the one-worker and two-worker failures
+restored all values on both tables. A second test verifies composite
+key edits, NULL rejection, outgoing references, CHECK and rollback.
+Both debug and release passed all 278 tests.
+
+A disposable Docker member on node 0 committed warehouse ID 9,
+Seoul, total 125. The active writer changed the key to 2 and the
+total to 130 while a separate client still saw the committed row.
+After SIGKILL the member restarted at generation 4 with ID 9,
+Seoul and total 125. Both traces passed the socket and mapped
+transport recovery checks for every reply and all nine tables.
+
+Whole-trace allocation counts fell from 1,744 to 844 at one worker
+and from 1,773 to 873 at four workers. Both seeds allocated 47,800
+fewer bytes in each case. Single-worker execution made 24 system
+calls and four workers made 91 and 89. All isolated 1,024-row
+UPDATE probes reported zero system calls. The five local analytical
+queries completed without engine errors. Two virtual NUMA nodes
+passed kill, promotion, failback and cold restart. The guest reset
+tests passed. The host has one physical node. I41 and I42 are
+independent standalone consistency issues found during this work.

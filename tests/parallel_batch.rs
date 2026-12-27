@@ -851,3 +851,59 @@ fn prepared_indexes_follow_writes_across_groups_and_snapshot_rollback() {
         }
     }
 }
+
+#[test]
+fn singleton_updates_reuse_storage_and_recheck_keys_after_growth() {
+    use oracle_rust::sql::ast::Value;
+    let mut store = database();
+    let ddl = "create table w(id int primary key, city varchar2(20), total int not null)";
+    assert!(run_sql_with(ddl, &mut store).contains("created"));
+    assert_eq!(
+        run_sql_with("insert into w values(1,'Seoul',100)", &mut store),
+        "1 row inserted"
+    );
+    let storage = |store: &Store| {
+        let row = &store.db.table("w").unwrap().rows[0];
+        let Value::Text(city) = &row[1] else {
+            panic!("missing city")
+        };
+        (row.as_ptr(), city.as_ptr())
+    };
+    let initial = storage(&store);
+    let update = [
+        "update w set total=total+25 where id=1",
+        "update w set id=9,total=total+5 where id=1",
+        "select city,total from w where id=9",
+    ]
+    .map(parse);
+    let replies = Batch::prepare_executable(&mut store, &update, 1)
+        .unwrap()
+        .execute()
+        .unwrap();
+    assert_eq!(
+        replies[2],
+        "1 rows selected.\nCITY | TOTAL\nSeoul | 130.000000000000000\n"
+    );
+    assert_eq!(storage(&store), initial, "copied the row or its city");
+
+    let before = run_sql_with("select * from w", &mut store);
+    for workers in [1, 2] {
+        let collision = [
+            "update a set v=v+1",
+            "update w set id=7,total=total-10",
+            "insert into w values(2,'Busan',35)",
+            "update w set id=2 where id=7",
+        ]
+        .map(parse);
+        let err = Batch::prepare_executable(&mut store, &collision, workers)
+            .unwrap()
+            .execute()
+            .unwrap_err();
+        assert_eq!(err, "ORA-00001: unique constraint violated");
+        assert_eq!(run_sql_with("select * from w", &mut store), before);
+        assert_eq!(
+            run_sql_with("select v from a", &mut store),
+            "1 rows selected.\nV\n20.000000000000000\n"
+        );
+    }
+}
