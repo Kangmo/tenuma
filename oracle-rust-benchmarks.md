@@ -6006,3 +6006,63 @@ on this host. SQL's gain from changing placement exceeds the gain
 from changing plan ownership. Both are separate comparisons. The
 worker placement policy is unchanged. The experiment does not explain
 the entire difference between the two SQL binaries on CPUs 2–5.
+
+## Indexed C stock counts, 2026-12-28
+
+[SQL 19](tests/benchmark/tpcc/warehouse-sql.md#sql-19) asks for a
+strict count below a threshold. In this single-warehouse fixture,
+only New Order changes quantities. Indexed C now builds counts once
+after that phase. The timed interval includes the build, all workers,
+the requests, barriers and joins. The scan control still visits every
+stock row per count. Both use Clang 21.1.8, -O3, native tuning, full
+LTO and profile feedback from verified four-worker runs of both modes.
+
+The old and new indexed fixture executables read the same requests
+and initial tables as prepared SQL at 27841ef. Each rotation verifies
+canonical reads and all final tables. SQL additionally formats replies
+inside execution and checks their exact bytes afterward. C retains
+typed results and serializes after timing. It knows the fixture layout
+and has no general constraint or undo machinery. This measures 600
+requests across five ordered phases in RAM. It excludes durable
+publication and client I/O and is not an official tpmC result.
+
+Medians of 15 rotations per cell, 720 executions in total. CPU is
+the first CPU of a contiguous mask. Rates are requests/s. Change
+and wins compare paired indexed C runs. The four times in ms are
+preparation and execution separately. SQL preparation includes
+parsing, binding and generating native code for every statement.
+
+| Seed | Workers | CPU | Prior C | Indexed C | Change | Wins | C prep | C exec | SQL prep | SQL exec | Scan C | Prepared SQL | C/SQL |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 1,176,482 | 1,375,188 | +16.76% | 15/15 | 0.027 | 0.436 | 22.833 | 2.164 | 224,509 | 277,280 | 4.96× |
+| A | 1 | 44 | 1,188,554 | 1,365,592 | +15.50% | 15/15 | 0.029 | 0.439 | 22.469 | 2.134 | 229,131 | 281,214 | 4.86× |
+| A | 2 | 2 | 1,026,329 | 1,115,080 | +6.84% | 14/15 | 0.028 | 0.538 | 16.609 | 1.591 | 320,764 | 377,131 | 2.96× |
+| A | 2 | 44 | 1,021,395 | 1,073,464 | +5.36% | 11/15 | 0.027 | 0.559 | 16.415 | 1.582 | 324,118 | 379,316 | 2.83× |
+| A | 4 | 2 | 718,618 | 771,340 | +7.05% | 14/15 | 0.028 | 0.778 | 12.062 | 1.016 | 268,068 | 590,719 | 1.31× |
+| A | 4 | 44 | 942,898 | 993,782 | +5.99% | 12/15 | 0.028 | 0.604 | 11.519 | 0.894 | 328,364 | 671,420 | 1.48× |
+| B | 1 | 2 | 1,179,169 | 1,349,953 | +15.07% | 15/15 | 0.028 | 0.444 | 22.836 | 2.175 | 225,975 | 275,879 | 4.89× |
+| B | 1 | 44 | 1,198,547 | 1,375,440 | +14.96% | 15/15 | 0.030 | 0.436 | 22.600 | 2.146 | 230,679 | 279,644 | 4.92× |
+| B | 2 | 2 | 1,032,255 | 1,105,487 | +7.92% | 13/15 | 0.028 | 0.543 | 16.644 | 1.596 | 326,479 | 375,855 | 2.94× |
+| B | 2 | 44 | 1,020,731 | 1,080,943 | +7.46% | 13/15 | 0.029 | 0.555 | 16.423 | 1.609 | 351,425 | 372,985 | 2.90× |
+| B | 4 | 2 | 736,913 | 769,319 | +5.68% | 12/15 | 0.027 | 0.780 | 12.166 | 1.039 | 281,947 | 577,453 | 1.33× |
+| B | 4 | 44 | 900,721 | 976,173 | +3.58% | 11/15 | 0.028 | 0.615 | 11.771 | 0.888 | 358,024 | 675,342 | 1.45× |
+
+Indexed C gained 15.97%, 7.23% and 5.83% at 1, 2 and 4 workers
+(60, 51 and 49 wins out of 60). For this short workload C was
+fastest with one worker. SQL was fastest with four. An additional
+576 runs rotated both C versions and prepared SQL in all six orders
+on the balanced [L3 masks](#four-workers-and-shared-l3-placement).
+The C change gained 5.35% on shared L3 (73/96) and 5.70% across
+caches (79/96). Shared-L3 SQL reached 674,635 and 677,412 requests/s
+for the two core groups.
+
+Separate visit counters recorded 100,000 → 1,000 post-order stock
+visits at 1, 4 and 16 workers on both seeds. With phase timestamps
+in a separate native full-LTO build, Stock Level took 112.56 → 43.47,
+84.72 → 49.05 and 99.42 → 63.97 µs respectively at 1, 2 and 4 workers
+(24 samples per version and worker count). The new build cost falls
+in Payment, which took 13.50 → 15.62, 14.45 → 18.59 and 15.32 → 13.73 µs.
+The complete execution measurements above include both phases.
+A separate SQL trace still showed 100 packed scans of 1,000 values
+on each seed. Any SQL adaptation must respect live table versions,
+arbitrary numeric thresholds and NULLs.

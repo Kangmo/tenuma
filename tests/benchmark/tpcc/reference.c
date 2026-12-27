@@ -176,11 +176,34 @@ static void delivery(int i) {
     lookup(CUSTOMER, whole(order[3]), r->district)[19].number += SCALE;
 }
 
+// Each quantity first contributes at the smallest allowed threshold
+// strictly above it. Keep fractional cells in hundredths until bounded.
+static int stock_below[MAX_STOCK_THRESHOLD + 1];
+
+static void index_stock_quantities(void) {
+    for (int item = 0; item < ITEMS; ++item) {
+        int64_t quantity = row(STOCK, item)[2].number;
+        if (quantity >= integer(MAX_STOCK_THRESHOLD).number) continue;
+        int first = quantity < integer(MIN_STOCK_THRESHOLD).number
+                        ? MIN_STOCK_THRESHOLD
+                        : (int)(quantity / SCALE) + 1;
+        ++stock_below[first];
+    }
+    for (int limit = MIN_STOCK_THRESHOLD + 1; limit <= MAX_STOCK_THRESHOLD; ++limit)
+        stock_below[limit] += stock_below[limit - 1];
+}
+
 static void stock_level(int i) {
     Request *r = &requests[i];
     project(i, 1, 1, lookup(DISTRICT, r->district, 0));
-    int low = 0;
-    for (int j = 0; j < ITEMS; ++j) low += row(STOCK, j)[2].number < integer(r->threshold).number;
+    int low;
+    if (indexed) {
+        low = stock_below[r->threshold];
+    } else {
+        low = 0;
+        for (int j = 0; j < ITEMS; ++j)
+            low += row(STOCK, j)[2].number < integer(r->threshold).number;
+    }
     project(i, 1, 1, (Cell[]){integer(low)});
 }
 
@@ -215,6 +238,9 @@ static void *execute(void *argument) {
         atomic_store_explicit(&completed[i + 1], true, memory_order_release);
     }
     pthread_barrier_wait(&gate);
+    // New Order was the last stock writer. Build once inside the timed
+    // execution interval. The Payment barrier publishes the counts.
+    if (indexed && worker == 0) index_stock_quantities();
     int64_t subtotal = 0;
     for (int i = PAYMENT; i < STATUS; ++i) {
         if (requests[i].district % workers != worker) continue;

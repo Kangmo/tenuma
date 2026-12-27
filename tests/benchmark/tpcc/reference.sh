@@ -34,6 +34,7 @@ for method in scan indexed; do
     done
 done
 bash "$src/check-workers.sh" ./reference
+bash "$src/check-stock.sh"
 if timeout 15 ./reference indexed 0 2>workers.log; then exit 1; fi
 grep -q "outside fixture bounds" workers.log
 mkdir -p malformed

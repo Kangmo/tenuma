@@ -2423,3 +2423,17 @@ the visible range, and failure exits the machine-code path with all
 other entries owned by the frame for cleanup. Unwinding a callback
 also retains the queue until the caller exits. No new unsafe access
 or correctness issue found. I35 and I36 remain open.
+
+### M39ac2v — Pre-build and acceptance checks
+
+The loader bounds all thresholds before scheduling. Quantities below
+2,000 hundredths enter bucket 20 without conversion. The remaining
+eligible values are 2,000 through 4,999 and therefore map to 21–50.
+The prefix total fits in int at 1,000 rows. Each executable runs once
+with zero-initialized counters. The New Order barrier closes all
+stock writes. Worker zero alone updates the prefix table, and readers
+cross the Payment barrier before accessing it. Neither status nor
+delivery changes stock. The scan retains the exact comparison.
+Counters wrap only the test translation unit. Checked worker IDs,
+request positions, phase numbers, sorted thresholds, rejected limits,
+fixture mutations, reads and final table comparisons.

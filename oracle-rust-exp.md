@@ -1149,3 +1149,15 @@ suppressed and prove rejection with an actual 64 KiB slot.
   on a nonempty queue runs the entry destructor and advances the head
   without copying the suffix. Retaining every predicate until worker
   exit would extend scratch lifetimes.
+
+### M39ac2v — Indexing point lookups left a full stock scan
+
+- Each indexed C run still touched 100,000 quantity cells after
+  New Order. The point index answered district reads only. Use
+  the last stock write barrier to build a cumulative count without
+  an additional synchronization point. Test strict comparisons
+  with fractional quantities before adopting the technique.
+- A phase timer alone omits the work moved into Payment. Check the
+  full launch-to-join interval against the old executable. SQL can
+  write a quantity between arbitrary counts, so the fixture's fixed
+  phase boundary cannot serve as a database invalidation rule.

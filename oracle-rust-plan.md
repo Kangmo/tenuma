@@ -2103,3 +2103,32 @@ results and times query receipt through consumption and ACK.
   remaining 216- and 160-byte copies. In the C reference measure the
   cost of rescanning stock for repeated thresholds after the last
   write, and evaluate a range-count index built during execution.
+
+### M39ac2v — Count low stock once in the indexed C reference
+
+- EXISTS / HAVE. Inspected the generator, fixed-point C fixture and
+  request bounds, row and projection helpers, native packed count,
+  Worker order, reference.sh, check-workers.sh and replay checker.
+  A diagnostic measured 100,000 stock row visits after New Order on
+  both traces with 1, 4 and 16 workers. Stock Level took 103.03 µs
+  at four workers in the separate phase diagnostic.
+- COMPOSITION / HAVE. Keep the original scan strategy. In indexed
+  execution, build cumulative counts from the committed-in-memory
+  New Order quantities after its barrier. Use one writer before the
+  Payment barrier. No later phase changes stock. Timing must cover
+  all construction and requests and include worker launch and join.
+- COMPOSITION / HAVE. Require a single pass in an instrumented test
+  before optimizing. Test the strict comparison at every permitted
+  integral threshold, including fractional stored values, negative
+  values, upper and lower endpoints, and rejected request thresholds.
+  Check all worker counts and both sanitizer modes. Compare both
+  Clang releases with SQL prepared before execution on identical
+  inputs, canonical reads and final tables. Keep timing probes separate.
+- EXISTS / HAVE. Verified 1,000 visits, all worker counts, both seeds,
+  fractional boundaries, ASan and UBSan, 720 release executions
+  and 576 cache-placement controls. Four-worker indexed C gained
+  5.83% across 60 pairs. Prepared SQL is unchanged.
+- COMPOSITION / GAP. Measure whether the 100 packed native scans per
+  seed justify an adaptive range-count index in SQL. Preserve the
+  native-only path, invalidation and arbitrary SQL numeric values.
+  Remaining UPDATE copies and general production gates stay open.

@@ -117,7 +117,7 @@ static void load_requests(FILE *file) {
             r->amount = bounded(next(&cursor, " \n"), 100, 500000);
             r->date = date_field(&cursor);
         } else if (i >= LEVEL) {
-            r->threshold = bounded(next(&cursor, " \n"), 20, 50);
+            r->threshold = bounded(next(&cursor, " \n"), MIN_STOCK_THRESHOLD, MAX_STOCK_THRESHOLD);
         } else if (i >= DELIVERY) {
             r->carrier = bounded(next(&cursor, " \n"), 1, 10);
             r->date = date_field(&cursor);
