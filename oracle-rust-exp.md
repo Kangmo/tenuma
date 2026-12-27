@@ -1135,3 +1135,17 @@ suppressed and prove rejection with an actual 64 KiB slot.
 - A procedure call written without parentheses failed before entering
   the procedure, obscuring the declaration test. Use pc() to isolate
   OPEN. Track the bare call and quoted scalar behavior separately.
+
+### M39ac2u, 2026-12-28
+
+- A prepared read copied a 408-byte payload at every SELECT, followed
+  by two 160-byte moves outside packed counts. Moving the queue entry
+  and the frame's predicate hid this cost from allocation counters.
+  Borrow the front entry and the offset array during the synchronous
+  JIT call. Drop the completed prefix in place. Verify identity in a
+  native test and count linker-visible copies separately from timing.
+- Check the pinned deque source before selecting a removal method.
+  truncate_front was unstable in this toolchain. Dropping drain(..1)
+  on a nonempty queue runs the entry destructor and advances the head
+  without copying the suffix. Retaining every predicate until worker
+  exit would extend scratch lifetimes.

@@ -5,6 +5,7 @@ use crate::sql::{
 use crate::store::Store;
 
 thread_local! {
+    pub(super) static LAST_SLOTS: std::cell::Cell<*const usize> = const { std::cell::Cell::new(std::ptr::null()) };
     pub(super) static ORDER_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static STREAM_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -107,7 +108,7 @@ fn unordered_projection_streams_full_and_indexed_hits_without_positions() {
     ] {
         let query = format!("select id,priority from jobs where {condition}");
         let parsed = parse_batch(&[&query], 1).unwrap();
-        let plan = super::Plan::bind(&parsed[0], &store).unwrap();
+        let mut plan = super::Plan::bind(&parsed[0], &store).unwrap();
         let mut rows = Vec::new();
         let mut selected = Vec::new();
         VISITS.set(0);
@@ -121,7 +122,7 @@ fn unordered_projection_streams_full_and_indexed_hits_without_positions() {
             "{condition} buffered {} positions",
             selected.len()
         );
-        let plan = super::Plan::bind(&parsed[0], &store).unwrap();
+        let mut plan = super::Plan::bind(&parsed[0], &store).unwrap();
         let mut text = super::ReplyText::default();
         plan.reply_into(&mut store, &mut selected, &mut text)
             .unwrap();
@@ -450,4 +451,26 @@ fn hidden_order_keys_follow_live_rows_without_widening_the_reply() {
         rows[0].lines().nth(1).unwrap(),
         ["ID"; super::MAX_COLUMNS].join(" | ")
     );
+}
+
+#[test]
+fn native_read_uses_the_bound_projection_in_place() {
+    let mut store = jobs();
+    for query in [
+        "select id,priority from jobs where zone=1 and id=4",
+        FIRST,
+    ] {
+        let parsed = parse_batch(&[query], 1).unwrap();
+        let mut plan = super::Plan::bind(&parsed[0], &store).unwrap();
+        let table = store.db.table("jobs").unwrap();
+        let schema = crate::sql::RowCtx::new(&table.cols, &[], &[]);
+        plan.prepare(&schema).unwrap();
+        let slots = plan.slots.as_ptr();
+        LAST_SLOTS.set(std::ptr::null());
+        let mut text = super::ReplyText::new(None);
+        plan.reply_into(&mut store, &mut Vec::new(), &mut text)
+            .unwrap();
+        assert_eq!(text.finish(), reply(4, 2));
+        assert_eq!(LAST_SLOTS.get(), slots, "{query} copied its projection");
+    }
 }

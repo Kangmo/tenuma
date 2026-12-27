@@ -710,3 +710,37 @@ strings and use the current unmetered cost runner for borrowed output.
   Compare the same linked code with input-selectable controls, inspect
   emitted worker bytes and isolate per-table cost before attributing
   the timing change to a specific path. Resolved no.
+
+### I35 — Four-worker variation on CPUs 2–5, M39ac2u
+
+- Run the second seed with four workers on CPUs 2–5, comparing
+  9650a8c and the borrowed read implementation. The 15 paired
+  runs moved −2.69%. Compare all permutations against two identical
+  copies of the old release twice. The corrected executable won
+  3/12 triples with a median −3.79%, while the absolute difference
+  between identical copies was 5.01%. On CPUs 44–47 the paired change
+  was positive in both comparisons.
+- Cause unknown. Isolate worker startup and per-lane execution under
+  the same CPU mask, compare placement and context-switch counts and
+  retain the exact output and final-state checks. Resolved no.
+
+### I36 — Mixed write and formatting controls, M39ac2u
+
+- Compare 9650a8c and the borrowed read release with the 1,024-row
+  unmetered cost driver on CPUs 2 and 44. The mixed INSERT/UPDATE
+  fixture took 1.63% longer with 0/24 wins. Formatting existing
+  results took 12.80% longer with 3/24 wins. The combined text path
+  took 10.92% less time with 24/24 wins. Isolated HISTORY took 2.72%
+  longer (16/64 wins) and remains open.
+- Cause unknown. The write-only case does not run a SELECT and
+  its copy counts stayed unchanged. Isolate the formatting and write
+  sites in the same binary, measure per-table costs and test both
+  link orders before making a causal claim. Resolved no.
+
+### I34 — Throughput recovery in M39ac2u
+
+- Compare the pre-cursor, cursor and borrowed read releases on both
+  seeds in all six orders four times per placement. The new release
+  exceeded f7352eb by 1.21% in 96 matched triples, with 83 wins.
+  Both placements gained. Resolved yes for the performance loss.
+  The exact cause of the earlier 0.93% shift remains uncertain.

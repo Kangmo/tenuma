@@ -2396,3 +2396,16 @@ The procedure still stores the existing Cursor declaration. The
 process test uses the existing isolated directory, waited child exit,
 reconnection deadline, full result strings and generation checks.
 No new buffer access or defect found. I32, I33 and I34 remain open.
+
+### M39ac2u pre-build desk check, 2026-12-28
+
+Followed the SQL worker, direct and typed single-query entry points
+through Plan::run. The queue borrows the front plan exclusively until
+reply_into returns. Rust's VecDeque drain destructor drops the front
+in place without shifting later entries. The selected positions still
+refer to the current table only. The frame reborrows predicate scratch
+and shares immutable offsets and sort keys. MachineCode::run uses a
+synchronous call. No borrowed cell or plan reference escapes it. An
+early packed count or error returns through the same queue cleanup.
+The test records an address only for identity and never dereferences
+a saved pointer.

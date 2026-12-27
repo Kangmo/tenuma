@@ -2065,3 +2065,41 @@ results and times query receipt through consumption and ACK.
 - EXISTS / PARTIAL. I34 tracks a repeatable 0.93% single-worker
   throughput loss in the release comparison. Isolate worker and
   per-table costs separately from the declaration fix.
+
+### M39ac2u — Borrow prepared reads during native execution
+
+- EXISTS / HAVE. Inspected Worker::compile and run, direct Plan,
+  Projection and Frame, PreparedExpr scratch, lookup groups, reply
+  lanes, the C point lookup, the earlier copy probe and table runner.
+  The reference uses the indexed cell directly. The current read
+  helper reserves 592 stack bytes and uses a 416-byte plan stride.
+  The linker probe reports 2,551 copies of 408 bytes in trace A.
+- COMPOSITION / GAP. Require the native projection to see the prepared
+  slot array. Reproduce the address mismatch before the change. Keep
+  the queue element in place until reply completion. Borrow slots,
+  predicate scratch and ordering, preserve error and group lifetime,
+  and release the completed entry without moving its payload.
+- COMPOSITION / GAP. Measure visible copies again, including misses,
+  ordering and sparse index controls. Compare fresh and reused buffers,
+  table groups and full prepared execution with the same prior SQL and
+  checked Clang on both seeds. Check all replies, reads and state,
+  transaction rollback, member kills, mapped I/O and publication.
+  Keep I34 separate unless direct evidence establishes its cause.
+
+#### Gap Registry after M39ac2u
+
+- EXISTS / HAVE. Native read sites use bound offsets and predicate
+  storage in place. Both frozen workloads verified with 61.4–61.5%
+  fewer linker-visible memcpy bytes. The full one-worker comparison
+  recovered the earlier loss under I34.
+- COMPOSITION / HAVE. Existing native kernels, live index probes,
+  reply lanes and transaction rollback passed all checks. Keep the
+  measured release and the independent timing controls together.
+- EXISTS / PARTIAL. Four-worker performance remains sensitive to
+  placement under I35. Address write-only and formatting shifts under
+  I36. I16, I32, I33, physical multi-socket coverage and resource
+  bounds remain open.
+- COMPOSITION / GAP. Investigate the 1,800 prepared UPDATE sites and
+  remaining 216- and 160-byte copies. In the C reference measure the
+  cost of rescanning stock for repeated thresholds after the last
+  write, and evaluate a range-count index built during execution.

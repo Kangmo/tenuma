@@ -690,7 +690,7 @@ fn general_rows(
 }
 
 pub fn execute_select(store: &mut Store, stmt: &Statement) -> String {
-    if let Some(plan) = direct::Plan::bind(stmt, store) {
+    if let Some(mut plan) = direct::Plan::bind(stmt, store) {
         // Match prepared batch projection. Only typed consumers need owned cells.
         let mut text = ReplyText::new(store.reply_limit);
         return match plan.reply_into(store, &mut Vec::new(), &mut text) {

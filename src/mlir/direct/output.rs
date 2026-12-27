@@ -9,7 +9,7 @@ use std::fmt;
 
 pub(super) struct Projection<'a> {
     pub table: &'a Table,
-    pub slots: [usize; MAX_COLUMNS],
+    pub slots: &'a [usize; MAX_COLUMNS],
 }
 
 impl Projection<'_> {

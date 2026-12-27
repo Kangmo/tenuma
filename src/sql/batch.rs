@@ -230,12 +230,15 @@ impl<'a> Worker<'a> {
                     }
                     bindings.reads.push_back(plan);
                     emitter.call(done, move |frame: &mut Frame| {
-                        let plan = frame.bindings.reads.pop_front().unwrap();
+                        let reads = &mut frame.bindings.reads;
+                        let plan = reads.front_mut().expect("bound read");
                         let output = plan.reply_into(
                             frame.store,
                             &mut frame.selected,
                             &mut frame.replies.text,
                         );
+                        // Drop the finished plan in place, including its predicate scratch.
+                        drop(reads.drain(..1));
                         frame.reply(output)
                     });
                 } else if let Statement::Update(_, set, condition) = stmt {

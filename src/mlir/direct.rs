@@ -68,8 +68,8 @@ struct Frame<'a, 'b> {
     projection: Projection<'b>,
     columns: &'b [String],
     positions: crate::store::Positions<'a>,
-    predicate: Predicate,
-    ordering: Option<Box<OrderingPlan>>,
+    predicate: &'b mut Predicate,
+    ordering: Option<&'b OrderingPlan>,
     first_in_order: bool,
     selected: &'a mut Vec<usize>,
     next: usize,
@@ -96,10 +96,12 @@ impl Frame<'_, '_> {
         let index = self.positions.next()?;
         #[cfg(test)]
         tests::VISITS.with(|n| n.set(n.get() + 1));
+        #[cfg(test)]
+        tests::LAST_SLOTS.set(self.projection.slots.as_ptr());
         let table = self.projection.table;
         let mut ctx = RowCtx::new(&table.cols, &table.rows[index], &[]);
         ctx.rownum = index as i64 + 1;
-        let matched = match &mut self.predicate {
+        let matched = match self.predicate {
             Predicate::All => true,
             Predicate::Scalar(p) => p.matches(&ctx),
             Predicate::Bound(p) => p.matches(ctx.vals),
@@ -201,7 +203,7 @@ fn compile(width: usize, ordered: bool) -> Result<MachineCode<Direct>, PlExcepti
 // FETCH. Every output site has a fixed column and separator position.
 fn project_ordered(code: &mut Emitter<Direct>, done: crate::jit_emitter::Label, width: usize) {
     code.call(done, move |frame: &mut Frame| {
-        let order = frame.ordering.as_ref().unwrap();
+        let order = frame.ordering.unwrap();
         super::pipeline::order_rows(
             frame.selected,
             &order.keys,
@@ -399,14 +401,14 @@ impl<'a> Plan<'a> {
         Ok(())
     }
 
-    pub(crate) fn execute(self, store: &mut Store) -> Result<Vec<Vec<Value>>, String> {
+    pub(crate) fn execute(mut self, store: &mut Store) -> Result<Vec<Vec<Value>>, String> {
         let mut rows = Vec::new();
         self.run(store, &mut Vec::new(), Output::Rows(&mut rows))?;
         Ok(rows)
     }
 
     pub(crate) fn reply_into(
-        self,
+        &mut self,
         store: &mut Store,
         selected: &mut Vec<usize>,
         text: &mut ReplyText,
@@ -415,7 +417,7 @@ impl<'a> Plan<'a> {
     }
 
     fn run(
-        self,
+        &mut self,
         store: &mut Store,
         selected: &mut Vec<usize>,
         mut output: Output<'_>,
@@ -435,25 +437,20 @@ impl<'a> Plan<'a> {
                 }
             }
         }
-        let Self {
-            name,
-            probe,
-            slots,
-            width,
-            predicate,
-            ordering,
-            ..
-        } = self;
+        let width = self.width;
+        let ordering = self.ordering.as_deref();
         let ordered = ordering.is_some();
         let code = kernel(width, ordered)?;
         let table = store
             .db
-            .version(name)
+            .version(self.name)
             .ok_or("ORA-00942: bound table missing")?;
-        let mut group = store.lookups.probe_group(table, probe.as_ref());
-        let projection = Projection { table, slots };
+        let mut group = store.lookups.probe_group(table, self.probe.as_ref());
+        let projection = Projection {
+            table,
+            slots: &self.slots,
+        };
         let first_in_order = ordering
-            .as_ref()
             .zip(group.as_mut())
             .is_some_and(|(order, group)| order.first_in_order(&projection, group));
         let hits = group.map(crate::store::ProbeGroup::into_positions);
@@ -463,7 +460,7 @@ impl<'a> Plan<'a> {
             first_in_order,
             columns: self.columns,
             positions,
-            predicate,
+            predicate: &mut self.predicate,
             ordering,
             selected,
             next: 0,

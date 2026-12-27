@@ -5780,3 +5780,229 @@ same release binary. The stored procedure test also killed the server
 after one committed and one uncommitted cursor-driven update. It
 recovered exactly the committed rows and successfully ran and rolled
 back another invocation.
+
+## Borrowed prepared reads, 2026-12-28
+
+The C point lookup reaches a projected field through a checked row
+position. The SQL worker was copying its entire plan before inspecting
+that row. Now the native worker borrows the next plan, including
+its projected offsets, mutable predicate and optional ordering. It
+destroys the completed entry in place before the next statement.
+The projection still reads the current table version, rechecks the
+WHERE clause and writes to the existing reply buffer.
+
+### Copy measurements
+
+Wrapped memcpy, memmove and memset at link time in a separate release
+cost runner. Atomic counters cover the prepared execution interval,
+including cleanup. These figures exclude compiler-inlined moves and
+do not measure all memory traffic. The figures below count memcpy
+only. The ordinary timed executable has no copy counters.
+
+| Seed | Workers | Prior calls | Current calls | Prior bytes | Current bytes | Bytes saved |
+|---|---:|---:|---:|---:|---:|---:|
+| A | 1 | 30,058 | 22,605 | 2,970,266 | 1,145,138 | 1,825,128 |
+| A | 4 | 30,067 | 22,614 | 2,973,098 | 1,147,970 | 1,825,128 |
+| B | 1 | 30,083 | 22,627 | 2,971,050 | 1,145,194 | 1,825,856 |
+| B | 4 | 30,092 | 22,636 | 2,973,882 | 1,148,026 | 1,825,856 |
+
+The 408-byte bucket had one copy per SELECT, 2,551 or 2,552 before
+the change. The total call difference equals those copies plus two
+160-byte copies for each SELECT outside the 100 packed counts. The
+batch read helper's stack reservation fell from 592 to 192 bytes.
+The 1,024-row dense and grouped count controls fell from 13,296 to
+1,648 visible copy bytes for 16 queries. The update-only control
+remained at 10,152 bytes.
+
+### Same workload, same prepared interval
+
+The [19 SQL shapes](tests/benchmark/tpcc/warehouse-sql.md) cover 600
+local TPC-C-style requests on each of two fixed datasets. Prior SQL
+is 9650a8c. The same two Clang 21.1.8 reference executables use -O3,
+native tuning, full LTO and profile feedback. Each series rotates
+prior SQL, current SQL, scan C and indexed C for 15 rounds.
+All 720 executions matched canonical reads and nine final tables.
+SQL also matched all formatted replies.
+
+Rates count in-memory requests/s, including worker launch and join.
+Prepare and execute are separate medians in ms for all 600 requests.
+Only execution contributes to throughput. C projects typed results
+and serializes them after timing. SQL writes the formatted replies
+inside execution. C does not implement SQL rollback or general
+constraints. Neither timed path includes transport or durable commit.
+The CPU column is the first CPU in each contiguous placement.
+
+| Seed | Workers | CPU | Prior SQL | Current SQL | Change | Wins | Prep ms | Execute ms | Scan C | Indexed C | C / SQL |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 273,274 | 277,857 | +1.76% | 11/15 | 22.831 | 2.159 | 223,908 | 1,146,489 | 4.13× |
+| A | 1 | 44 | 277,089 | 279,968 | +0.77% | 14/15 | 22.609 | 2.143 | 227,777 | 1,187,265 | 4.24× |
+| A | 2 | 2 | 376,303 | 377,554 | +1.23% | 10/15 | 16.729 | 1.589 | 298,931 | 1,025,965 | 2.72× |
+| A | 2 | 44 | 376,706 | 378,135 | +0.36% | 9/15 | 16.362 | 1.587 | 305,632 | 1,040,819 | 2.75× |
+| A | 4 | 2 | 587,265 | 588,066 | +2.00% | 8/15 | 12.276 | 1.020 | 277,979 | 734,518 | 1.25× |
+| A | 4 | 44 | 663,813 | 682,025 | +2.61% | 12/15 | 11.553 | 0.880 | 304,234 | 914,771 | 1.34× |
+| B | 1 | 2 | 274,512 | 278,465 | +1.81% | 12/15 | 22.816 | 2.155 | 224,315 | 1,174,715 | 4.22× |
+| B | 1 | 44 | 276,339 | 280,410 | +1.23% | 14/15 | 22.609 | 2.140 | 231,965 | 1,185,855 | 4.23× |
+| B | 2 | 2 | 365,892 | 368,999 | +1.12% | 8/15 | 16.708 | 1.626 | 302,679 | 973,163 | 2.64× |
+| B | 2 | 44 | 369,193 | 376,372 | +1.54% | 13/15 | 16.308 | 1.594 | 329,461 | 1,065,333 | 2.83× |
+| B | 4 | 2 | 572,411 | 563,465 | -2.69% | 5/15 | 13.065 | 1.065 | 279,463 | 729,818 | 1.30× |
+| B | 4 | 44 | 672,996 | 675,966 | +1.20% | 11/15 | 11.535 | 0.888 | 353,476 | 941,255 | 1.39× |
+
+The paired throughput change was +1.16%, with 127 wins in 180 pairs.
+On CPUs 44–47, four workers reached 682,025 and 675,966 requests/s.
+Indexed C led by 1.34× and 1.39×. The scan version trailed prepared
+SQL on all 12 placements. Seed B on CPUs 2–5 had a −2.69% paired change.
+
+### Table groups
+
+Ran all eight groups on one worker with each group first twice at
+each placement and seed. The 128 executions reconstructed reply order
+and matched all replies, reads and final state. The table shows
+median time per group and paired changes over 64 pairs per table.
+
+| Table | Prior µs | Current µs | Time change | Wins |
+|---|---:|---:|---:|---:|
+| STOCK | 542.80 | 531.16 | -2.27% | 47/64 |
+| ITEM | 333.80 | 330.42 | -1.07% | 44/64 |
+| ORDERS | 356.10 | 356.32 | +0.37% | 29/64 |
+| DISTRICT | 92.47 | 89.55 | -2.05% | 51/64 |
+| ORDER_LINE | 399.38 | 396.73 | -0.63% | 43/64 |
+| CUSTOMER | 203.86 | 202.52 | +0.37% | 29/64 |
+| HISTORY | 22.38 | 23.09 | +2.72% | 16/64 |
+| WAREHOUSE | 73.88 | 74.32 | +0.92% | 26/64 |
+
+The STOCK and ITEM groups contain 2,000 point reads in total.
+HISTORY contains only inserts. Its paired time rose 2.72% although
+it bypasses the changed read operation. This remains open.
+
+### Recovery and local client
+
+All 270 debug and 270 optimized tests passed. The separate NUMA and
+publication fault checks passed too. Both builds matched 800 ordered
+result sets, including 15,339 labels, and both releases matched 3,100
+expected count queries across 200 tables. Reopened earlier catalogs
+and checked committed and uncommitted cursor updates after SIGKILL.
+
+Both original warehouse traces passed the ordinary and mapped client
+recovery checks. The narrower 503 ordered SELECTs passed with one,
+two and four workers. Recovery matched all nine tables. Docker tests
+verified open-transaction loss and committed-state recovery on physical
+node 0, then promotion, rejoin, failback and cold recovery in a guest
+with one container per virtual NUMA node. Guest resets covered open,
+staged and acknowledged work on new and reused slots.
+
+The existing client timing test compared a reused socket buffer and a
+shared connection on two CPU pairs. The smallest reply stayed inline.
+
+| Bytes | Socket µs | Shared session µs | Paired time change | Shared wins |
+|---:|---:|---:|---:|---:|
+| 3,020 | 24.72 | 25.06 | +1.30% | 8/32 |
+| 96,052 | 50.39 | 34.45 | -31.30% | 32/32 |
+| 384,149 | 123.72 | 57.42 | -53.49% | 32/32 |
+| 1,536,533 | 419.13 | 145.02 | -65.44% | 32/32 |
+
+### Controls for timing variation
+
+Used both seeds and all placements with every permutation of two
+identical copies of 9650a8c and the new runner. Each order ran twice.
+All 432 executions passed. Changes compare current throughput with
+the mean of both prior rates in each triple. The copy columns compare
+the identical controls to one another.
+
+| Workers | First CPU | Triples | Copy difference | Absolute difference | Current change | Current wins |
+|---:|---|---:|---:|---:|---:|---:|
+| 1 | 2 | 24 | -0.44% | 0.95% | +1.81% | 24 |
+| 1 | 44 | 24 | -0.89% | 0.99% | +1.61% | 24 |
+| 1 | Both | 48 | -0.65% | 0.99% | +1.69% | 48 |
+| 2 | 2 | 24 | -0.93% | 1.97% | +1.50% | 16 |
+| 2 | 44 | 24 | -0.32% | 0.60% | +0.98% | 19 |
+| 2 | Both | 48 | -0.40% | 1.50% | +1.14% | 35 |
+| 4 | 2 | 24 | +0.38% | 7.91% | -2.52% | 8 |
+| 4 | 44 | 24 | -0.13% | 1.76% | +1.66% | 16 |
+| 4 | Both | 48 | +0.23% | 2.35% | +0.31% | 24 |
+
+One worker won all 48 triples, a paired median gain of 1.69%.
+The four-worker median gain of 0.31% was below the 2.35% median
+absolute difference between identical controls. For seed B on
+CPUs 2–5 the change was −3.79% with only 3/12 wins and 5.01%
+absolute copy variation. This placement showed the same direction
+in the main comparison. The evidence supports a repeatable gain on
+one worker and leaves the overall four-worker effect uncertain.
+
+### Allocation, syscall and focused controls
+
+Each trace still made 1,744 allocation requests and 24 munmap calls
+at one worker. Four workers made 1,773 requests and 90 or 89 system
+calls including thread startup. The 1,024-row count, projection and
+ordinary update loops had no system calls. The two prepared projection
+cases had two munmap calls each. Five analytical smoke queries
+completed without engine errors in 8.089 ms summed medians.
+
+Replayed the unmetered 1,024-row controls in both orders for 24 pairs
+across CPUs 2 and 44. Lower time is better. The mixed reply fixture
+only performs INSERT and UPDATE. It slowed down in every pair.
+Formatting already materialized rows also slowed, even as projecting
+and formatting together became faster. These results do not isolate
+a cause for those changes.
+
+| Control | Prior µs | Current µs | Paired time change | Wins |
+|---|---:|---:|---:|---:|
+| prepared_points | 249.46 | 250.64 | +0.41% | 12/24 |
+| prepared_replies | 1704.99 | 1732.21 | +1.63% | 0/24 |
+| prepared_dense | 16.46 | 16.40 | -1.06% | 14/24 |
+| prepared_groups | 23.80 | 23.52 | -1.30% | 16/24 |
+| count | 1340.55 | 1340.60 | -0.08% | 13/24 |
+| project | 3969.54 | 3908.38 | -1.35% | 22/24 |
+| format | 562.03 | 641.87 | +12.80% | 3/24 |
+| text | 7131.35 | 6365.82 | -10.92% | 24/24 |
+| single_text | 2208.41 | 2178.88 | -1.44% | 21/24 |
+| prepared_project | 793.18 | 784.25 | -0.79% | 15/24 |
+| prepared_reuse | 767.71 | 779.02 | +1.12% | 8/24 |
+| materialize | 20.60 | 21.00 | +0.16% | 11/24 |
+| prepared_first | 492.05 | 495.65 | +0.84% | 7/24 |
+| prepared_update | 616.61 | 615.90 | -0.22% | 14/24 |
+| update_none | 1280.97 | 1284.61 | +0.26% | 9/24 |
+| update_all | 2981.05 | 2983.60 | -0.04% | 12/24 |
+| update_one | 208.93 | 212.24 | +2.35% | 4/24 |
+| update_key | 198.16 | 196.28 | -0.84% | 20/24 |
+
+### One-worker comparison across three releases
+
+Rotated all six orders of f7352eb (before the cursor fix), 9650a8c
+(cursor fix), and the borrowed reads build four times on both seeds
+and both CPU placements. All 288 runs verified. At the median of
+96 triples the cursor build was 0.21% behind f7352eb. Borrowing
+plans was 1.55% ahead of the cursor build (88/96 wins) and 1.21%
+ahead of f7352eb (83/96 wins). Versus f7352eb, CPU 2 gained 1.17%
+and CPU 44 gained 1.26%. This restores the one-worker throughput
+target under I34. The original variation remains unexplained.
+
+### Four workers and shared L3 placement
+
+Used the same eight physical cores in two arrangements. The first
+used two groups of four, each sharing an L3 cache. The second used
+two groups of four, each spanning the same two L3 caches. For CPUs
+4–11, compare 4–7 and 8–11 against 4,5,8,9 and 6,7,10,11. Repeat
+with the same pattern on 40–47. Verified L3 IDs in sysfs and used
+one hardware thread per core. These are CPU masks, without exclusive
+CPU reservations or fixed lane-to-core assignments.
+
+For both seeds, rotate prior SQL, current SQL and indexed C in all
+six orders twice per mask. All 576 executions matched. Each data
+point averages the two placements for a configuration within a seed
+and round. The rates below are the medians of those 24 averages,
+in requests/s. The change is the median of the paired rate ratios.
+
+| Cores | Runner | Shared L3 | Split L3 | Shared gain | Shared wins |
+|---|---|---:|---:|---:|---:|
+| 4–11 | Prior SQL | 662,131 | 596,618 | +9.22% | 24/24 |
+| 4–11 | Current SQL | 670,527 | 593,015 | +12.84% | 21/24 |
+| 4–11 | Indexed C | 931,851 | 736,461 | +26.79% | 24/24 |
+| 40–47 | Prior SQL | 678,261 | 615,195 | +9.81% | 24/24 |
+| 40–47 | Current SQL | 681,929 | 607,156 | +12.13% | 24/24 |
+| 40–47 | Indexed C | 912,618 | 718,015 | +29.30% | 24/24 |
+
+This favors placing four workers on distinct cores that share L3
+on this host. SQL's gain from changing placement exceeds the gain
+from changing plan ownership. Both are separate comparisons. The
+worker placement policy is unchanged. The experiment does not explain
+the entire difference between the two SQL binaries on CPUs 2–5.
