@@ -1836,3 +1836,10 @@ journal lives in the owning worker, and no raw pointer or manual
 memory ordering is involved. Reviewed the ordinary execution path
 and counters separately. The existing unresolved destination and
 derived-name defects I25 and I26 are independent of this change.
+
+Post-commit d1a72a2. Reviewed 42 graph roots. Verified that Drop calls
+Replacement::swap over a Vec prefix (the graph guessed Buckets::len),
+and the worker executes the emitted callbacks through MachineCode::run.
+The two production UPDATE call sites each supply the corresponding
+table and journal. The direct test callers use a fresh journal. Checked
+the live terminal in capture 71. No additional journal defect found.
