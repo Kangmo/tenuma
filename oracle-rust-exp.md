@@ -1188,3 +1188,16 @@ lookup. A cached winner would be unsafe when an earlier order
 becomes pending again. Separate table timings and whole-workload
 timings can diverge. Diagnose both before attributing a change to
 a particular instruction.
+
+### M39ac2y — Moves hidden by the prepared execution API
+
+An owned UPDATE moved from a queue to the callback and its predicate
+moved twice more. Allocation measurements missed all three copies.
+Compare optimized disassembly with separate link-time copy counters.
+Borrow the queued value, run the generated loop and dispose of the
+finished binding in place. Preserve the worker's staged writes.
+The 84% decline in measured memcpy bytes translated to a small rate
+change. A fixed-path repeat with identical controls did not reproduce
+the initial large four-worker slowdown. Isolate each table as well.
+A separate one-row key proof gap was visible only after counting
+the tiny WAREHOUSE group's allocations and varying its text fields.

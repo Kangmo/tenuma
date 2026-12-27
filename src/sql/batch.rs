@@ -256,7 +256,8 @@ impl<'a> Worker<'a> {
                     rules.get_or_insert_with(|| WriteRules::bind(&store.db.tables[table]));
                     bindings.writes.push_back(update);
                     emitter.call(done, move |frame: &mut Frame| {
-                        let update = frame.bindings.writes.pop_front().unwrap();
+                        let writes = &mut frame.bindings.writes;
+                        let update = writes.front_mut().expect("bound update");
                         let rules = frame.bindings.rules[0]
                             .as_ref()
                             .expect("bound update rules");
@@ -267,6 +268,7 @@ impl<'a> Worker<'a> {
                             rules,
                             &mut frame.bindings.assignments,
                         );
+                        drop(writes.drain(..1));
                         frame.affected(Kind::Update, output)
                     });
                 } else if let Some(insert) = Insert::bind(&store.db.tables[table], stmt)? {
@@ -545,6 +547,46 @@ impl<'a> Batch<'a> {
         }
         Ok(result)
     }
+}
+
+#[test]
+fn native_worker_evaluates_update_predicates_in_place() {
+    use super::{mutation::LAST_PREDICATE, run_sql_with};
+
+    let mut store = Store::memory();
+    assert_eq!(
+        run_sql_with("create table t(id int, qty int, prev int)", &mut store),
+        "Table T created"
+    );
+    assert_eq!(
+        run_sql_with("insert into t values(1,24,null),(2,40,5)", &mut store),
+        "2 rows inserted"
+    );
+    let sql = parse_batch(
+        &[
+            "update t set qty=0 where id=10",
+            "update t set qty=qty-3,prev=qty where prev is null",
+            "select qty,prev from t where id=1",
+        ],
+        1,
+    )
+    .unwrap();
+    let mut worker = Worker::compile(&store, &sql, vec![(0, vec![0, 1, 2])], true).unwrap();
+    let update = worker.bindings.writes.back().unwrap();
+    let start = std::ptr::from_ref(update).addr();
+    let binding = start..start + std::mem::size_of_val(update);
+    let mut partition = Partition::default();
+    partition.take(&mut store.db.tables[0], 0);
+    let mut lane = Lane::default();
+    LAST_PREDICATE.set(0);
+    worker.run(&mut partition, &sql, None, &mut lane).unwrap();
+    assert_eq!(lane.get(0), "0 rows updated");
+    assert_eq!(lane.get(1), "1 row updated");
+    assert_eq!(
+        lane.get(2),
+        "1 rows selected.\nQTY | PREV\n21.000000000000000 | 24.000000000000000\n"
+    );
+    assert!(binding.contains(&LAST_PREDICATE.get()), "predicate moved");
 }
 
 #[test]

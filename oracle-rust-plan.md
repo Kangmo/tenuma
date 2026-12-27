@@ -2198,3 +2198,30 @@ results and times query receipt through consumption and ACK.
   those rows without hiding a reopened order or a changed key.
   Production readiness still requires physical multi-node and
   outstanding feature verification.
+
+### M39ac2y — Borrow prepared updates during native execution
+
+- EXISTS / HAVE. The worker owns all bound UPDATEs until consumed.
+  VecDeque::front_mut and drain already serve SELECT. Keep the same
+  lifetime boundary on success and error. SET slots remain in their
+  existing contiguous buffer. Do not bypass constraints or undo.
+- COMPOSITION / HAVE. Prove in a native worker that the predicate of
+  the second write executes inside its queued binding. Borrow the
+  bound predicate only until the mutation loop returns. DELETE owns
+  its expression locally. Test change, rejection and rollback.
+- COMPOSITION / HAVE. Count out-of-line copies on both inputs and
+  compare the same prepared SQL with the prior release and Clang C
+  using identical traces. Validate table groups, release, durability,
+  client and HA paths before deployment.
+- EXISTS / HAVE. The regression test saw the original binding
+  address. The six UPDATE groups removed 536 bytes per execution.
+  Overall median throughput changed by +0.40%. At four workers
+  the duplicate controls varied more than the observed change.
+- COMPOSITION / GAP. I40. Prove uniqueness against zero other
+  rows at execution time. First exercise one-row snapshots, key
+  edits, NULL and check failures, FK checks, append then collision,
+  rollback and bound plans. Repeat the 912-allocation control.
+- EXISTS / GAP. I38–I39. Attribute residual group timing changes
+  including read-only ITEM without changing the workload. Physical
+  multi-node, full compatibility and production qualification remain
+  open. Keep preparation outside every execution interval.

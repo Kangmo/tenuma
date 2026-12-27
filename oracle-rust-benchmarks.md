@@ -6324,3 +6324,162 @@ made 90 and 89 system calls including startup and teardown.
 The 1,024-row count, projection and update probes each reported
 zero system calls in the isolated operation. The five-query local
 analytical smoke run completed without engine errors.
+
+## Prepared UPDATE copies, 2026-12-28
+
+[New Order and Payment statements 5–9](tests/benchmark/tpcc/warehouse-sql.md#sql-5)
+and [Delivery statements 15–17](tests/benchmark/tpcc/warehouse-sql.md#sql-15)
+execute 1,800 updates per trace. The indexed C reference writes to
+known cells. The SQL worker can avoid copying its prepared plans
+while still checking each proposed value and recording undo.
+
+Disassembly of the optimized 0f2b598 executable showed one 216-byte
+copy from the worker queue, then two 160-byte predicate copies
+inside Update::execute. The new worker borrows the first binding,
+passes a mutable reference to the native mutation frame and
+discards the binding in place after execution. All three calls
+disappeared from the two functions. The SET expressions still
+read the pre-update row. No generated SQL text changed.
+
+### Copy counts
+
+In a separate diagnostic executable, wrap memcpy, memmove and
+memset at link time. Enable counters only around execution of an
+already prepared batch. These counts exclude inlined loads and
+stores. They measure calls to the wrapped routines, not DRAM traffic.
+
+| Seed | Workers | Prior memcpy calls | Current calls | Prior bytes | Current bytes |
+|---|---:|---:|---:|---:|---:|
+| A | 1 | 22,605 | 17,205 | 1,145,138 | 180,338 |
+| B | 1 | 22,627 | 17,227 | 1,145,194 | 180,394 |
+| A | 4 | 22,614 | 17,214 | 1,147,970 | 183,170 |
+| B | 4 | 22,636 | 17,236 | 1,148,026 | 183,226 |
+
+Each run removed 5,400 calls and 964,800 bytes (84.0–84.3%).
+The memmove, memset and zeroed allocation totals stayed the same.
+
+### Whole trace throughput
+
+Rotate 0f2b598, current prepared SQL, scan C and indexed C using
+the same saved inputs. Both C modes use the optimized Clang build
+from 74ace02 with native tuning, full LTO, PGO and pthreads.
+Each local TPC-C-style trace has 600 requests in five phases.
+Time execution, including worker startup and join, with preparation
+outside the interval. C produces typed results. SQL includes
+constraint checks, undo and reply formatting. The test excludes
+durable publication and client I/O. All 720 executions matched
+the expected reads and nine final tables. SQL also checked the
+complete replies. These rates measure requests per second.
+
+Each row shows 15 rotations. CPU is the start of the affinity mask.
+The percentage is the median paired change, which can differ from
+the ratio of the two medians. Preparation and execution are in ms.
+
+| Seed | Workers | CPU | Prior SQL | Current SQL | Change | Wins | SQL prep | SQL exec | Scan C | Indexed C | C/SQL |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 279,285 | 284,409 | +1.75% | 14/15 | 22.730 | 2.110 | 229,009 | 1,359,139 | 4.78× |
+| A | 1 | 44 | 282,698 | 284,906 | +0.53% | 13/15 | 22.632 | 2.106 | 225,479 | 1,372,498 | 4.82× |
+| A | 2 | 2 | 381,684 | 383,088 | +0.66% | 9/15 | 16.630 | 1.566 | 315,502 | 1,094,703 | 2.86× |
+| A | 2 | 44 | 380,704 | 382,386 | +0.23% | 8/15 | 16.447 | 1.569 | 305,842 | 1,088,694 | 2.85× |
+| A | 4 | 2 | 562,340 | 576,613 | +1.09% | 8/15 | 12.257 | 1.041 | 268,017 | 766,235 | 1.33× |
+| A | 4 | 44 | 680,409 | 693,948 | +0.28% | 9/15 | 11.557 | 0.865 | 339,933 | 1,018,809 | 1.47× |
+| B | 1 | 2 | 282,478 | 284,639 | +0.58% | 10/15 | 22.649 | 2.108 | 225,568 | 1,375,115 | 4.83× |
+| B | 1 | 44 | 285,031 | 286,521 | +0.30% | 10/15 | 22.492 | 2.094 | 225,892 | 1,374,548 | 4.80× |
+| B | 2 | 2 | 376,293 | 376,236 | -0.02% | 7/15 | 16.628 | 1.595 | 330,427 | 1,078,828 | 2.87× |
+| B | 2 | 44 | 381,448 | 382,208 | +0.39% | 8/15 | 16.370 | 1.570 | 310,711 | 1,134,954 | 2.97× |
+| B | 4 | 2 | 641,825 | 583,484 | -9.90% | 6/15 | 12.252 | 1.028 | 262,249 | 757,445 | 1.30× |
+| B | 4 | 44 | 682,901 | 656,294 | -3.48% | 4/15 | 11.433 | 0.914 | 347,879 | 985,218 | 1.50× |
+
+Median paired throughput changed by +0.40% (106 wins in 180
+comparisons). In another 432 executions, rotate all six orders
+of two copies of 0f2b598 and the new build. Against the mean of
+those two controls, the median change was +0.87%, +0.27% and
++0.06% at one, two and four workers, winning 36, 32 and 24 of
+48 triples. The median absolute differences *between controls*
+were 0.77%, 1.30% and 3.90%.
+
+Trace B slowed on both four-worker masks in the first comparison.
+Repeated it with a single executable path, rotating the same three
+binaries through all six orders eight times per mask (288 runs).
+The earlier large declines did not repeat. The results do not
+establish a four-worker throughput improvement.
+
+| CPUs | Control 1 req/s | Control 2 req/s | New req/s | Median absolute control difference | New vs mean | Wins |
+|---|---:|---:|---:|---:|---:|---:|
+| 2–5 | 582,048 | 581,582 | 582,190 | 3.15% | +0.37% | 26/48 |
+| 44–47 | 675,142 | 674,784 | 670,325 | 2.80% | −0.85% | 21/48 |
+
+### Isolated groups
+
+Each single-worker process verified every reply and the final state
+after executing eight groups. Rotate the first group, seed, CPU and
+release with the same executable path. Times are median µs across
+96 triples. Changes and wins compare elapsed time with 0f2b598.
+
+| Group | 55973cf | 0f2b598 | Current | Time change | Wins |
+|---|---:|---:|---:|---:|---:|
+| STOCK | 487.64 | 509.12 | 491.98 | -3.47% | 94/96 |
+| ITEM | 321.62 | 321.05 | 327.77 | +2.52% | 18/96 |
+| ORDERS | 340.95 | 318.72 | 318.29 | -0.04% | 50/96 |
+| DISTRICT | 88.53 | 93.00 | 89.11 | -4.94% | 86/96 |
+| ORDER_LINE | 400.19 | 400.84 | 401.89 | +0.71% | 35/96 |
+| CUSTOMER | 200.77 | 204.84 | 202.37 | -0.92% | 60/96 |
+| HISTORY | 23.62 | 22.24 | 21.95 | -2.03% | 68/96 |
+| WAREHOUSE | 73.73 | 79.01 | 73.94 | -6.50% | 89/96 |
+
+The isolated copy counters fell by exactly 536 bytes per UPDATE
+in all six affected groups. That is 536,000 bytes for STOCK,
+160,800 for DISTRICT, 107,200 for CUSTOMER and 53,600 each for
+ORDERS, ORDER_LINE and WAREHOUSE. No change for ITEM or HISTORY.
+Each group had identical allocation, reallocation and free counts
+and allocation bytes across versions on both seeds. The read-only
+ITEM slowdown also appeared in the two-version control (+2.91%).
+Six functions on its execution path had identical instruction
+sequences after masking branch destinations and RIP-relative
+displacements. Some addresses changed. This does not establish
+the reason for the timing difference.
+
+### Warehouse allocation diagnostic
+
+The 100 Payment updates on WAREHOUSE still made 912 allocations
+in isolation on each seed. The one-row table falls below the
+64-row threshold for a single-column index. Without evidence of a
+distinct key, the current path stages an entire candidate row.
+
+To isolate this cost on trace A, replace the six unrelated text
+fields with NULL in a scratch fixture and restore them one at a
+time. With the primary key, allocations rose from 312 to 912 in
+steps of 100. Restoring the 50 bytes of strings per row increased
+total allocation by exactly 5,000 bytes. In a separate control
+using only NOT NULL on the same key column, the count stayed at
+12 for all seven variants. Both controls checked all replies and
+final values against the corresponding inputs. No diagnostic
+fixture was used in the timing comparison. A singleton has no
+other row with which to collide. Any future shortcut must retain
+required-column checks, references, CHECK rules and undo.
+
+### Correctness and recovery
+
+The native worker regression test checked two statements and the
+address of the predicate used by the second. It failed on the old
+worker after the correct replies and passed on the revised worker.
+The live fixture read the original quantity into a second column,
+rejected an invalid key, restored a savepoint and rolled back a
+filtered DELETE. Debug and release each passed 276 tests, 864
+ordered NULL cases and 800 ordered result sets.
+
+On the single physical node, the Docker writer saw job 1 privately
+while a second client still saw job 32. SIGKILL and cold restart
+returned job 32 at generation 4. Both inputs recovered all nine
+tables and every reply via the socket and mapped transports. Two
+virtual nodes, each with its own Docker member, passed active kill,
+promotion, rejoin, failback and cold restart. The host does not
+provide a second physical node.
+
+Guest resets verified balances and ledger state through open, staged
+and acknowledged writes, including reused slots. The five-query
+analytical smoke run completed without engine errors. Full-trace
+allocation counts and bytes matched 0f2b598. The single-worker
+interval made 24 munmap calls per trace. Four workers made 89
+system calls per trace, including startup and teardown. The
+isolated 1,024-row UPDATE probes made none.

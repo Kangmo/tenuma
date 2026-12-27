@@ -2,6 +2,8 @@
 
 Each of the two frozen traces contains 600 requests. Trace A executes 4,851 SQL statements and trace B executes 4,852. The additional statement in B reads the lines of a matching order. This is a local TPC-C-style workload. The SQL below shows the first occurrence of each shape in trace A, with its actual literals. The examples include writes and come from different requests. Use the full trace for replay.
 
+The native worker uses prepared UPDATEs in place for **[5–9](#sql-5)** and **[15–17](#sql-15)**. These eight statements account for 1,800 executions per trace.
+
 The pending-order optimization covers **[SQL 14](#sql-14)**. The range-count optimization covers **[SQL 19](#sql-19)**. The earlier sorting work covers **12, 13 and 14**. The separate smaller-reply test omits only the first selected column in those three statements. The timed Clang comparison keeps all output columns.
 
 | # | Operation | SQL | Trace A | Trace B |

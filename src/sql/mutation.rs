@@ -10,6 +10,7 @@ pub(super) type Assignment = (usize, PreparedExpr);
 
 #[cfg(test)]
 thread_local! {
+    pub(super) static LAST_PREDICATE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static MUTATION_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -17,7 +18,7 @@ struct Mutation;
 struct Frame<'a, 'b> {
     db: &'a crate::store::Db,
     table: &'a Table,
-    predicate: Option<PreparedExpr>,
+    predicate: Option<&'a mut PreparedExpr>,
     positions: Positions<'a>,
     columns: &'b [usize],
     rows: Option<&'b [Vec<Expr>]>,
@@ -153,8 +154,12 @@ impl<'a> Frame<'a, '_> {
     fn matching_row(&mut self, index: usize) -> Option<RowCtx<'a, 'a>> {
         let row = RowCtx::new(&self.table.cols, &self.table.rows[index], &[]);
         self.predicate
-            .as_mut()
-            .is_none_or(|expr| expr.matches(&row))
+            .as_deref_mut()
+            .is_none_or(|expr| {
+                #[cfg(test)]
+                LAST_PREDICATE.set(std::ptr::from_ref::<PreparedExpr>(expr).addr());
+                expr.matches(&row)
+            })
             .then_some(row)
     }
 
@@ -328,7 +333,7 @@ pub(super) fn update(
         &mut bound,
         PreparedExpr::new,
     )
-    .and_then(|update| update.execute(store, &mut Undo::default(), &rules, &mut bound))
+    .and_then(|mut update| update.execute(store, &mut Undo::default(), &rules, &mut bound))
     .map_or_else(|error| error, |count| Kind::Update.reply(count))
 }
 
@@ -377,7 +382,7 @@ impl Update {
     }
 
     pub(super) fn execute(
-        self,
+        &mut self,
         store: &mut Store,
         undo: &mut Undo,
         rules: &WriteRules,
@@ -385,13 +390,8 @@ impl Update {
     ) -> Result<usize, String> {
         let replacements = &mut undo.changes;
         let start = replacements.len();
-        let Self {
-            slot,
-            probe,
-            predicate,
-            assignment_range,
-        } = self;
-        let assignments = &mut bound[assignment_range];
+        let slot = self.slot;
+        let assignments = &mut bound[self.assignment_range.clone()];
         let target = &store.db.tables[slot];
         let mut pending_keys = Vec::new();
         // The current version remains exclusively borrowed until publication.
@@ -402,7 +402,7 @@ impl Update {
         if !rules.keys.is_empty()
             && !store
                 .lookups
-                .probe(target, probe.as_ref())
+                .probe(target, self.probe.as_ref())
                 .is_some_and(|hits| hits.len() == 0)
         {
             for key in &rules.keys {
@@ -421,10 +421,10 @@ impl Update {
         let width = assignments.len();
         let use_cells = width != 0 && pending_keys.is_empty() && !rules.needs_row(target);
         let changed = {
-            let hits = store.lookups.probe(target, probe.as_ref());
+            let hits = store.lookups.probe(target, self.probe.as_ref());
             let positions = positions(target.rows.len(), hits);
             let mut frame = Frame::new(&store.db, target, positions, rules);
-            frame.predicate = predicate;
+            frame.predicate = self.predicate.as_mut();
             frame.assignments = assignments;
             frame.pending_keys = pending_keys;
             if use_cells {
@@ -456,8 +456,9 @@ pub(super) fn delete(store: &mut Store, name: &str, condition: Option<&Expr>) ->
     if let Some(target) = store.db.table(name) {
         let positions = positions(target.rows.len(), None);
         let rules = WriteRules::default();
+        let mut predicate = condition.map(PreparedExpr::new);
         let mut frame = Frame::new(&store.db, target, positions, &rules);
-        frame.predicate = condition.map(PreparedExpr::new);
+        frame.predicate = predicate.as_mut();
         if let Err(e) = frame.execute(Kind::Delete) {
             return e;
         }

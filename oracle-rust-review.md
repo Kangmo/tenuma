@@ -2525,3 +2525,34 @@ without invoking later terms, and a negative status retains its
 exception. No operand outlives its owning code and there is no
 new raw memory access. No new correctness issue found. I38 remains
 open for the separate table timings.
+
+### M39ac2y — Pre-commit trace of prepared UPDATE ownership
+
+- In src/sql/batch.rs each emitted UPDATE callback matches one
+  pushed binding in statement order, including across table groups.
+  Worker::run transfers the queues into its local frame, preserving
+  their allocation. Each call holds the mutable front entry and
+  disjoint assignment buffer while borrowing the current table's
+  rules. The call returns an owned result before the one-entry drain
+  and affected-row reply. No borrowed result escapes. If a reply
+  fails, partition publication remains false. Unused plans and
+  assignments are still owned by the worker frame.
+- In src/sql/mutation.rs the standalone UPDATE callback owns its
+  binding. Both callers borrow the same range of SET expressions
+  established at bind time. Copying a pair of range endpoints does
+  not move the expressions. Probe and key checks use the live
+  version before holding the position slice. Frame::matching_row
+  reborrows the predicate for one call. A missing predicate keeps
+  every row. Each SET reads the original values. Replacements are
+  applied only after the generated mutation loop returns success.
+- DELETE holds its expression locally through scanning. Native errors
+  exit before row removal. INSERT keeps an empty predicate. The test
+  observes only integer addresses on the same thread. No raw pointer
+  is dereferenced, no production instrumentation or unsafe access
+  was added, and no reply length, persistence or wire format changed.
+- Reproduction on the prior code reached the address assertion
+  after all functional checks passed. The revised test passed in
+  debug. The measured CLI returned identical expected results for
+  all six mutations, including duplicate rejection and rollback.
+  No new correctness defect identified. I38–I40 cover remaining
+  performance questions.

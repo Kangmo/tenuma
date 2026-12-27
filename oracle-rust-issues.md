@@ -782,3 +782,33 @@ strings and use the current unmetered cost runner for borrowed output.
 - Cause unknown. Recheck both link orders, split key construction
   from update and cleanup, and compare counters within a single
   executable before assigning a cause. Resolved no.
+
+### I38 — Follow-up in M39ac2y
+
+- Across 96 triples, elapsed time fell versus 0f2b598 for STOCK,
+  DISTRICT, CUSTOMER and WAREHOUSE by 3.47%, 4.94%, 0.92% and
+  6.50%. Against 55973cf the changes were +1.15%, +0.97%, +0.70%
+  and −0.01%. Observed 536 fewer copied bytes on each UPDATE.
+  This does not explain all differences across builds. Resolved no.
+
+### I39 — Isolated ITEM time, M39ac2y
+
+- Reproduce with the 1,000 ITEM reads from the frozen input, varying
+  seed, starting table and CPU. Elapsed time rose 2.91% in the
+  paired run and 2.52% against 0f2b598 in the three-way comparison.
+- Cause unknown. Allocations and memcpy totals matched. The SELECT
+  callback, candidate, run, matches, probe_group and lookup_index
+  instructions matched after normalizing targets and relative data
+  addresses. Check instruction placement and formatting separately
+  with a common binary before attributing the effect. Resolved no.
+
+### I40 — Single-row UPDATE staging, M39ac2y
+
+- Run the WAREHOUSE group with its primary key and one row.
+  The group allocates 912 times for 100 updates. Substituting a
+  NOT NULL constraint in a diagnostic copy leaves 12 allocations.
+- The numeric key index skips small tables, forcing a candidate
+  row clone even when there is no other row. Six unchanged strings
+  account for 600 of the extra allocations. Prove uniqueness by
+  cardinality under the current version borrow, keep required and
+  row-level checks and exercise rollback and table growth. Resolved no.
