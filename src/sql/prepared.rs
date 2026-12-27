@@ -20,14 +20,33 @@ pub(crate) struct PreparedExpr {
 enum Binding {
     Local {
         native: Option<Prepared>,
-        ir: expr::Program,
-        code: Option<TypedCode>,
-        bound: bool,
+        typed: LocalCode,
     },
     Shared {
         program: Arc<Parameterized>,
         arguments: Arguments,
     },
+}
+
+// The typed emitter owns its operands after publication. Keeping the
+// source and the executable in separate fields also enlarged every
+// shared site, since both kinds of binding use the same enum.
+enum LocalCode {
+    Pending { ir: expr::Program, bound: bool },
+    Native(TypedCode),
+}
+
+impl LocalCode {
+    fn kernel(&mut self) -> Result<&TypedCode, String> {
+        if let Self::Pending { ir, .. } = self {
+            let code = TypedCode::from_ir(ir).map_err(|e| e.to_ora_string())?;
+            *self = Self::Native(code);
+        }
+        let Self::Native(code) = self else {
+            unreachable!("successful compilation publishes the typed kernel")
+        };
+        Ok(code)
+    }
 }
 
 struct Parameterized {
@@ -50,9 +69,10 @@ impl PreparedExpr {
         Self {
             binding: Binding::Local {
                 native: Prepared::new(expr),
-                ir: expr::lower(expr),
-                code: None,
-                bound: false,
+                typed: LocalCode::Pending {
+                    ir: expr::lower(expr),
+                    bound: false,
+                },
             },
             scratch: Vec::new(),
         }
@@ -60,8 +80,12 @@ impl PreparedExpr {
 
     /// Resolve window and PRIOR operands once while binding the operator.
     pub(crate) fn inputs(&mut self, mut bind: impl FnMut(&Expr) -> Option<usize>) {
-        let Binding::Local { ir, .. } = &mut self.binding else {
-            unreachable!("batch expressions cannot contain window or PRIOR operands")
+        let Binding::Local {
+            typed: LocalCode::Pending { ir, .. },
+            ..
+        } = &mut self.binding
+        else {
+            unreachable!("window and PRIOR inputs must be bound before compilation")
         };
         for instruction in &mut ir.instrs {
             if let Instr::Opaque(e) = instruction {
@@ -78,7 +102,8 @@ impl PreparedExpr {
 
     fn bind_schema(&mut self, row: &RowCtx) {
         if let Binding::Local {
-            ir, bound, native, ..
+            typed: LocalCode::Pending { ir, bound },
+            native,
         } = &mut self.binding
         {
             if !*bound {
@@ -95,8 +120,8 @@ impl PreparedExpr {
     pub(crate) fn prepare(&mut self, schema: &RowCtx) -> Result<(), String> {
         self.bind_schema(schema);
         match &mut self.binding {
-            Binding::Local { ir, code, .. } => {
-                *code = Some(TypedCode::from_ir(ir).map_err(|e| e.to_ora_string())?);
+            Binding::Local { typed, .. } => {
+                typed.kernel()?;
             }
             Binding::Shared { program, .. } => {
                 program.kernel()?;
@@ -108,16 +133,11 @@ impl PreparedExpr {
     pub(crate) fn with_inputs(&mut self, row: &RowCtx, inputs: &[Value]) -> Value {
         self.bind_schema(row);
         let (code, values): (&TypedCode, &[Value]) = match &mut self.binding {
-            Binding::Local {
-                native, ir, code, ..
-            } => {
+            Binding::Local { native, typed } => {
                 if let Some(value) = native.as_mut().and_then(|kernel| kernel.run(row)) {
                     return value;
                 }
-                let code = code.get_or_insert_with(|| {
-                    TypedCode::from_ir(ir).expect("SQL JIT publication failed")
-                });
-                (&*code, inputs)
+                (typed.kernel().expect("SQL JIT publication failed"), inputs)
             }
             Binding::Shared { program, arguments } => {
                 let (values, frame) = arguments.parts();
@@ -137,5 +157,64 @@ impl PreparedExpr {
 
     pub(crate) fn matches(&mut self, row: &RowCtx) -> bool {
         truthy(self.evaluate(row))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sql::ast::Column;
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn assignment_storage_fits_three_cache_lines() {
+        const CACHE_LINE_BYTES: usize = 64;
+        let bytes = size_of::<crate::sql::mutation::Assignment>();
+        assert!(
+            bytes <= 3 * CACHE_LINE_BYTES,
+            "SET operand uses {bytes} bytes"
+        );
+    }
+
+    #[test]
+    fn local_exit_keeps_the_bound_column_and_numeric_entry() {
+        let columns = [Column {
+            name: "V".into(),
+            ..Default::default()
+        }];
+        let schema = RowCtx::new(&columns, &[], &[]);
+        for eager in [false, true] {
+            let mut site = PreparedExpr::new(&Expr::Col("V".into()));
+            if eager {
+                site.prepare(&schema).unwrap();
+            }
+            for _ in 0..2 {
+                for value in [
+                    Value::Float(7.0),
+                    Value::Null,
+                    Value::Text("local".into()),
+                    Value::Int(9_007_199_254_740_993),
+                    Value::Float(11.0),
+                ] {
+                    let row = RowCtx::new(&columns, std::slice::from_ref(&value), &[]);
+                    let actual = site.evaluate(&row);
+                    match (actual, value) {
+                        (Value::Float(a), Value::Float(b)) => assert_eq!(a, b),
+                        (Value::Null, Value::Null) => {}
+                        (Value::Text(a), Value::Text(b)) => assert_eq!(a, b),
+                        (Value::Int(a), Value::Int(b)) => assert_eq!(a, b),
+                        (got, expected) => panic!("got {got:?} for {expected:?}"),
+                    }
+                }
+                assert!(matches!(
+                    site.binding,
+                    Binding::Local {
+                        typed: LocalCode::Native(_),
+                        ..
+                    }
+                ));
+                site.prepare(&schema).unwrap();
+            }
+        }
     }
 }

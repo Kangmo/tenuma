@@ -1962,3 +1962,29 @@ ColumnRef::matches edges against the actual slice method and matches!
 macro. No unchecked address or cross-worker lifetime was introduced.
 The optimization retains prepared expressions until worker exit.
 See I28 for the repeatable single-worker cost.
+
+### M39ac2j — Local expression publication
+
+- PreparedExpr::new builds a private numeric entry when supported
+  and a pending typed program. Analytic window_projection and
+  hierarchical_rows call inputs only on fresh local expressions.
+  Binding substitutes opaque inputs before either execution path.
+  The program binds names to one stable schema on first use.
+- Strict prepare and a lazy numeric exit both use LocalCode::kernel.
+  The fallible call completes before replacing Pending. An error
+  retains the IR, native entry and bound state. Success transfers
+  ownership to TypedCode and future preparations reuse that entry.
+  Checked expression/lower.rs. Compiler::emit clones each instruction.
+  Compiler::step accepts owned static closures. MachineCode retains
+  the operand storage. Dropping the old IR leaves no borrowed pointer.
+- Numeric evaluation remains first even after a typed exit. The
+  bound native variables, scratch stack and mutable argument frame
+  persist across changing row types. The shared template uses the
+  original OnceLock and private per-site arguments. No additional
+  allocation, unsafe operation or cross-thread mutation is required.
+- Inspected direct scan predicates, grouped aggregation, the general
+  pipeline, assignment staging and strict worker binding. They see
+  the same value interface. Changing the enum does not affect stored
+  rows, the wire format or the persistence format. The unit checks
+  compare exact variants and values and exercise both routes to
+  publication. The size limit is specific to the x86-64 build.

@@ -464,3 +464,23 @@ strings and use the current unmetered cost runner for borrowed output.
   lost 0.62% with one worker and 0.74% with four against grouped
   cleanup. No adoption. Separate shared expression ownership and
   argument access from the cost of advancing the iterator.
+- M39ac2j. A 576-run control used identical inputs across all three
+  layouts. One worker improved 0.80% from grouped but still lost
+  1.30% to the original, including losses of 2.36% and 2.61% on B.
+  Four-worker direction varied between the two comparison runs.
+  I28 remains open. The new binding memory reduction is independent
+  of those timing results.
+
+### M39ac2j follow-up on I16 and I27
+
+- I16. Reproduce with paired 1,024-row scans in both relative orders.
+  Cold projections took 4.90% and 4.68% longer, reused projections
+  6.14% and 5.14% longer. The compact binary tests the binding tag
+  twice on shared dispatch. Test binding after dispatch and remeasure
+  before attributing the entire change. Resolved no.
+- I27. Seed B at two and four clients fell to 31.71 and 29.01 mixed
+  requests/s. A separate fsync trace reached 44.56 and 42.57.
+  Sync intervals spanned about three quarters of traced elapsed time.
+  The exact cause of the variation remains unknown. Preserve all
+  durability barriers and collect stage timings on a slow case.
+  Resolved no. All nine independent recovery runs matched.

@@ -957,3 +957,25 @@ suppressed and prove rejection with an actual 64 KiB slot.
   experiment lost at both one and four workers. I28 remains open.
 - Lesson. Check the projected gain in the full prepared interval.
   Per-group timing cannot establish a benefit from moving a drop.
+
+### M39ac2j — Check the whole binding layout
+
+- Symptom. Every shared assignment occupied 208 bytes even though
+  the typed argument object occupied only 88.
+- Cause. A Rust enum must accommodate its largest variant. The local
+  binding held source and machine code together throughout execution.
+- Resolution. Reuse storage for those phases after verifying the
+  emitter takes ownership of its operands. Keep an x86-64 regression
+  bound on the full assignment, including the destination column.
+- Lesson. Inspect the containing type and requested vector bytes
+  before changing the inline literal count or adding an allocation.
+
+### M39ac2j — Complete fixtures and independent probe counters
+
+- The first C replay exited at input.c because the extension-based
+  scratch copy omitted requests. Restored the exact file and compared
+  both input sets. The discarded partial run contributes no timings.
+- The original per-column ORDERS probe shared two slots with the new
+  argument and numeric timers. Removed the redundant timer from both
+  isolated trees. Require disjoint timer ranges, including each
+  timer's event count, before using the diagnostic numbers.

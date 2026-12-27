@@ -1582,3 +1582,35 @@ I23 review and remaining gaps
   with 192 paired executions. It lost at both worker counts. Rejected.
   EXISTS / GAP. Count shared template releases, argument storage and
   lookup costs for the single worker before changing ownership again.
+
+#### M39ac2j — Reduce the size of each bound expression
+
+- EXISTS / HAVE. The numeric kernel owns its variable order and private
+  input frame. Shared templates retain a OnceLock for their typed code.
+  Lowering clones operands into owned machine-code closures. The only
+  external input rewrites are window and PRIOR bindings before evaluation.
+- COMPOSITION / HAVE. Local bindings currently reserve both IR and its
+  compiled replacement. Use mutually exclusive states. Drop local IR
+  only after publication succeeds. Preserve lazy numeric evaluation,
+  strict typed preparation, repeat preparation and typed-to-numeric
+  transitions. No extra per-site allocation. Keep shared cache semantics.
+- Require a SET operand including its column to fit within the byte
+  budget of three 64-byte cache lines on x86-64. Test both preparation
+  orders, text, wide numbers, NULL and retained native operands.
+  Rerun cold and warmed controls, both seeds, old and grouped layouts,
+  optimized C, publication, shared client and recovery checks.
+- M39ac2k EXISTS / GAP. Two 24-pair warmed controls at 1,024 rows
+  showed a 5–6% slowdown in reused projection. The new release's
+  with_inputs disassembly tests the shared tag, jumps to another
+  comparison of the same tag, then reaches the numeric entry. Test
+  dispatching once and binding only in the local branch. Retain strict
+  preparation and both ABIs. Judge the change on balanced row and mixed
+  controls, including complete execution and cleanup.
+- M39ac2j EXISTS / HAVE. Compact width reached 168 bytes, with 8.3–8.4%
+  fewer allocation bytes during binding. Both ABIs passed. Replays
+  checked every output, generation and final table. I16, I27 and I28
+  remain open. Physical multi-node behavior remains unverified.
+- M39ac2l COMPOSITION / GAP. ORDER_LINE still accounts for about 0.3 ms
+  of first-use index construction. Compare the C first_line operation
+  to a run-aware index builder without assuming a fixed line count or
+  moving initial index work outside timed execution.

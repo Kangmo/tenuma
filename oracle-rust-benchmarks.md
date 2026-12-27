@@ -3919,3 +3919,206 @@ order, yielding 384 verified executions across the two configurations.
 The experiment did not recover the single-worker loss. Iterator
 advancement and drop timing changed together. This comparison cannot
 isolate either cost. The release implementation remains unchanged.
+
+## Compact prepared expressions, 2026-12-27
+
+Each frozen seed binds 4,100 SET operands to 13 distinct shared
+programs. The enum still reserves room for the largest variant at
+every site. A local expression used to retain the source instructions
+even after emitting a self-contained typed executable. The two now
+occupy the same space at different times. Numeric execution and
+the typed exit both remain available.
+
+### Allocation bytes during binding
+
+The table shows cumulative bytes requested from the allocator during
+binding, excluding parsing. The allocator call counts stayed constant.
+These totals include other plan storage and vector growth. They do
+not measure peak resident memory. The dedicated 64, 256 and 1,024
+point-update batches still allocate 12 times, never grow their
+vectors and free 41 allocations during execution.
+
+| Seed | Workers | Prior bytes | Bytes | Saved | Reduction | Allocations |
+|---|---:|---:|---:|---:|---:|---:|
+| A | 1 | 7,813,259 | 7,158,059 | 655,200 | 8.39% | 7,587 |
+| A | 4 | 7,627,727 | 6,993,807 | 633,920 | 8.31% | 7,626 |
+| B | 1 | 7,813,515 | 7,158,315 | 655,200 | 8.39% | 7,591 |
+| B | 4 | 7,627,983 | 6,994,063 | 633,920 | 8.31% | 7,630 |
+
+### Prepared comparison against Clang
+
+The same two verified traces each represent 600 mixed requests.
+The previous release used worker storage from 360d349. Both SQL
+executables parse and compile a single-use plan before timing
+execute_into, including cleanup. The C executable uses LLVM Clang,
+-O3, native tuning, full LTO and profile feedback on the same data.
+The CPU column specifies the first CPU in a consecutive set.
+The rates count resident requests/s. This is a local workload
+comparison outside the official TPC-C protocol.
+
+There were 720 checked replays across four implementations, two
+traces, three worker counts and two CPU placements. All SQL results,
+C reads and final tables matched the controls. The median of paired
+changes was +0.37% with 105 wins in 180 pairs. Individual column
+medians need not have the same ordering as the paired changes.
+For example, seed A on CPU 2 had a considerably lower single-worker
+median rate despite the paired change being close to zero.
+
+| Seed | Workers | CPU | Prior SQL | SQL | Paired change | Wins | Prepare ms | Execute ms | Scan C | Indexed C | Indexed / SQL |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 240,615 | 215,722 | +0.03% | 8/15 | 23.956 | 2.781 | 212,776 | 1,075,203 | 4.98× |
+| A | 1 | 44 | 259,102 | 259,168 | +0.03% | 9/15 | 22.324 | 2.315 | 216,927 | 1,188,211 | 4.58× |
+| A | 2 | 2 | 337,262 | 332,740 | -0.77% | 5/15 | 16.675 | 1.803 | 288,605 | 954,352 | 2.87× |
+| A | 2 | 44 | 341,030 | 340,790 | +0.07% | 8/15 | 16.166 | 1.761 | 279,786 | 1,022,653 | 3.00× |
+| A | 4 | 2 | 527,766 | 542,344 | +6.17% | 9/15 | 12.565 | 1.106 | 275,513 | 708,894 | 1.31× |
+| A | 4 | 44 | 627,431 | 638,823 | +1.82% | 8/15 | 11.323 | 0.939 | 313,115 | 937,984 | 1.47× |
+| B | 1 | 2 | 251,349 | 252,030 | +0.50% | 9/15 | 23.062 | 2.381 | 229,994 | 1,172,851 | 4.65× |
+| B | 1 | 44 | 252,526 | 256,446 | +2.03% | 12/15 | 22.446 | 2.340 | 229,460 | 1,182,089 | 4.61× |
+| B | 2 | 2 | 336,530 | 336,553 | +0.89% | 10/15 | 16.386 | 1.783 | 315,559 | 1,056,147 | 3.14× |
+| B | 2 | 44 | 336,583 | 340,012 | +1.02% | 12/15 | 16.191 | 1.765 | 303,733 | 1,047,446 | 3.08× |
+| B | 4 | 2 | 546,028 | 551,195 | -2.28% | 7/15 | 12.309 | 1.089 | 271,251 | 737,286 | 1.34× |
+| B | 4 | 44 | 600,551 | 610,899 | +0.34% | 8/15 | 11.516 | 0.982 | 333,327 | 939,808 | 1.54× |
+
+### Three layouts in balanced order
+
+An independent control included the pre-grouping SQL binary
+(84f44f4), worker-grouped assignments (360d349) and the new compact
+layout. Each cell has 24 comparisons covering all six execution
+orders four times, for 576 verified SQL executions. Each change
+below is the compact version relative to the named control.
+
+| Seed | Workers | CPU | Versus original | Wins | Versus grouped | Wins |
+|---|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | -0.19% | 10/24 | +0.25% | 15/24 |
+| A | 4 | 2 | +2.14% | 15/24 | -2.32% | 8/24 |
+| A | 1 | 44 | +0.24% | 14/24 | +0.36% | 17/24 |
+| A | 4 | 44 | -0.29% | 12/24 | -1.25% | 11/24 |
+| B | 1 | 2 | -2.36% | 5/24 | +1.12% | 20/24 |
+| B | 4 | 2 | +0.15% | 12/24 | -1.34% | 9/24 |
+| B | 1 | 44 | -2.61% | 1/24 | +0.93% | 20/24 |
+| B | 4 | 44 | -3.18% | 6/24 | -0.35% | 11/24 |
+
+The compact version gained 0.80% over grouped storage with one
+worker, winning 72 of 96 pairs. It remained 1.30% behind the
+original, winning 30 of 96. On B the residual loss appeared on
+both CPUs. Four workers lost 1.19% against grouped storage in this
+control after gaining 1.28% in the interleaved C comparison. Against
+the original, four workers lost 0.86% in the balanced control.
+I28 remains open. The consistent benefit here is lower binding
+memory, with no demonstrated overall throughput improvement.
+
+### Single-worker profile
+
+The SET entry, including its destination, fell from 208 to 168 bytes
+on x86-64. The 4,100-element assignment vector shrank from 852,800
+to 688,800 bytes. Numeric frame, typed program and inline arguments
+kept their representations. Counts below are dynamic executions,
+so the same prepared expression can contribute more than once.
+
+These are independent diagnostic builds with 11 samples per case
+on CPU 44. Each build also ran the same checks on CPU 2. Each replay
+verified the results. Times in µs are medians of per-replay totals.
+Timers for argument access, numeric kernel entry, the UPDATE probe
+and all first-use index builds overlap other operations and include
+instrumentation costs. The ORDER_LINE subset belongs to the index
+build total. Worker binding cleanup ran separately without inner timers.
+
+| Seed | Layout | Shared calls | Numeric calls | Inline calls | Literals | Argument µs | Numeric µs | UPDATE probe µs | Index µs | ORDER_LINE µs | Cleanup µs |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | Grouped | 9,220 | 8,620 | 8,000 | 14,060 | 231.1 | 379.6 | 133.5 | 466.3 | 274.8 | 111.2 |
+| A | Compact | 9,220 | 8,620 | 8,000 | 14,060 | 230.6 | 392.7 | 143.4 | 506.9 | 298.8 | 129.1 |
+| B | Grouped | 9,224 | 8,624 | 8,000 | 14,072 | 231.1 | 374.3 | 130.1 | 463.9 | 274.0 | 113.1 |
+| B | Compact | 9,224 | 8,624 | 8,000 | 14,072 | 230.5 | 387.7 | 139.5 | 500.3 | 298.1 | 131.8 |
+
+Both exports contain 11,000 ORDER_LINE rows in 2,200 disjoint runs
+of five. C can locate a line group by position. SQL checks every key,
+counts bucket occupancy and scatters an individual position for each
+line. A general optimization must also preserve interleaved duplicates,
+gaps, ordering, mutation visibility and fallback for sparse keys.
+
+### Warmed controls at 1,024 rows
+
+Two separate 24-pair controls reversed binary order across CPUs 2
+and 44. The values below are paired time changes, so negative values
+mean less elapsed time. All outputs matched.
+
+| Operation | First order | Reversed order |
+|---|---:|---:|
+| Point updates | −3.06% | −2.82% |
+| First projection | +4.90% | +4.68% |
+| Reused projection | +6.14% | +5.14% |
+| Ordered first row | +1.03% | +0.74% |
+| Full-table update | +2.06% | +0.89% |
+
+The released cost-probe binary now checks the shared binding tag
+twice in with_inputs before numeric dispatch. Repeating a scan
+amplifies this cost. The comparison alone cannot establish how
+much of the change comes from the second test.
+
+### Client timing after compacting expressions
+
+The server ran on CPU 2 and the client on CPU 3 or 44. The reader
+used a preallocated socket buffer or consumed a read-only 2 MiB
+mapping in place. In both orders it verified the UTF-8 response
+with CRC32, checking every warmup byte. There were 96 pairs per
+size. Each request time includes client processing and any required
+acknowledgement. Payload access excludes checking the content.
+
+| Bytes | Socket µs | Negotiated µs | Paired change | Wins | Socket payload µs | Negotiated access µs |
+|---:|---:|---:|---:|---:|---:|---:|
+| 6,020 | 33.12 | 31.99 | −0.23% | 52/96 | 4.72 | 4.61 |
+| 96,036 | 72.63 | 61.25 | −13.35% | 96/96 | 18.77 | 0.30 |
+| 384,084 | 205.32 | 173.13 | −17.55% | 95/96 | 67.56 | 0.30 |
+| 1,536,277 | 721.01 | 544.50 | −25.53% | 96/96 | 272.84 | 0.32 |
+
+The smallest reply stayed on the socket. Mapped reads won 287 of
+288 eligible pairs. The shared slot still receives a server-side
+copy of finalized output. These results compare two transports
+on the same release. They do not attribute the latency difference
+to the expression layout.
+
+With 8 MiB slots the post-crash clients verified 4,047,926 and
+4,048,076 bytes of results over each transport. The mapped clients
+received eight socket bytes per batch after setup and used one
+read-only mapping each. The ordinary clients received the same
+payload plus eight bytes. These checks used separate traced runs.
+
+### Independent commits after compacting expressions
+
+One run per seed and client count, each starting from a fresh service
+with a standby. All six runs completed 400 independent write commits
+and 200 reads with zero serialization conflicts. Each recovered
+generation 402 after a kill and matched all nine final tables.
+
+| Seed | Clients | Mixed requests/s | p50 ms | p95 ms | p99 ms |
+|---|---:|---:|---:|---:|---:|
+| A | 1 | 45.57 | 30.27 | 37.97 | 42.38 |
+| A | 2 | 44.02 | 61.29 | 78.03 | 89.14 |
+| A | 4 | 44.98 | 73.94 | 148.67 | 157.45 |
+| B | 1 | 45.26 | 29.82 | 39.20 | 48.09 |
+| B | 2 | 31.71 | 85.78 | 109.96 | 127.32 |
+| B | 4 | 29.01 | 133.98 | 216.40 | 690.51 |
+
+In a separate B run we traced fsync and rename across the service
+processes. Each case had 402 publications. We excluded the first
+two for initialization, leaving 400 measured commits and 4,610
+successful fsync calls per case. Replica time is the union of sync
+intervals within each commit, including replica directories, so
+parallel calls count once. Manifest and root directory synchronization
+follow serially. These times include tracing and cannot be used to
+rank the resident execution paths.
+
+| Clients | Replica s | CURRENT.next s | Root s | Total wall s | In fsync |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 5.037 | 2.606 | 2.566 | 13.218 | 77.2% |
+| 2 | 5.049 | 2.585 | 2.561 | 13.464 | 75.7% |
+| 4 | 5.233 | 2.665 | 2.660 | 14.095 | 74.9% |
+
+The traced B runs recovered the same generation and tables with
+zero conflicts. They reached 45.39, 44.56 and 42.57 requests/s.
+The slow two- and four-client untraced cases did not recur here.
+Their NewOrder, Payment and Delivery phases took longer. The read
+phases together used less than 20 ms in each of those untraced
+cases. The sync share identifies a cost to investigate and does
+not establish the cause of the variation in I27. No durability
+barrier was removed.

@@ -122,3 +122,5 @@ The CLI has usage and startup, a local SQL session (line input, results/errors, 
 - [x] M39ab5c. Check ordinary mode and reject misspelled flags, forced socket fallback, missing descriptor, mapping or header and a truncated result.
 - [x] M39ac2h. Change SET list widths across interleaved tables, misses, spilled constants, typed text and NULLs. Compare ordinary and strict batch results and verify late failures.
 - [x] M39ac2h. Count point-update frees including worker cleanup, check 64/256/1,024 steps, both traces, publication and cold recovery.
+- [x] M39ac2j. Alternate numeric, NULL and typed values before and after strict preparation. Verify standalone, batch, window and PRIOR input use and bounded operand size.
+- [x] M39ac2j. Compare both frozen warehouse traces to the two prior layouts and Clang. Verify client, publication, crash and node gates.
