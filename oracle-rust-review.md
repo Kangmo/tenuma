@@ -2078,3 +2078,16 @@ measured executable.
 - The new test walks missing and valid schemas with the same cache
   entry, separate unbound and shared calls, unavailable and changing
   row numbers and values that require the typed ABI.
+
+### 4afd55f post-commit review, 2026-12-28
+
+Inspected 45 bidirectional graph roots, including the three sql.mod
+entries resolved after the initial index lookup. Checked generated
+closures and generic edges against source. NumericInput::read calls
+slice get on row.vals. It does not read from the reply lane suggested
+by the graph. The only non-test run_bound caller uses Arguments::parts
+and the kernel's checked frame length. The short-frame test passed.
+One-shot evaluation still uses the current schema and no slot vector.
+The new test verifies separate bindings sharing an executable. No new
+correctness defect found. I16 and I27 remain open. Verified that the
+release in capture 79 matched the measured executable.
