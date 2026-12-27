@@ -9,6 +9,8 @@ use crate::sql::{plsql::PlException, PreparedExpr, RowCtx};
 use std::sync::OnceLock;
 
 mod output;
+#[cfg(test)]
+mod tests;
 use super::pipeline::OrderSource;
 use output::{Output, Projection};
 
@@ -23,6 +25,37 @@ struct OrderingPlan {
     first_only: bool,
 }
 
+impl OrderingPlan {
+    // An equality probe supplies table positions in stable source order.
+    // Prove monotonicity on the live version, including unmatched rows.
+    // The direct projection promotes integers to f64, as numeric_key does.
+    fn first_in_order(&self, source: &Projection<'_>, hits: Option<&[usize]>) -> bool {
+        let (true, [(key, ascending, _)], Some(positions)) =
+            (self.first_only, self.keys.as_slice(), hits)
+        else {
+            return false;
+        };
+        let column = source.slots[*key];
+        let mut previous = if *ascending {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        };
+        for &position in positions {
+            let row = &source.table.rows[position];
+            let Some(bits) = row.get(column).and_then(Value::numeric_key) else {
+                return false;
+            };
+            let next = f64::from_bits(bits);
+            if (*ascending && next < previous) || (!*ascending && next > previous) {
+                return false;
+            }
+            previous = next;
+        }
+        true
+    }
+}
+
 struct Direct;
 struct Frame<'a, 'b> {
     projection: Projection<'b>,
@@ -30,6 +63,7 @@ struct Frame<'a, 'b> {
     positions: &'a mut dyn Iterator<Item = usize>,
     predicate: Predicate,
     ordering: Option<Box<OrderingPlan>>,
+    first_in_order: bool,
     selected: &'a mut Vec<usize>,
     next: usize,
     position: usize,
@@ -59,6 +93,8 @@ fn compile(width: usize, ordered: bool) -> Result<MachineCode<Direct>, PlExcepti
         let Some(index) = frame.positions.next() else {
             return Ok(false);
         };
+        #[cfg(test)]
+        tests::VISITS.with(|n| n.set(n.get() + 1));
         let table = frame.projection.table;
         let mut ctx = RowCtx::new(&table.cols, &table.rows[index], &[]);
         ctx.rownum = index as i64 + 1;
@@ -71,6 +107,9 @@ fn compile(width: usize, ordered: bool) -> Result<MachineCode<Direct>, PlExcepti
                 frame.count += 1;
             } else {
                 frame.selected.push(index);
+                if frame.first_in_order {
+                    return Ok(false);
+                }
             }
         }
         Ok(true)
@@ -335,9 +374,14 @@ impl<'a> Plan<'a> {
             .version(name)
             .ok_or("ORA-00942: bound table missing")?;
         let hits = store.lookups.probe(table, probe.as_ref());
+        let projection = Projection { table, slots };
+        let first_in_order = ordering
+            .as_ref()
+            .is_some_and(|order| order.first_in_order(&projection, hits));
         let mut positions = crate::store::positions(table.rows.len(), hits);
         let mut frame = Frame {
-            projection: Projection { table, slots },
+            projection,
+            first_in_order,
             columns: self.columns,
             positions: &mut positions,
             predicate,

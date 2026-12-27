@@ -1071,3 +1071,24 @@ is safe. The unlimited sentinel is above the HA configuration range on
 the supported x86-64 target. Returning text and typed row ownership are
 unchanged. The test counter is thread-local and compiled out of release
 products. No new unsafe code or changed transaction boundary.
+
+### M39y — Ordered equality groups
+
+Reviewed Plan::bind_with, resolve_order, Probe::bind, Projection::field,
+OrderingPlan::first_in_order, Plan::run and the native filter and projection
+loops. The binder rejects WITH TIES, offsets and non-unit limits. Column
+indices are validated against the output width and resolved slots. Probe
+returns positions from the borrowed live table, in source order, only
+for side-effect-free predicates. No order proof outlives the borrow.
+Missing cells, text, NULL, booleans and non-finite numbers keep the
+existing full path. For accepted keys, f64 conversion and equal signed
+zeros agree with the projected comparator. An inversion invalidates
+the proof even when the row might later fail its filter. Equal values
+preserve the first surviving input position.
+
+A match is recorded before returning false to the native loop. That edge
+continues to ranking and projection, including reply limits. No match
+reaches the same projection with zero rows. COUNT and unordered scans
+cannot set the early stop flag. The new test counter lives only in each
+test thread. The one-worker harness runs on that thread. No new memory
+ownership, unchecked offsets, external calls or executable mappings.

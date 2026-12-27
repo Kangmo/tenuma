@@ -482,3 +482,17 @@ every formatting fragment in the embedded API. Select the concrete
 writer before rendering, then reuse the same formatting logic. Test a
 zero-byte allowance separately from an absent allowance and count bytes
 through the exact end of a multibyte result.
+
+### M39y — Pending orders and preparation
+
+A district equality still tested every order for pending status.
+Statement traces showed most of the latency was outside the index build.
+Checking the numeric order of the borrowed group allows a native exit
+after the first match while keeping stable ties. A proof from a prior
+statement would be unsafe after an out-of-order update or append.
+
+A negative literal in the test INSERT made strict preparation return
+ORA-02070 before execution. The parser stores a unary expression and
+the insert binder accepts only literal nodes. The live control and
+regression use priorities 1 and 0, which preserve both inversions.
+I13 tracks support for signed SQL constants separately.

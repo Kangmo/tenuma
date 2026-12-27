@@ -1142,3 +1142,63 @@ paired regression in 12 of 15 pairs. Against c5415f8, before the HA
 budget, the corresponding paired changes were −3.96% and +26.93%.
 The latter still needs work. The isolated formatter does not execute
 a prepared query and does not enter the C comparison.
+
+## Ordered equality groups, 2026-12-27
+
+The indexed C reference keeps a queue of undelivered order positions.
+For SQL, a single-key FETCH FIRST 1 can use the first matching position
+if the current equality group is already in the requested order. This
+proof reads every sort key, including the keys of rows that later fail
+the filter. It saves predicate calls and ranking work. A write can
+change sort order, so every invocation checks its current inputs.
+
+The investigation used a separate instrumented copy of the SQL engine
+and the original replay verifier, with nine single-worker runs per seed
+on CPU 2. The timer around each already bound native statement excludes
+trace output. A nested timer records first index construction. On A the
+100 district lookups spent 40.51 µs building the index and 640.51 µs
+elsewhere within the calls. B used 39.91 µs and 604.09 µs. The first
+ORDER_LINE index took 417.47 µs on A and 404.54 µs on B. These diagnostic
+times include timer overhead and are separate from the comparison.
+
+For the uninstrumented comparison, every SQL statement was bound and
+compiled before execution. Both SQL and the frozen Clang C programs
+include worker launch and join. Each row uses 15 alternating pairs on
+the same dataset, workers and CPU masks as the preceding comparison.
+The change column compares SQL with bd67d3d within each pair. A and B
+each cover 600 mixed operations. See the preceding section for C's
+specialized setup and result differences.
+
+| Seed | Workers | SQL prepare ms | SQL execute ms | Prepared SQL ops/s | C scan ops/s | Indexed C ops/s | Paired SQL change |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 24.040 | 4.867 | 123,283 | 239,799 | 1,193,222 | +8.50% |
+| A | 2 | 18.468 | 3.217 | 186,531 | 298,945 | 1,046,087 | +13.15% |
+| A | 4 | 13.308 | 2.140 | 280,415 | 274,229 | 715,937 | +9.20% |
+| B | 1 | 24.020 | 4.860 | 123,457 | 233,539 | 1,166,832 | +9.30% |
+| B | 2 | 18.812 | 3.558 | 168,641 | 276,464 | 1,032,239 | +14.56% |
+| B | 4 | 14.018 | 2.185 | 274,545 | 284,814 | 701,225 | +13.28% |
+
+SQL won 81 of 90 pairs. Four workers gained 9.20% on A and 13.28% on
+B. Indexed C still achieved 2.55 times the prepared SQL throughput on
+each seed. These are in-memory execution measurements. No commit,
+replication or crash-recovery cost is included.
+
+The separate allocation trace counted 6,750 allocation and growth calls
+for one worker and 6,775 for four. This is four and five fewer than
+the preceding revision. The syscall samples showed 25 and 109 calls
+respectively with no executable publication during execution. Worker
+startup and synchronization vary from run to run.
+
+In 15 paired CPU 2 row probes at 1,024 rows, the unindexed prepared
+first-row query changed by −0.17% elapsed time. The prepared projection
+took 4.79% longer, while standalone materialized formatting took 6.08%
+less time. Those cases do not qualify for the ordered group shortcut.
+The result-formatting work in I12 remains open.
+
+After the change, subtracting the native iterator's unconsumed positions
+gave 2,855 evaluations on A and 2,965 on B, matching the independent
+reconstruction from starting orders, additions and delivered IDs. This
+is down 87.01% and 86.49% from 21,971 and 21,954. The diagnostic median
+time for 100 calls outside index construction fell from 640.51 to 189.12
+µs on A and 604.09 to 169.60 µs on B. Index construction still cost
+40.37 and 39.13 µs.

@@ -539,3 +539,24 @@ the composite layout in reference.c. Preserve table order, version
 invalidation, native predicates and rollback. M40d2 remains open.
 M39z EXISTS / GAP for I12. Isolate the materialized number formatting
 regression independently of the direct prepared projection improvement.
+
+### M39y — First matching row in an ordered equality group
+
+COMPOSITION / PARTIAL. The trace found 21,971 candidate visits for
+100 pending-order requests on A. The C worker keeps a preordered queue.
+Use the existing equality proof for pure predicates, the projection's
+resolved slot and Value::numeric_key for a finite single ORDER BY key.
+Check the current candidate sequence in table order before the native
+loop, without allocating or retaining any proof across writes. Exit the
+native filter loop after the first matching row only for FETCH FIRST 1
+with proven order. Preserve source order on ties. Retain full selection
+and ranking for scans, unproven order, multiple keys and NULLs. Check
+predicate visits, exact results and changed ordering after updates and
+append. Rerun the instrumented timing breakdown, prepared comparison,
+placement, faults and cold recovery.
+
+M39y EXISTS / HAVE for verified native first-match selection. Both
+traces matched the independent winner oracle. M39z GAP covers integer
+formatting in materialized and projected output. M39aa GAP covers
+the measured ORDER_LINE index build and composite candidate cost.
+I13 and the M40d2 resource limits remain open.
