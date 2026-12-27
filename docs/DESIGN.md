@@ -45,4 +45,4 @@ src/
   `encode_parse_roundtrip`) — create/insert/select/update/delete/commit/rollback/persist.
 - Raw TTC client round-trip (`work/test_server.py`): greeting crc_ok, login→ACK, query→
   result packet with the SQL text echoed back.
-- sqlplus interop blocked at greeting checksum (`ORA-12569`) — see `subject-exp.md` #1.
+- sqlplus interop blocked at greeting checksum (`ORA-12569`) — see `oracle-rust-exp.md` #1.

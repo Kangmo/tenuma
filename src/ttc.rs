@@ -1,6 +1,6 @@
 // ttc.rs — Oracle Net (TNS) wire framing for the server.
 //
-// Packet layout — primary-source confirmed 2026-12-23 (see subject-exp.md,
+// Packet layout — primary-source confirmed 2026-12-23 (see oracle-rust-exp.md,
 // "M9 wire format — CONFIRMED"):
 //   [0:2]  total packet length, big-endian, includes this 8-byte header
 //   [2:4]  checksum, big-endian (0 = not used; the sqlplus capture shows 0000)

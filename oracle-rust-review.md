@@ -1,4 +1,4 @@
-# subject-review.md — Mental-trace code review (Oracle DBMS Rust clone)
+# oracle-rust-review.md — Mental-trace code review (Oracle DBMS Rust clone)
 
 Gate order (per `~/projs/AGENTS.md`): trace execution of all modified code, list defects,
 reproduce suspected issues with tests, resolve, update this ledger.
@@ -66,7 +66,7 @@ reproduce suspected issues with tests, resolve, update this ledger.
 - `transaction_rollback`: journal snapshot restore after an uncommitted mutation — green.
 - `encode_parse_roundtrip`: file encode/decode round-trip incl. name extraction — green.
 
-## Remaining known defects (subject-exp.md)
+## Remaining known defects (oracle-rust-exp.md)
 
 - TTC greeting checksum vs sqlplus (ORA-12569) — not yet reproduced; multi-milestone.
 - `extract_sql`/`parse_db` string-content edge cases — open, documented.
@@ -627,7 +627,7 @@ Mental trace:
   (ORA-00900) instead of degrading to `Statement::Empty`.
 - `src/mlir.rs`: MODEL rules apply row-wise to the projected result
   in rule order (documented limitation: no cell-reference RHS).
-- `subject-sql-gaps.md`: audited and updated — every verified-missing
+- `oracle-rust-sql-gaps.md`: audited and updated — every verified-missing
   gap is now implemented/tested; remaining limitations are stated
   inline (MODEL row-wise, CONVERT charset no-op, XMLAGG
   concatenation, ISO-text dates).
@@ -635,15 +635,37 @@ Mental trace:
   Benchmarks re-verified: TPC-H (Q1/Q5/Q6/Q12/Q22) all ok;
   TPC-C 600/600 succeeded.
 
-## Rename: ooo-* -> subject-* (2026-12-27)
+## Rename: ooo-* -> subject-* (2026-12-27, commit `aac8439`) — SUPERSEDED
 
-- Per Larry's instruction, the `ooo` prefix is replaced by `subject`
+- Per Larry's instruction, the `ooo` prefix was replaced by `subject`
   throughout the tracked tree: `git mv` for `ooo-exp`, `ooo-plan`,
   `ooo-req`, `ooo-review`, `ooo-sql-gaps`, `ooo-plsql-gaps`, and
   `history-ooo`; all cross-references updated in `AGENTS.md` (rule 10
-  now points at `subject-review.md` / `subject-issues.md`), `README.md`,
+  then pointed at `subject-review.md` / `subject-issues.md`), `README.md`,
   `docs/DESIGN.md`, `src/net.rs`, `src/ttc.rs`, and the doc headers.
-- Desk-check: `grep -rn ooo` over tracked sources returns nothing;
+- Desk-check: `grep -rn ooo` over tracked sources returned nothing;
   `graphify-out/` (generated) and `work/` (scratch) intentionally
   untouched. No code logic changed (comment-only in `src/`), so the
-  56/56 test suite is unaffected.
+  56/56 test suite was unaffected.
+- Correction (same day): `subject` was still a placeholder. In the
+  parent template `ooo` / `<subject>` stands for the actual project
+  subject; for this repo that is `oracle-rust` (directory and Cargo
+  package name). See the next entry.
+
+## Rename: subject-* -> oracle-rust-* (2026-12-27)
+
+- `git mv` for `subject-exp`, `subject-plan`, `subject-req`,
+  `subject-review`, `subject-sql-gaps`, `subject-plsql-gaps`, and
+  `history-subject`; every `subject-` / `history-subject` reference
+  rewritten to `oracle-rust-` / `history-oracle-rust` in `AGENTS.md`
+  (rule 10 now also states `<subject>` = `oracle-rust`, never the
+  literal words `subject` or `ooo`), `README.md`, `docs/DESIGN.md`,
+  `src/net.rs`, `src/ttc.rs`, `history-oracle-rust.md`, and the doc
+  headers. The bare word `subject` in the UNPIVOT test column alias
+  in `src/sql/mod.rs` is a SQL identifier, not a filename, and was
+  left untouched.
+- Desk-check: `git grep 'subject-'` and `git grep 'ooo'` over tracked
+  sources return nothing (outside this ledger's historical entries);
+  `graphify-out/` (generated) and `work/` (scratch) untouched.
+  Comment/doc-only change — no code logic touched, 56/56 suite
+  unaffected.

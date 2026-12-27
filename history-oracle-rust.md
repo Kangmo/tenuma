@@ -1,10 +1,10 @@
-# oracle-rust history-subject.md — dated worklog (oldest → newest)
+# oracle-rust history-oracle-rust.md — dated worklog (oldest → newest)
 
 ## 2026-12-22 — M0 `5f4e6a7`
 
 Scaffold committed: pure-std `oracle-rust` project (binary `oracle`), CLI, TTC transport,
-auth surface, from-scratch SQL engine (lexer/parser/executor/store), `.gitignore`, `subject-req.md`,
-`subject-plan.md`, 3 tests green. Artifact: Oracle Database 23ai free RPM
+auth surface, from-scratch SQL engine (lexer/parser/executor/store), `.gitignore`, `oracle-rust-req.md`,
+`oracle-rust-plan.md`, 3 tests green. Artifact: Oracle Database 23ai free RPM
 `oracle-database-free-23ai-1.0-1.el9.x86_64.rpm` sha256 `82ef77041a2dba635f11ed08d472f9d8ca8ad41d6e6fcd179445b152e857639c`; main server binary
 `dbhomeFree/bin/oracle` 522 MB, setuid, **not stripped** (symbol-rich). REA set up
 (Node v24.24.0 in `work/node/`); evidence captured in `work/notes/`.
@@ -19,8 +19,8 @@ over the file store with journaling. 4 tests green:
 
 ## 2026-12-22 — M2 `adb6a3f`
 
-Docs + review committed: `docs/DESIGN.md`, `subject-exp.md` (experience + issues ledger),
-`subject-review.md` (mental-trace ledger), updated `subject-plan.md`; added `transaction_rollback`
+Docs + review committed: `docs/DESIGN.md`, `oracle-rust-exp.md` (experience + issues ledger),
+`oracle-rust-review.md` (mental-trace ledger), updated `oracle-rust-plan.md`; added `transaction_rollback`
 and `encode_parse_roundtrip` tests. Review reproduced and fixed two real defects (inverted
 DELETE retain; `Bool(false)` treated as true) plus two decode bugs (table-name extraction,
 group splitter). Raw client round-trip re-verified.
@@ -47,5 +47,5 @@ multiset set ops, scalar functions, real DESCRIBE/SHOW), IR (join-kind-aware
 base rows with NULL-extension, qualified refs, GroupBy op, ORDER BY resolution,
 recursive compound queries), store (DATE tycode 3, parse_col field-consumption
 fix, phantom-group decode fix). 7 defects found and fixed during desk-check and
-the test loop (subject-review.md M10 ledger). 16/16 tests green. Grounded in the
+the test loop (oracle-rust-review.md M10 ledger). 16/16 tests green. Grounded in the
 Oracle 23ai SQL Language Reference (SELECT / Conditions / Set Operators).
