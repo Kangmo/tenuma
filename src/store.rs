@@ -1,11 +1,12 @@
-// store.rs — from-scratch file-backed store with transaction journaling.
+// store.rs — resident tables with optional JSON persistence.
 use crate::sql::ast::*;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Default)]
 pub struct Db {
-    pub tables: Vec<Table>,
+    pub tables: Vec<Arc<Table>>,
     /// Session-scoped view definitions (name, query). Not persisted.
     pub views: Vec<(String, crate::sql::ast::Statement)>,
     /// Session-scoped PL/SQL routines (name, definition). Not persisted.
@@ -18,11 +19,11 @@ pub struct Db {
 
 impl Db {
     /// Follow synonym chains (with a cycle guard) to the real table name.
-    fn resolve_name(&self, name: &str) -> String {
-        let mut current = name.to_string();
+    fn resolve_name<'a>(&'a self, name: &'a str) -> &'a str {
+        let mut current = name;
         for _ in 0..16 {
             match self.synonyms.iter().find(|(alias, _)| alias.eq_ignore_ascii_case(&current)) {
-                Some((_, target)) => current = target.clone(),
+                Some((_, target)) => current = target,
                 None => break,
             }
         }
@@ -30,13 +31,14 @@ impl Db {
     }
     pub fn table(&self, name: &str) -> Option<&Table> {
         let resolved = self.resolve_name(name);
-        self.tables.iter().find(|t| t.name.eq_ignore_ascii_case(&resolved))
+        self.tables.iter().find(|t| t.name.eq_ignore_ascii_case(resolved)).map(Arc::as_ref)
     }
     pub fn table_mut(&mut self, name: &str) -> Option<&mut Table> {
         let resolved = self.resolve_name(name);
-        self.tables.iter_mut().find(|t| t.name.eq_ignore_ascii_case(&resolved))
+        let pos = self.tables.iter().position(|t| t.name.eq_ignore_ascii_case(resolved))?;
+        Some(Arc::make_mut(&mut self.tables[pos]))
     }
-    pub fn add_table(&mut self, t: Table) { self.tables.push(t); }
+    pub fn add_table(&mut self, t: Table) { self.tables.push(Arc::new(t)); }
     pub fn remove_table(&mut self, name: &str) -> bool {
         let before = self.tables.len();
         self.tables.retain(|t| t.name != name);
@@ -45,71 +47,86 @@ impl Db {
     pub fn count(&self) -> usize { self.tables.len() }
 }
 
+#[derive(Default)]
 pub struct Store {
     pub db: Db,
-    pub root: PathBuf,
-    pub journal: Option<String>,
-    /// Savepoints: (name, encoded Db snapshot), oldest first.
-    savepoints: Vec<(String, String)>,
+    /// None means volatile. No path, file access or JSON codec in this mode.
+    pub root: Option<PathBuf>,
+    transaction: Option<Db>,
+    savepoints: Vec<(String, Db)>,
 }
 
 impl Store {
+    pub fn memory() -> Self {
+        Self::default()
+    }
+
     pub fn new(root: impl AsRef<std::path::Path>) -> Self {
         let root = root.as_ref().to_path_buf();
         fs::create_dir_all(&root).ok();
-        Self { db: Db::default(), root, journal: None, savepoints: Vec::new() }
+        Self { root: Some(root), ..Self::default() }
     }
+
     pub fn load(&mut self) {
-        let db_path = self.root.join("db.json");
-        if db_path.exists() {
-            let txt = fs::read_to_string(&db_path).unwrap_or_default();
-            if !txt.trim().is_empty() {
-                if let Ok(db) = parse_db(&txt) { self.db = db; }
-            }
+        let Some(root) = &self.root else { return };
+        if let Ok(txt) = fs::read_to_string(root.join("db.json")) {
+            if let Ok(db) = parse_db(&txt) { self.db = db; }
         }
-        let j_path = self.root.join("journal.json");
-        if let Ok(txt) = fs::read_to_string(&j_path) {
-            if let Ok(j) = parse_journal(&txt) { self.journal = Some(j); }
-        }
+        self.savepoints.clear();
+        self.transaction = fs::read_to_string(root.join("journal.json"))
+            .ok().and_then(|txt| parse_db(&txt).ok());
     }
+
     pub fn save(&self) -> std::io::Result<()> {
-        fs::write(self.root.join("db.json"), encode_db(&self.db))?;
+        if let Some(root) = &self.root {
+            fs::write(root.join("db.json"), encode_db(&self.db))?;
+        }
         Ok(())
     }
+
+    /// Explicit snapshots share tables until the first mutation of each table.
     pub fn begin(&mut self) {
-        if self.journal.is_none() {
-            self.journal = Some(encode_db(&self.db));
+        if self.transaction.is_none() {
+            self.transaction = Some(self.db.clone());
         }
     }
-    pub fn commit(&mut self) -> std::io::Result<()> {
-        self.journal = None;
-        self.save()
+
+    /// SQL validates and stages changes before publication. An autocommitted
+    /// statement needs no before-image. Explicit transactions defer persistence.
+    pub(crate) fn finish_statement(&self) -> std::io::Result<()> {
+        if self.transaction.is_none() { self.save()?; }
+        Ok(())
     }
+
+    pub fn commit(&mut self) -> std::io::Result<()> {
+        self.save()?;
+        self.transaction = None;
+        self.savepoints.clear();
+        Ok(())
+    }
+
     pub fn savepoint(&mut self, name: &str) {
         self.savepoints.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
-        self.savepoints.push((name.to_string(), encode_db(&self.db)));
+        self.savepoints.push((name.to_string(), self.db.clone()));
     }
-    /// Restore the named savepoint (and drop later savepoints). False if unknown.
+
     pub fn rollback_to_savepoint(&mut self, name: &str) -> bool {
-        let pos = self.savepoints.iter().rposition(|(n, _)| n.eq_ignore_ascii_case(name));
-        match pos {
-            Some(i) => {
-                let snap = self.savepoints[i].1.clone();
-                self.savepoints.truncate(i + 1);
-                if let Ok(db) = parse_db(&snap) { self.db = db; }
-                let _ = self.save();
-                true
-            }
-            None => false,
-        }
+        let Some(pos) = self.savepoints.iter().rposition(|(n, _)| n.eq_ignore_ascii_case(name))
+            else { return false };
+        self.db = self.savepoints[pos].1.clone();
+        self.savepoints.truncate(pos + 1);
+        self.finish_statement().is_ok()
     }
+
     pub fn rollback(&mut self) -> std::io::Result<()> {
-        if let Some(snap) = self.journal.take() {
-            self.db = parse_db(&snap).unwrap_or_default();
-            let _ = self.save();
+        if let Some(snapshot) = self.transaction.take() {
+            self.db = snapshot;
+            self.save()?;
         }
+        self.savepoints.clear();
         Ok(())
     }
+
     pub fn mutate(&mut self, f: impl FnOnce(&mut Db)) -> std::io::Result<()> {
         self.begin();
         f(&mut self.db);
@@ -178,10 +195,6 @@ pub fn encode_db(db: &Db) -> String {
     out
 }
 
-fn parse_journal(txt: &str) -> std::io::Result<String> {
-    Ok(txt.trim().to_string())
-}
-
 fn parse_db(txt: &str) -> std::io::Result<Db> {
     let b = txt.as_bytes();
     let mut i = 0usize;
@@ -214,7 +227,7 @@ fn parse_db(txt: &str) -> std::io::Result<Db> {
             i += 1;
         }
         let val = &txt[start..i];
-        if let Ok(t) = decode_table(val) { tables.push(t); }
+        if let Ok(t) = decode_table(val) { tables.push(Arc::new(t)); }
     }
     Ok(Db { tables, views: Vec::new(), routines: Vec::new(), synonyms: Vec::new(), types: Vec::new() })
 }
@@ -365,9 +378,9 @@ mod store_tests {
     use super::*;
     #[test]
     fn encode_parse_roundtrip() {
-        let db = Db { synonyms: Vec::new(), types: Vec::new(), tables: vec![Table { name: "items".into(),
+        let db = Db { synonyms: Vec::new(), types: Vec::new(), tables: vec![Arc::new(Table { name: "items".into(),
             cols: vec![Column { name: "id".into(), ty: ColTy::Int, len: 0, ..Default::default() }, Column { name: "label".into(), ty: ColTy::Text, len: 0, ..Default::default() }],
-            rows: vec![vec![Value::Int(2), Value::Text("BETA".into())]], ..Default::default() }],
+            rows: vec![vec![Value::Int(2), Value::Text("BETA".into())]], ..Default::default() })],
             views: Vec::new(), routines: Vec::new() };
         let enc = encode_db(&db);
         println!("ENC: {}", enc);
@@ -382,26 +395,24 @@ mod store_tests {
 impl Store {
     /// Seed the ORACLE_USERS table (SYS/SYSTEM/SCOTT/OE/HR/APPS) on first run.
     pub fn seed_users(&mut self) {
-        let _ = self.mutate(|db| {
-            if db.table("ORACLE_USERS").is_none() {
-                db.add_table(crate::sql::ast::Table {
-                    name: "ORACLE_USERS".into(),
-                    constraints: Default::default(),
-                    cols: vec![
-                        Column { name: "username".into(), ty: ColTy::Text, len: 0, ..Default::default() },
-                        Column { name: "password".into(), ty: ColTy::Text, len: 0, ..Default::default() },
-                    ],
-                    rows: vec![
-                        vec![Value::Text("SYS".into()), Value::Text("ORACLE".into())],
-                        vec![Value::Text("SYSTEM".into()), Value::Text("SYSTEM".into())],
-                        vec![Value::Text("SCOTT".into()), Value::Text("TIGER".into())],
-                        vec![Value::Text("OE".into()), Value::Text("OE".into())],
-                        vec![Value::Text("HR".into()), Value::Text("HR".into())],
-                        vec![Value::Text("APPS".into()), Value::Text("MANAGER".into())],
-                    ],
-                });
-            }
-        });
-        let _ = self.commit();
+        if self.db.table("ORACLE_USERS").is_none() {
+            self.db.add_table(crate::sql::ast::Table {
+                name: "ORACLE_USERS".into(),
+                constraints: Default::default(),
+                cols: vec![
+                    Column { name: "username".into(), ty: ColTy::Text, len: 0, ..Default::default() },
+                    Column { name: "password".into(), ty: ColTy::Text, len: 0, ..Default::default() },
+                ],
+                rows: vec![
+                    vec![Value::Text("SYS".into()), Value::Text("ORACLE".into())],
+                    vec![Value::Text("SYSTEM".into()), Value::Text("SYSTEM".into())],
+                    vec![Value::Text("SCOTT".into()), Value::Text("TIGER".into())],
+                    vec![Value::Text("OE".into()), Value::Text("OE".into())],
+                    vec![Value::Text("HR".into()), Value::Text("HR".into())],
+                    vec![Value::Text("APPS".into()), Value::Text("MANAGER".into())],
+                ],
+            });
+            let _ = self.finish_statement();
+        }
     }
 }

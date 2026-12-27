@@ -63,3 +63,15 @@ ORA-00900 fallbacks), and doc naming corrected to `oracle-rust-*`.
 56/56 tests green. Then `oracle-rust-req.md` and `oracle-rust-plan.md`
 rewritten to the M17 state, `oracle-rust-issues.md` created (9 open
 issues, I1–I9), and `oracle-rust-handoff.md` written for the CTO.
+
+## 2026-12-27 11:32 KST — Resident database investigation
+- Owner directed work here from ubuntu-maintenance and specified the CTO handoff. Baseline dded94b has two existing untracked benchmark data directories. Preserve them. Run tests and benchmarks in isolated work/resident subdirectories with bounded memory after earlier host OOMs.
+- Read AGENTS, handoff, req, plan, issues summary and experience. Indexed src and traced exec_stmt callers and callees with codebase-memory-mcp. Inspected store.rs, sql/mod.rs, sql/ast.rs, sql/plsql.rs, mlir.rs, native.rs, net.rs, auth.rs, main.rs, both benchmark drivers and work/test_server.py. The current TNS handler only answers CONNECT. The legacy test expects an unsolicited greeting. Reuse run_sql_with in a local stdin session, keep TNS unchanged.
+- CLI rejected --memory. strace of transaction_rollback showed four truncating db.json opens for CREATE, INSERT and rollback. begin serializes all tables, mutate and commit both write. INSERT copies all previous rows per candidate. build_base scans every pair, then execute_ops clones inputs. Started baseline binaries in work/resident/before.
+- Host exposes node 0 and a restricted CPU mask. numactl --membind=0 works. Inspected pinned libc 0.2.192 linux_l4re_shared.rs and x86_64/not_x32.rs, Linux mempolicy.h and sysfs. No NUMA helper in project. Reuse libc and Linux thread policies before allocation, Arc::make_mut for typed table snapshots and existing SQL evaluation. No host settings changes.
+
+## 2026-12-27 11:37 KST — M24 storage and placement gate
+- Red: old server rejected --sql and --memory. Store::memory and Server::memory were absent. New debug gate passed 58 library and 6 integration cases plus the explicit kernel-policy test. Strace with taskset CPUs 1,65 confirmed no database opens or mkdir, unchanged allowed mask, successful bind/interleave, and rejection of node 1 on the host. Existing test directories and untracked benchmark data left alone.
+- Implemented memory by default, explicit -d, local single-session --sql, typed transaction/savepoint snapshots with shared Arc tables and automatic statement completion. Both benchmarks use volatile stores. Policy setup precedes allocations and worker creation. Rechecked req and plan. Existing wire protocol and advanced SQL limitations remain separate.
+- Verified disposable two-node QEMU guest (Ubuntu 7.0.0-56, no network or host disks) with SQL inserting a 1 MiB value. /proc/PID/numa_maps reported 388/385 heap pages interleaved and 769/773 on node 1 under bind with CPU 1. Pinning to CPU 0 rejected node 1 with status 2. Work evidence in work/resident. Capture 1 is the new SQL session.
+- Fresh dded94b baseline in separate directories: TPC-H load 42.332 s, Q5 1946.826 ms, total 2157.864 ms. TPC-C load 8.370 s, 600/600 at 8.17 txn/s. Remaining M25 targets are DML copies, selective scans and equality joins.

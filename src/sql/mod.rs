@@ -49,12 +49,13 @@ impl<'a, 'b> RowCtx<'a, 'b> {
     }
 }
 
+/// Convenience session, isolated to the calling thread. Use run_sql_with
+/// to manage an explicit database or a persistent directory.
 pub fn run_sql(sql: &str) -> String {
-    let toks = crate::sql::lexer::Lexer::new(sql).tokens();
-    let stmt = Parser::new(toks).parse();
-    let mut store = Store::new("work/dbms-data");
-    store.load();
-    exec_stmt(&stmt, &mut store)
+    thread_local! {
+        static SESSION: std::cell::RefCell<Store> = std::cell::RefCell::new(Store::memory());
+    }
+    SESSION.with(|session| run_sql_with(sql, &mut session.borrow_mut()))
 }
 
 pub fn run_sql_with(sql: &str, store: &mut Store) -> String {
@@ -1021,9 +1022,8 @@ fn exec_insert_select(table: &str, cols: &[String], query: &Statement, store: &m
         new_rows.push(full);
     }
     let inserted = new_rows.len();
-    store.begin();
     if let Some(tb) = store.db.table_mut(table) { tb.rows.extend(new_rows); }
-    let _ = store.commit();
+    if let Err(e) = store.finish_statement() { return storage_error(e); }
     format!("{} row{} inserted", inserted, if inserted == 1 { "" } else { "s" })
 }
 
@@ -1141,9 +1141,8 @@ fn exec_merge(merge: &Statement, store: &mut Store) -> String {
             }
         }
     }
-    store.begin();
     if let Some(tb) = store.db.table_mut(target) { tb.rows = new_target_rows; }
-    let _ = store.commit();
+    if let Err(e) = store.finish_statement() { return storage_error(e); }
     let mut parts = Vec::new();
     if updated > 0 { parts.push(format!("{} row{} updated", updated, if updated == 1 { "" } else { "s" })); }
     if inserted > 0 { parts.push(format!("{} row{} inserted", inserted, if inserted == 1 { "" } else { "s" })); }
@@ -1294,9 +1293,8 @@ fn insert_values(store: &mut Store, table: &str, cols: &[String], rows: &[Vec<Ex
         validate_candidate(store, &target, &full, &existing, None)?;
         new_rows.push(full);
     }
-    store.begin();
     if let Some(tb) = store.db.table_mut(table) { tb.rows.extend(new_rows.clone()); }
-    let _ = store.commit();
+    store.finish_statement().map_err(storage_error)?;
     Ok(new_rows)
 }
 
@@ -1365,11 +1363,10 @@ fn exec_insert_multi(first: bool, branches: &[crate::sql::ast::InsertMultiBranch
             if first { break; }
         }
     }
-    store.begin();
     for (name, staged) in &pending {
         if let Some(tb) = store.db.table_mut(name) { tb.rows.extend(staged.iter().cloned()); }
     }
-    let _ = store.commit();
+    if let Err(e) = store.finish_statement() { return storage_error(e); }
     format!("{} row{} inserted", total, if total == 1 { "" } else { "s" })
 }
 
@@ -1410,9 +1407,8 @@ fn exec_update_from(table: &str, assigns: &[(String, Expr)], from_tables: &[Stri
             break;
         }
     }
-    store.begin();
     if let Some(tb) = store.db.table_mut(table) { tb.rows = rows; }
-    let _ = store.commit();
+    if let Err(e) = store.finish_statement() { return storage_error(e); }
     format!("{} row{} updated", updated, if updated == 1 { "" } else { "s" })
 }
 
@@ -1444,34 +1440,37 @@ fn exec_delete_using(table: &str, from_tables: &[String], joins: &[crate::sql::a
         }
         if drop_row { deleted += 1; } else { kept.push(target_row.clone()); }
     }
-    store.begin();
     if let Some(tb) = store.db.table_mut(table) { tb.rows = kept; }
-    let _ = store.commit();
+    if let Err(e) = store.finish_statement() { return storage_error(e); }
     format!("{} row{} deleted", deleted, if deleted == 1 { "" } else { "s" })
+}
+
+fn storage_error(error: std::io::Error) -> String {
+    format!("ORA-01114: error writing database: {error}")
 }
 
 pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
     match stmt {
-        Statement::CreateDatabase(name) => { store.mutate(|db| { db.tables.retain(|t| t.name != *name); }); let _ = store.commit(); "Database created".to_string() }
-        Statement::DropDatabase(name) => { store.mutate(|db| { db.tables.retain(|t| t.name != *name); }); let _ = store.commit(); "Database dropped".to_string() }
+        Statement::CreateDatabase(name) => { store.db.tables.retain(|t| t.name != *name); if let Err(e) = store.finish_statement() { return storage_error(e); } "Database created".to_string() }
+        Statement::DropDatabase(name) => { store.db.tables.retain(|t| t.name != *name); if let Err(e) = store.finish_statement() { return storage_error(e); } "Database dropped".to_string() }
         Statement::CreateTable(name, cols, constraints) => {
             if store.db.table(name).is_some() { return format!("ORA-00955: name is already used by an existing table ({})", name); }
-            store.mutate(|db| { db.add_table(Table { name: name.clone(), cols: cols.clone(), rows: Vec::new(), constraints: constraints.clone() }); });
-            let _ = store.commit();
+            store.db.add_table(Table { name: name.clone(), cols: cols.clone(), rows: Vec::new(), constraints: constraints.clone() });
+            if let Err(e) = store.finish_statement() { return storage_error(e); }
             format!("Table {} created", name)
         }
         Statement::DropTable(name, if_exists) => {
             let t = store.db.table(name).cloned();
             match t {
-                Some(t) => { store.mutate(|db| { db.remove_table(&t.name); }); let _ = store.commit(); format!("{} rows dropped", t.rows.len()) }
+                Some(t) => { store.db.remove_table(&t.name); if let Err(e) = store.finish_statement() { return storage_error(e); } format!("{} rows dropped", t.rows.len()) }
                 None if *if_exists => "Table dropped".to_string(),
                 None => "ORA-00942: table or view does not exist".to_string(),
             }
         }
         Statement::Truncate(name) => {
             if store.db.table(name).is_none() { return format!("ORA-00942: table or view does not exist ({})", name); }
-            store.mutate(|db| { if let Some(tb) = db.table_mut(name) { tb.rows.clear(); } });
-            let _ = store.commit();
+            if let Some(tb) = store.db.table_mut(name) { tb.rows.clear(); }
+            if let Err(e) = store.finish_statement() { return storage_error(e); }
             "Table truncated".to_string()
         }
         Statement::CreateTableAs(name, query) => {
@@ -1489,8 +1488,8 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
                 })).unwrap_or(ColTy::Text);
                 Column { name: c.clone(), ty, len: 0, ..Default::default() }
             }).collect();
-            store.mutate(|db| { db.add_table(Table { name: name.clone(), cols, rows: query_rows, ..Default::default() }); });
-            let _ = store.commit();
+            store.db.add_table(Table { name: name.clone(), cols, rows: query_rows, ..Default::default() });
+            if let Err(e) = store.finish_statement() { return storage_error(e); }
             format!("Table {} created", name)
         }
         Statement::CreateView(name, query) => {
@@ -1511,29 +1510,25 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
         }
         Statement::DropColumn(table, colname) => {
             let mut found = false;
-            store.mutate(|db| {
-                if let Some(tb) = db.table_mut(table) {
-                    if let Some(idx) = tb.cols.iter().position(|c| c.name.eq_ignore_ascii_case(colname)) {
-                        tb.cols.remove(idx);
-                        for row in tb.rows.iter_mut() { if idx < row.len() { row.remove(idx); } }
-                        found = true;
-                    }
+            if let Some(tb) = store.db.table_mut(table) {
+                if let Some(idx) = tb.cols.iter().position(|c| c.name.eq_ignore_ascii_case(colname)) {
+                    tb.cols.remove(idx);
+                    for row in tb.rows.iter_mut() { if idx < row.len() { row.remove(idx); } }
+                    found = true;
                 }
-            });
-            let _ = store.commit();
+            }
+            if let Err(e) = store.finish_statement() { return storage_error(e); }
             if found { "Column dropped".to_string() } else { format!("ORA-00904: invalid identifier: {}", colname) }
         }
         Statement::ModifyColumn(table, colname, ty) => {
             let mut found = false;
-            store.mutate(|db| {
-                if let Some(tb) = db.table_mut(table) {
-                    if let Some(col) = tb.cols.iter_mut().find(|c| c.name.eq_ignore_ascii_case(colname)) {
-                        col.ty = ty.clone();
-                        found = true;
-                    }
+            if let Some(tb) = store.db.table_mut(table) {
+                if let Some(col) = tb.cols.iter_mut().find(|c| c.name.eq_ignore_ascii_case(colname)) {
+                    col.ty = ty.clone();
+                    found = true;
                 }
-            });
-            let _ = store.commit();
+            }
+            if let Err(e) = store.finish_statement() { return storage_error(e); }
             if found { "Column modified".to_string() } else { format!("ORA-00904: invalid identifier: {}", colname) }
         }
         Statement::CreateIndex { name, table, cols, unique } => {
@@ -1542,13 +1537,11 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
                 + if *unique { " UNIQUE" } else { "" }
         }
         Statement::AddColumn(name, cname, ty) => {
-            store.mutate(|db| {
-                if let Some(t) = db.table_mut(name) {
-                    t.cols.push(Column { name: cname.clone(), ty: ty.clone(), len: 0, ..Default::default() });
-                    for r in t.rows.iter_mut() { r.push(Value::Null); }
-                }
-            });
-            let _ = store.commit();
+            if let Some(t) = store.db.table_mut(name) {
+                t.cols.push(Column { name: cname.clone(), ty: ty.clone(), len: 0, ..Default::default() });
+                for r in t.rows.iter_mut() { r.push(Value::Null); }
+            }
+            if let Err(e) = store.finish_statement() { return storage_error(e); }
             "Column added".to_string()
         }
         Statement::Insert(table, cols, rows) => match insert_values(store, table, cols, rows) {
@@ -1592,26 +1585,22 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
         }
         Statement::RenameTable(old_name, new_name) => {
             let mut found = false;
-            store.mutate(|db| {
-                if let Some(table) = db.tables.iter_mut().find(|t| t.name.eq_ignore_ascii_case(old_name)) {
-                    table.name = new_name.clone();
-                    found = true;
-                }
-            });
-            let _ = store.commit();
+            if let Some(table) = store.db.table_mut(old_name) {
+                table.name = new_name.clone();
+                found = true;
+            }
+            if let Err(e) = store.finish_statement() { return storage_error(e); }
             if found { format!("Table {} renamed to {}", old_name, new_name) } else { format!("ORA-00942: table or view does not exist ({})", old_name) }
         }
         Statement::RenameColumn(table_name, old_name, new_name) => {
             let mut found = false;
-            store.mutate(|db| {
-                if let Some(table) = db.tables.iter_mut().find(|t| t.name.eq_ignore_ascii_case(table_name)) {
-                    if let Some(col) = table.cols.iter_mut().find(|c| c.name.eq_ignore_ascii_case(old_name)) {
-                        col.name = new_name.clone();
-                        found = true;
-                    }
+            if let Some(table) = store.db.table_mut(table_name) {
+                if let Some(col) = table.cols.iter_mut().find(|c| c.name.eq_ignore_ascii_case(old_name)) {
+                    col.name = new_name.clone();
+                    found = true;
                 }
-            });
-            let _ = store.commit();
+            }
+            if let Err(e) = store.finish_statement() { return storage_error(e); }
             if found { format!("Column {} renamed to {}", old_name, new_name) } else { format!("ORA-00904: invalid identifier: {}", old_name) }
         }
         Statement::CreateSequence(name, start, increment) => {
@@ -1659,22 +1648,20 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
                     n += 1;
                 }
             }
-            store.begin();
             if let Some(tb) = store.db.table_mut(table) { tb.rows = rows; }
-            let _ = store.commit();
+            if let Err(e) = store.finish_statement() { return storage_error(e); }
             format!("{} row{} updated", n, if n == 1 { "" } else { "s" })
         }
         Statement::Delete(table, cond) => {
             let mut n = 0;
-            store.begin();
             if let Some(tb) = store.db.table_mut(table) {
                 tb.rows.retain(|r| { if matches_condition(cond, r, &tb.cols) { n += 1; false } else { true } });
             }
-            let _ = store.commit();
+            if let Err(e) = store.finish_statement() { return storage_error(e); }
             format!("{} row{} deleted", n, if n == 1 { "" } else { "s" })
         }
-        Statement::Commit => { let _ = store.commit(); "Commit".to_string() }
-        Statement::Rollback => { let _ = store.rollback(); "Rollback".to_string() }
+        Statement::Commit => store.commit().map(|_| "Commit".to_string()).unwrap_or_else(storage_error),
+        Statement::Rollback => store.rollback().map(|_| "Rollback".to_string()).unwrap_or_else(storage_error),
         Statement::Describe(name) => match store.db.table(name) {
             Some(t) => {
                 let mut out = format!("Table {} ({} columns)", t.name, t.cols.len());

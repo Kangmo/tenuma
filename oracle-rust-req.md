@@ -101,3 +101,8 @@ reverse engineer it; build an Oracle DBMS server binary from scratch in Rust.
 - TPC-H (5 queries) and TPC-C (600 transactions) harnesses: all ok,
   see `work/tpch/results.md` / `work/tpcc/results.md`.
 - `sqlplus` interop: blocked at `ORA-12561` — see `oracle-rust-issues.md` I1.
+
+## 2026-12-27 owner priority — resident SQL and NUMA
+- Run the working set in RAM with no database file operations or serialization on the memory path. Retain explicit persistent mode, typed rollback, savepoints and existing SQL/PLSQL behavior.
+- Apply NUMA placement before loading data. Respect allowed CPUs and memory nodes, work on single-node systems, expose actual policy and failures, and exercise the same path in both benchmarks.
+- Optimize the observed write, scan and equality join costs and compare the same deterministic workloads before and after. Do not assume network interoperability or multi-user isolation.

@@ -3,7 +3,7 @@
 // Author: Larry Kim
 //
 // Generates a deterministic, seeded sample of the eight TPC-H tables under
-// work/tpch/data, loads them with CREATE TABLE plus batched multi-row
+// a volatile Store, loads them with CREATE TABLE plus batched multi-row
 // INSERT statements, then runs representative queries (Q1, Q5, Q6, Q12,
 // Q22) with one warm-up pass and three timed passes per query.
 //
@@ -536,9 +536,10 @@ fn main() {
     let commit = engine_commit();
     println!("Engine commit: {}", commit);
 
-    let _ = fs::remove_dir_all("work/tpch/data");
-    let _ = fs::create_dir_all("work/tpch");
-    let mut store = Store::new("work/tpch/data");
+    let policy = std::env::var("ORACLE_NUMA").unwrap_or_else(|_| "auto".into());
+    let placement = oracle_rust::numa::configure(&policy).expect("NUMA placement failed");
+    println!("Volatile in-memory store, NUMA {placement}");
+    let mut store = Store::memory();
     let mut failures: Vec<FailureRecord> = Vec::new();
 
     // Generate the deterministic dataset.
@@ -683,7 +684,7 @@ fn write_results_report(
 ) {
     let mut report = String::new();
     report.push_str("# TPC-H benchmark results\n\n");
-    report.push_str("Author: Larry Kim\n\n");
+    report.push_str("Author: Larry Kim\n\n- Storage: volatile in-memory database.\n");
     report.push_str(&format!("- Engine commit: `{}`\n", commit));
     report.push_str(&format!("- Generation time: {:.3} s\n", generation_elapsed.as_secs_f64()));
     report.push_str(&format!("- Load time: {:.3} s\n", total_load_elapsed.as_secs_f64()));

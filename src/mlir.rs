@@ -782,7 +782,7 @@ pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, 
                         Column { name: c.clone(), ty, len: 0, ..Default::default() }
                     }).collect();
                     store.db.tables.retain(|t| !t.name.eq_ignore_ascii_case(name));
-                    store.db.tables.push(crate::sql::ast::Table { name: name.clone(), cols: dcol_defs, rows: drows, ..Default::default() });
+                    store.db.add_table(crate::sql::ast::Table { name: name.clone(), cols: dcol_defs, rows: drows, ..Default::default() });
                     materialized.push(name.clone());
                 }
                 let where_expr = match where_expr {

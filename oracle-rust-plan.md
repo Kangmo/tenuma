@@ -111,3 +111,14 @@ symbol-rich setuid ELF), REA, and live runs of the reference tools (`sqlplus`,
 | M21 | PL/SQL depth | packages, records/collections, dynamic SQL, parameterized cursors | I7 |
 | M22 | Concurrency | locking, real `FOR UPDATE`, transaction isolation | — |
 | M23 | Join strategies + re-benchmark | hash/merge joins; re-run TPC-H/TPC-C at larger scale | — |
+
+## Resident database priority — Gap Registry, 2026-12-27
+
+| Milestone | Component | Supply | Design and gate |
+|---|---|---|---|
+| M24 storage and entry | COMPOSITION | HAVE | Default RAM Store, explicit -d compatibility, typed Arc table snapshots on explicit begin/savepoint only, local --sql via run_sql_with. Verify no file I/O, restart, errors, rollback, full suite. |
+| M24 NUMA | NEW | HAVE | Linux auto interleave eligible memory nodes, off, explicit interleave and node:N with CPU intersection. Apply before load and benchmark generation. Verify syscall behavior, restricted affinity and two-node guest. |
+| M25 DML | EXISTS | GAP | After M24, validate borrowed existing and staged rows, avoid copying complete tables for sparse updates. Check failed statements and returning rows. |
+| M25 SELECT | COMPOSITION | GAP | After M24, filter borrowed scans, move intermediate data, probe ordered hash buckets on USING/NATURAL with SQL NULL semantics and retain ON fallback. Compare full results and run both adapted harnesses. |
+
+Gate each milestone on isolated bounded tests, interactive CLI and post-commit code review. Previous proposed M18–M22 remain separate. M25 takes up the equality join portion of M23.

@@ -10,7 +10,7 @@ use std::sync::Mutex;
 
 pub struct Server {
     pub port: u16,
-    pub store_root: String,
+    pub store_root: Option<String>,
     pub sid: AtomicU32,
     pub store: std::sync::Arc<Mutex<Store>>,
 }
@@ -18,16 +18,26 @@ pub struct Server {
 impl Server {
     pub fn new(port: u16, store_root: impl Into<String>) -> Self {
         let store_root = store_root.into();
-        let store = std::sync::Arc::new(Mutex::new(Store::new(&store_root)));
-        let mut s = Server { port, store_root: store_root.clone(), sid: AtomicU32::new(1), store };
-        s.store.lock().unwrap().load();
-        s.init_users();
-        s
+        let mut store = Store::new(&store_root);
+        store.load();
+        Self::with_store(port, Some(store_root), store)
     }
+
+    pub fn memory(port: u16) -> Self {
+        Self::with_store(port, None, Store::memory())
+    }
+
+    fn with_store(port: u16, store_root: Option<String>, mut store: Store) -> Self {
+        store.seed_users();
+        Self {
+            port,
+            store_root,
+            sid: AtomicU32::new(1),
+            store: std::sync::Arc::new(Mutex::new(store)),
+        }
+    }
+
     fn next_sid(&self) -> u32 { self.sid.fetch_add(1, Ordering::Relaxed) }
-    fn init_users(&mut self) {
-        let _ = self.store.lock().unwrap().seed_users();
-    }
     pub fn run(&self) {
         let addr = format!("0.0.0.0:{}", self.port);
         let listener = match TcpListener::bind(&addr) {
@@ -213,4 +223,27 @@ pub fn extract_sql(payload: &[u8]) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn resident_server_answers_client_first_connect() {
+        let server = Server::memory(0);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let timeout = Duration::from_secs(3);
+        let mut client = TcpStream::connect_timeout(&listener.local_addr().unwrap(), timeout).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(timeout)).unwrap();
+        client.set_read_timeout(Some(timeout)).unwrap();
+        let worker = std::thread::spawn(move || handle_conn(stream, server.next_sid(), server.store));
+        client.write_all(&encode_tns_packet(TNS_TYPE_CONNECT, 0, b"(SERVICE_NAME=FREE)")).unwrap();
+        let response = read_tns_packet(&mut client).unwrap().unwrap();
+        drop(client);
+        worker.join().unwrap();
+        assert_eq!(response.packet_type, TNS_TYPE_RESPONSE);
+    }
 }

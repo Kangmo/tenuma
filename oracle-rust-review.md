@@ -691,3 +691,6 @@ Mental trace:
   resolved-issues table. `oracle-rust-handoff.md` written for the
   CTO with benchmark caveats stated inline.
 - Docs-only change: no code touched, 56/56 suite unaffected.
+
+## M24 — pre-commit trace
+Traced CLI options → configure → Store/Server construction → seed and inherited connection worker. Verified kernel masks are derived from allowed IDs, syscall lengths in bits versus bytes and rollback of CPU affinity on a failed bind. Traced exec_stmt DDL/DML and PL/SQL callers through finish_statement, table_mut and explicit snapshots. File-backed decoding wraps each table once. No volatile call reaches a codec or filesystem. Checked conflict and invalid-node errors, table aliasing and unchanged-table identity. Existing file format limitations and client-first handshake remain. No new unsafe row access.

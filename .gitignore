@@ -50,3 +50,6 @@ work/generated
 work/generated/**
 work/native_pipeline.c
 work/libnative_pipeline.so
+
+# Local verification runs
+/work/resident/

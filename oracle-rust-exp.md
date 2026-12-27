@@ -239,3 +239,8 @@ control. Next step: trace which CONNECT-processing path sets
 `field_80`/`field_8` for the response handler, or find the pre-ACCEPT
 interaction the client expects. Live `oracle -srvr` capture is a dead end
 (no DB instance configured; `-srvr` exits silently).
+
+## 2026-12-27 M24
+- Four db.json truncations in a three-action rollback probe → mutate and commit both saved, begin always encoded all tables → separate SQL statement completion from explicit typed snapshots → trace file operations and check retained metadata as well as row counts.
+- The historical raw-client script waits for a greeting → the current M9 listener removed this wire format → test CONNECT on loopback, use --sql for real statements → check the current dispatch path before trusting historical handoff claims.
+- The first disposable guest exited at init → BusyBox rejected a relative applet installation path → use /bin/busybox before mounting /proc and /sys → validate boot output before interpreting NUMA results.
