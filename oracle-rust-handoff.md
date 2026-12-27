@@ -13,6 +13,8 @@ The current entry points and deployment commands are in [README.md](README.md). 
 - Use `--backup DIR --to NEW` to copy a committed generation and `--restore BACKUP --to NEW` to create a fresh database. The destination must not exist. See [backup and recovery](README.md#back-up-and-restore-a-committed-generation).
 - Production qualification is open. The HA service trusts local clients, keeps changed tables in full and has a single publication point. See [session and worker limits](README.md#limit-concurrent-ha-work). Host loss, per-query memory budgets, full Oracle compatibility and sustained multi-socket measurements remain open.
 
+- The [Clang comparison](oracle-rust-benchmarks.md#ordered-resident-projection-2026-12-27) uses 600 operations from a single shared warehouse. Four SQL workers reached 58,157 mixed operations/s during execution and 20,212 with preparation. The optimized four-worker C reference reached 892,605 and 859,118 respectively. The reference uses typed requests, specialized indexes and no rollback. The [durable control](oracle-rust-benchmarks.md#durable-batch-correctness-control) verifies all 4,851 replies and cold recovery of the nine tables in a separate run with one workload commit. Independent commit throughput and C parity remain open.
+
 ## Original handoff at bc6a05a
 
 Date: 2026-12-27 · Author: Larry Kim · Repo: `$HOME/projs/oracle-rust`
