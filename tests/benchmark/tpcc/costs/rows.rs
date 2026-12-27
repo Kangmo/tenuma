@@ -116,7 +116,7 @@ fn prepared_replies(size: usize) {
     let mut expected = Vec::with_capacity(size);
     for cycle in 0..size / 4 {
         let id = INITIAL + cycle;
-        statements.push(parse(&format!("insert into probe values({id},1,'new')")));
+        statements.push(parse(&format!("insert into probe values(+{id},-1,'new')")));
         statements.push(parse("update probe set qty=qty+1 where id=0"));
         statements.push(parse("update probe set qty=qty+1 where id=-1"));
         statements.push(parse("update probe set qty=qty+1 where id<5"));
@@ -142,7 +142,8 @@ fn prepared_replies(size: usize) {
             Value::Float(n) => n,
             _ => panic!("expected numeric quantity at {position}"),
         };
-        assert_eq!(qty, (1 + changes * (size / 4)) as f64);
+        let initial_qty = if position < INITIAL { 1.0 } else { -1.0 };
+        assert_eq!(qty, initial_qty + (changes * (size / 4)) as f64);
     }
 }
 

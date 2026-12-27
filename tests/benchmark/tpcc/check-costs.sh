@@ -73,15 +73,16 @@ awk '
 }' "${1:?expected profile log}"
 
 # The two seeded traces have 100 ordered delivery filters and 200 typed
-# assignments. Publication must scale with distinct shapes, not requests.
+# assignments. The signed INSERT probe also completes binding before the
+# execution marker. No executable pages may be published in either run.
 awk '
-/^CALLS (bind|execute) / {
+/^CALLS (bind|execute|prepared_replies) / {
     published = 0
     for (i=3; i<=NF; ++i) {
         split($i, field, "=")
         if (field[1] == "publish") published = field[2]
     }
-    if (($2 == "execute" && published != 0) || ($2 == "bind" && (published < 1 || published > 64))) {
+    if (($2 != "bind" && published != 0) || ($2 == "bind" && (published < 1 || published > 64))) {
         print "unexpected native publication", $0
         failed = 1
     }

@@ -525,3 +525,18 @@ One initial cold-build trace took over 600 µs. The same binary ran near
 400 µs when the host load changed. Alternate both diagnostic binaries
 on a fixed CPU and separate the first build from subsequent calls.
 The predicate savings are substantial. The first build remains costly.
+
+### M39ab — Signed literals and precision
+
+Strict executable preparation rejected even -2 while ordinary inserts
+succeeded. The sign made the value a unary expression. Folding only an
+immediate signed number at the VALUES item boundary retains precedence
+and lets the native insert binder reuse the literal path. Checking the
+live CLI alone missed a different problem. It showed the same rounded
+large number on both builds. Check raw stored integers and zero sign
+bits separately from rendered results. I14 tracks projection loss.
+
+The syscall report recorded signed reply probes but its publication
+assertion only covered the warehouse execution phase. An injected
+publish=1 in a copied 1,024-statement report passed. The assertion now
+checks prepared_replies too. Keep setup markers outside that interval.

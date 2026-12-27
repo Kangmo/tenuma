@@ -1361,3 +1361,68 @@ The initial mixed result remains relevant when the host is busy. The
 C results are also sensitive to placement. The measured four-worker
 rates are for volatile adapted traces and cannot establish published
 TPC-C throughput, replicated commit cost or physical NUMA scaling.
+
+## Signed literals in prepared INSERT, 2026-12-27
+
+M39ab extends the input accepted by strict preparation. It does not
+change the warehouse trace. All 4,851 statements on A and 4,852 on B
+were bound before execution. Each SQL rate below uses 600 mixed
+operations divided by the time in a single call to the prepared plan.
+Preparation has a separate clock. The [execution boundaries](#fully-prepared-execution-2026-12-27)
+are unchanged for SQL and the Clang 21.1.8 PGO binary. Indexed C
+builds its initial indexes before worker launch. SQL charges first-use
+index construction to execution. Exact result checks run afterward.
+
+Each row gives medians of 15 alternating rounds on the original CPU
+masks. Paired changes compare prepared SQL execution against edc472a.
+
+| Seed | Workers | SQL prepare ms | SQL execute ms | Prepared SQL ops/s | C scan ops/s | Indexed C ops/s | Paired SQL change |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 25.503 | 4.742 | 126,527 | 221,866 | 1,092,896 | +0.62% |
+| A | 2 | 22.296 | 3.757 | 159,720 | 255,755 | 800,391 | -0.13% |
+| A | 4 | 16.330 | 2.551 | 235,227 | 235,166 | 692,251 | -2.61% |
+| B | 1 | 24.834 | 4.376 | 137,096 | 233,110 | 1,161,917 | +1.79% |
+| B | 2 | 19.936 | 3.143 | 190,886 | 285,474 | 949,595 | +2.07% |
+| B | 4 | 16.168 | 2.519 | 238,171 | 263,046 | 696,283 | -8.42% |
+
+Separate profiling on A saw 6,754 allocation and growth requests and
+26 system calls on one worker. Four workers used 6,779 requests and
+111 system calls including thread management. No executable pages
+were published inside either execution interval. These counts include
+reply ownership and cleanup. They do not imply a syscall per row.
+
+The prepared reply probe uses a positive sign on each inserted key and
+a negative quantity. At 64, 256 and 1,024 statements it measured 78,
+270 and 1,038 allocations, 8, 10 and 14 growth requests and 5, 5 and 7
+system calls respectively. The individual SQL replies still allocate.
+In contrast, 16 prepared projections allocated 28 buffers and made
+two system calls at every size from 64 to 1,024 rows. Their growth
+requests rose from five to nine. No timing uses allocation or syscall
+instrumentation.
+
+A separate one-worker allocation trace attributed 2,551 requests to
+SELECT headers and 2,300 to affected-row responses. Together these
+accounted for 4,851 of 6,754 requests (71.82%) and 210,173 of 1,589,254
+requested bytes (13.22%). The 48 requests in Update::execute accounted
+for 490,520 bytes, and 18 in lookup_index for 384,288 bytes. These
+counts distinguish frequent small requests from larger growing buffers.
+They do not measure the percentage of time spent in those functions.
+
+After the recovery suite finished, the same two CPU placements as in
+M39aa were interleaved. The four-worker results follow. Worker launch
+through join is included in C execution. Neither rate includes preparation.
+
+| CPUs | Seed | SQL prepare ms | SQL execute ms | Prepared SQL ops/s | C scan ops/s | Indexed C ops/s | Paired SQL change |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 2–5 | A | 13.156 | 1.771 | 338,779 | 265,944 | 709,860 | +0.87% |
+| 2–5 | B | 13.015 | 1.761 | 340,698 | 268,760 | 722,676 | -0.09% |
+| 44–47 | A | 12.342 | 1.755 | 341,959 | 292,505 | 938,154 | +0.48% |
+| 44–47 | B | 12.234 | 1.742 | 344,407 | 334,650 | 965,454 | +1.06% |
+
+SQL won 60 of 90 pairs on the original masks and 66 of 90 on the
+single-cache masks across worker counts. The four-worker changes in
+this repeat were between -0.09% and +1.06%. The initial run was slower
+and had materially different paired changes. There is no consistent
+four-worker speedup attributable to signed literals. The repeated
+indexed C medians were 2.10–2.80 times the prepared SQL rates.
+These are volatile adapted workloads, not audited TPC-C results.

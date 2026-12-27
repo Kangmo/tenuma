@@ -474,3 +474,60 @@ fn malformed_update_target_cannot_publish_an_earlier_cell() {
     assert_eq!(rows[1].len(), 1);
     assert!(result.unwrap_err().starts_with("ORA-00947"));
 }
+
+#[test]
+fn signed_values_are_fully_prepared_without_writes_or_precision_loss() {
+    use oracle_rust::sql::ast::Value;
+    let sql = [
+        "insert into a(v,id) values(-2,-1),(+5,+2),(-0.0,3),(-1.25e+2,4),(-9007199254740993,5)",
+        "insert into b values(-7,+3.5)",
+        "select id,v from a where id<6 order by id",
+        "select id,v from b where id<8 order by id",
+    ];
+    let statements = sql.map(parse);
+    let mut reference = database();
+    let expected = sql.map(|s| run_sql_with(s, &mut reference));
+    for workers in [1, 2] {
+        let mut store = database();
+        drop(Batch::prepare_executable(&mut store, &statements, workers).unwrap());
+        for name in ["a", "b"] {
+            assert_eq!(store.db.table(name).unwrap().rows.len(), 1);
+        }
+        let plan = Batch::prepare_executable(&mut store, &statements, workers).unwrap();
+        assert_eq!(plan.prebound_statements(), statements.len());
+        assert_eq!(plan.execute().unwrap(), expected);
+        let rows = &store.db.table("a").unwrap().rows;
+        assert!(matches!(rows[1][0], Value::Int(-1)));
+        assert!(matches!(rows[1][1], Value::Int(-2)));
+        assert!(matches!(rows[2][1], Value::Int(5)));
+        assert!(matches!(rows[3][1], Value::Float(n) if n.to_bits() == (-0.0f64).to_bits()));
+        assert!(matches!(rows[4][1], Value::Float(-125.0)));
+        assert!(matches!(rows[5][1], Value::Int(-9_007_199_254_740_993)));
+        let other = &store.db.table("b").unwrap().rows;
+        assert!(matches!(other[1][1], Value::Float(3.5)));
+    }
+}
+
+#[test]
+fn signed_inserts_rollback_across_workers_and_keep_arithmetic_unbound() {
+    let statements = [
+        "insert into a values(-7,+2)",
+        "insert into b values(-3,-5),(-3,+6)",
+    ]
+    .map(parse);
+    for workers in [1, 2] {
+        let mut store = database();
+        let error = Batch::prepare_executable(&mut store, &statements, workers)
+            .unwrap()
+            .execute()
+            .unwrap_err();
+        assert!(error.starts_with("ORA-00001"), "{error}");
+        for name in ["a", "b"] {
+            assert_eq!(store.db.table(name).unwrap().rows.len(), 1);
+        }
+        let compound = "insert into a values(7,-(3+2))";
+        assert!(Batch::prepare_executable(&mut store, &[parse(compound)], workers).is_err());
+        assert_eq!(run_sql_with(compound, &mut store), "1 row inserted");
+        assert!(run_sql_with("select v from a where id=7", &mut store).contains("-5."));
+    }
+}

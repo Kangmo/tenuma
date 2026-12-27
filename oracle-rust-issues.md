@@ -193,4 +193,10 @@ I3 and the reload portion of I5 concern the legacy JSON path. The HA service per
 - Reproduce with Batch::prepare_executable on INSERT INTO jobs VALUES(1,64,-2,NULL) after creating four numeric columns. It returns ORA-02070. Ordinary SQL accepts the same row.
 - Cause. The parser represents the sign as a unary operation. Insert::bind requires every value to be Expr::Lit.
 - Proposed solution. Support signed numeric constants with the same checked semantics as the native scalar path, preserving zero sign and boundary behavior. Keep side effects out of preparation.
-- Resolved no. Found in the M39y fixture. Both warehouse traces were fully prebound.
+- Resolved yes in M39ab. VALUES recognizes a single sign on a numeric literal. Verified strict preparation without execution, exact storage, rollback and compound-expression rejection.
+
+## I14 — Adjacent large integers compare equal in SQL (M39ab)
+- Reproduce with CREATE TABLE wide(id number primary key, n number) and INSERT INTO wide VALUES(1,9007199254740992),(2,9007199254740993). SELECT id FROM wide WHERE n=9007199254740993 and UPDATE wide SET n=11 WHERE n=9007199254740993 both hit two rows. A negative pair has the same issue. INSERT RETURNING, SELECT and ORDER BY can lose the distinction too.
+- Cause. The stored signed integers are exact. Both the numeric machine-code frame and direct projection convert them to binary64. A hash candidate collision can therefore survive the residual filter. Mixed typed comparisons also promote integers. The packed count and ordered early exit rely on those conversions.
+- Proposed solution. Route unsafe input conversions through the precompiled typed ABI. Check literals, rebound parameters and row cells. Keep typed comparisons and projections exact. Require a lossless proof before using packed and order shortcuts. Keep candidate keys distinct from comparison semantics.
+- Resolved no. Reproduced on the earlier release and M39ab. Explicit HA rollback restored both rows. Fix before production use with wide integers.

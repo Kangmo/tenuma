@@ -545,13 +545,29 @@ impl Parser {
         Statement::CreateType(name, kind.to_string())
     }
 
+    /// Keep a sign with its numeric literal so INSERT can bind the row
+    /// before execution. Parse the entire item first to preserve precedence.
+    fn values_item(&mut self) -> Expr {
+        let expression = self.condition();
+        let Expr::Un { op, inner } = &expression else {
+            return expression;
+        };
+        let number = match (op.as_str(), inner.as_ref()) {
+            ("+", Expr::Lit(value @ (Value::Int(_) | Value::Float(_)))) => Some(value.clone()),
+            ("-", Expr::Lit(Value::Int(n))) => n.checked_neg().map(Value::Int),
+            ("-", Expr::Lit(Value::Float(n))) => Some(Value::Float(-n)),
+            _ => None,
+        };
+        number.map(Expr::Lit).unwrap_or(expression)
+    }
+
     fn values_list(&mut self) -> Vec<Vec<Expr>> {
         let mut rows = Vec::new();
         loop {
             self.eat_punct('(');
             let mut row = Vec::new();
             if !self.at_punct(')') {
-                loop { row.push(self.condition()); if !self.eat_punct(',') { break; } }
+                loop { row.push(self.values_item()); if !self.eat_punct(',') { break; } }
             }
             self.eat_punct(')');
             rows.push(row);

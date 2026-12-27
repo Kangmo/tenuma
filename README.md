@@ -284,7 +284,14 @@ before returning. Start the execution clock immediately before calling
 `plan.execute()?`. This single-use plan owns its literal inputs and
 borrows the store exclusively. It does not run a warm-up transaction.
 Row access, index construction, constraints, undo and SQL replies remain
-part of execution. The HA client uses the broader batch entry point.
+part of execution. Strict preparation accepts signed numeric literals
+in INSERT VALUES, including decimal exponents. An expression such as
+`-(3+2)` still requires the broader batch entry point used by HA.
+
+**Large integer warning.** Integer storage can preserve values that the
+numeric projection and comparison paths round to the same binary64 value.
+This can make an UPDATE match multiple adjacent keys beyond 2^53. See
+[I14](oracle-rust-issues.md#i14--adjacent-large-integers-compare-equal-in-sql-m39ab).
 
 To use the same execution path on a running HA primary, pass all statements
 to a single client invocation. Create the tables first using the regular

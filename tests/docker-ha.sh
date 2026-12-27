@@ -79,7 +79,7 @@ verify_batch() {
     actual=$(printf '%s\n' 'select v from batch_a where id=1' 'select v from batch_b where id=1' | batch)
     test "$actual" = '1 rows selected.
 V
-7.000000000000000
+-7.000000000000000
 
 1 rows selected.
 V
@@ -90,7 +90,7 @@ primary 0
 verify_masks "$first" "$1"
 printf '%s\n' 'create table batch_a(id int primary key,v int)' \
     'create table batch_b(id int primary key,v int)' | sql
-printf '%s\n' 'insert into batch_a values(1,7)' 'insert into batch_b values(1,4)' | batch
+printf '%s\n' 'insert into batch_a values(1,-7)' 'insert into batch_b values(1,+4)' | batch
 verify_batch
 # A single member must recover using only its local disk, with no standby.
 if test "$#" -eq 1; then

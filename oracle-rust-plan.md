@@ -604,3 +604,25 @@ fell by 90% for order lines and customer lookups. M39ab EXISTS / GAP
 for signed numeric constants in strict prepared INSERT (I13). M39ac
 EXISTS / GAP for cold index construction, temporary coordinate storage
 and reuse after append. M40d2 and production qualification remain open.
+
+### M39ab — Signed numeric constants in VALUES
+
+I13 EXISTS / GAP. Parse the whole item with the existing precedence
+rules. Only a single unary sign on an integer or floating literal can
+become a typed literal. Preserve negative zero and check integer
+negation. Pass compound expressions untouched to their current path.
+Reuse Insert::bind and the native mutation kernel. Neither preparation
+nor dropping a batch may change a row. Compare ordinary and fully
+prepared results, exact stored types, duplicate rollback, one and two
+workers, measured reply costs and both frozen warehouse traces.
+Use the existing recovery and reference checks. Track large integer
+projection precision independently of signed literal storage.
+
+M39ab EXISTS / HAVE for signed numeric VALUES, strict INSERT and
+recovery. I14 EXISTS / GAP for wide integer comparisons, mutations,
+projection and order. Resolve it before M39ac. Candidate hash collisions
+must reach an exact typed comparison. Exercise signed pairs, a shared
+template with changing literal sizes, mixed floats, indexed groups,
+COUNT, FETCH FIRST, rollback and recovered rows. Also retain M39ac
+for construction and append costs, M40d2 for bounded query resources
+and the production qualification gaps.

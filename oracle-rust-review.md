@@ -1135,3 +1135,29 @@ append rebuilds primary hash buckets once and discards the rectangle.
 Subsequent reads still check every conjunct. Unsupported primary data
 discards the index. Snapshots and batch aborts continue to use the table
 version and undo machinery. Weak handles do not retain the source rows.
+
+### M39ab — Typed signed VALUES
+
+Traced VALUES, INSERT and INSERT ALL/FIRST through values_list and
+condition. Only a root unary sign with an immediate numeric literal
+changes. A binary root, nested sign, NULL, string, column, subquery or
+function remains as parsed. Integer negation is checked. A negative
+zero is represented by toggling the sign on the float, without a cast.
+An unrepresentable unsigned token remains subject to the existing lexer
+limit. The parser neither reads the store nor invokes the expression JIT.
+
+Insert::bind still admits only literal rows without defaults. The
+existing column mapper copies the typed number into the target slot.
+The prepared kernel validates the row and earlier candidates before
+publish_inserts. Dropping the plan publishes nothing. A failure in one
+worker discards changes in the other. The tests inspect the actual
+integers separately from SELECT because projected integers currently
+pass through f64 (I14). No new unsafe or unchecked indexing in the
+engine. Test indexing is against the fixed fixture after execution.
+
+Checked the quantity probe through Sample::start and finish and the
+strace summary through the existing publication gate. Only the appended
+rows start at -1. Neither update predicate matches those keys. The
+Docker recovery script verifies the same two signed payloads before
+and after member changes and still checks the open transaction and
+acknowledged commits independently.
