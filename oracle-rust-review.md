@@ -1754,3 +1754,14 @@ one staging entry. Each later row uses the same rules and staged prefix.
 Only the final loop publishes. A duplicate, failed check or NULL on any
 branch returns before publication. No new unsafe code or indexing with
 unvalidated row offsets. The new grammar finding is tracked as I22.
+
+Post-commit review of 71e22a2
+
+Checked 41 graph entry points after reindexing. Resolved graph
+associations for Self::default, map, collect and get against Rust
+source. The scalar expression cache and reply lane are not part of
+the key iterator. Checked every write path through the same validator,
+including the first INSERT ALL row per table, live distinct proof,
+failed lookup, assignment to a key and discarded worker frame. No new
+correctness defect found. The separate I22 target parsing gap can
+silently accept an unknown column before the validator sees it.
