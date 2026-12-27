@@ -2003,3 +2003,17 @@ results and times query receipt through consumption and ACK.
   Keep I16 open for projection timing, including the ordered scan
   control. Address resource budgets, remaining PL/SQL features and
   physical multi-socket qualification before production sign-off.
+
+### M39ac2s1 — Durable statement compatibility
+
+- EXISTS / HAVE. Reproduced failure with the previously measured
+  release and inspected the stored OR01 catalog, storage decoder, Db,
+  AST, PL/SQL substitution, scope materialization and set lowering.
+- COMPOSITION / GAP. Use the 123-byte original catalog as a regression
+  fixture. Confirm decode fails, then require byte-identical re-encoding.
+  Preserve the original Compound layout and all existing enum tags.
+  Place extended result slicing in an appended statement variant.
+- COMPOSITION / GAP. Verify native set ordering, nested limits,
+  transaction classification, procedural substitution, repeated
+  restart and actual previous-release data. Recheck durable service
+  and normal warehouse and client gates on the corrected build.

@@ -665,3 +665,13 @@ strings and use the current unmetered cost runner for borrowed output.
   Parse the standard prefix first, preserve existing programs, and
   check native cursor lifetime, attributes, nested shadowing and
   compound ordering. Resolved no.
+
+### I31 — Compound catalog incompatibility after 08b8e8f
+
+- On cab47a5 create JOBS, insert two rows, define a UNION ALL view
+  and a synonym. Kill the isolated primary. Start 08b8e8f against the
+  same directory. It fails to decode a boolean with value 4.
+- Bincode encodes fields sequentially. Reading three extra fields
+  consumed bytes belonging to the following catalog entries. Restore
+  the original Compound variant. Keep extended result limits in a
+  distinct appended variant and round-trip the old bytes. Resolved no.

@@ -2337,3 +2337,15 @@ compound limit, offset, percentage and tie flag. The public row helper
 still tolerates unknown keys. Native SQL rejects them. Sort and fetch
 share a NULL-aware comparison. The borrowed cutoff is dropped before
 truncation. No new unsafe operation or raw pointer is required.
+
+#### 08b8e8f post-commit audit
+
+Traced 61 roots. Verified both calls to the order executor directly
+where the graph missed method dispatch. Resolved window_projection in
+mlir/analytic.rs. Checked direct and bound access, alias binding,
+ordered group invalidation, stable NULL ordering, typed row width and
+set scope. Capture 86 shows the tested release. The catalog stores Db
+including view and routine syntax trees. This contradicts my initial
+assumption that changing the public AST fields only affected Rust
+callers. A catalog from cab47a5 with a compound view and synonym
+failed to decode at generation 5. I31 blocks upgrade qualification.
