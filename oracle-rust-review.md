@@ -2437,3 +2437,15 @@ delivery changes stock. The scan retains the exact comparison.
 Counters wrap only the test translation unit. Checked worker IDs,
 request positions, phase numbers, sorted thresholds, rejected limits,
 fixture mutations, reads and final table comparisons.
+
+### M39ac2v — 74ace02 post-commit
+
+Verified capture 90 against the raw runs and traced 26 roots. The
+graph omits the pthread callback edge and partially parses the C
+thread-local declaration. Checked the main thread and each worker,
+preprocessor wrappers and shell fixture edits directly. No invalid
+index or additional write after publication found. The test counter
+is atomic, thread-local barrier counts start at zero, and the main
+thread does not use the instrumented stock accessor after the start
+barrier. A future change to multiple independent runs per process
+would need to reset all fixture globals between executions.
