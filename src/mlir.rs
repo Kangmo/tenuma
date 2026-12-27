@@ -16,6 +16,9 @@ mod join;
 mod resident;
 pub(crate) mod direct;
 mod filter;
+mod result;
+pub use result::format_result;
+pub(crate) use result::{format_bounded, render, ReplyText, REPLY_TOO_LARGE};
 mod compound;
 #[cfg(test)]
 mod result_tests;
@@ -739,53 +742,9 @@ pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, 
 
 pub fn execute_select(store: &mut Store, stmt: &Statement) -> String {
     match select_rows(store, stmt) {
-        Ok((cols, rows)) => format_result(&cols, &rows),
+        Ok((cols, rows)) => format_bounded(&cols, &rows, store.reply_limit),
         Err(e) => e,
     }
-}
-
-fn result_header(cols: &[String], count: usize) -> String {
-    use std::fmt::Write;
-    // A typical numeric field has a sign, a few digits, 15 fractional
-    // places and a separator. Cap speculation for large or sparse results.
-    const FIELD_BYTES: usize = 24;
-    const MAX_RESERVE: usize = 64 * 1024;
-    let cells = count.saturating_mul(cols.len());
-    let header = if count == 0 { 0 } else {
-        cols.iter().fold(0usize, |n, col| n.saturating_add(col.len()).saturating_add(" | ".len()))
-    };
-    let reserve = cells.saturating_mul(FIELD_BYTES).saturating_add(header).min(MAX_RESERVE);
-    let mut out = String::with_capacity("0 rows selected.\n".len() + reserve);
-    writeln!(out, "{} rows selected.", count).unwrap();
-    if count == 0 {
-        return out;
-    }
-    for (index, name) in cols.iter().enumerate() {
-        if index > 0 {
-            out.push_str(" | ");
-        }
-        out.push_str(name);
-    }
-    out.push('\n');
-    out
-}
-
-fn write_field(out: &mut String, index: usize, value: &Value) {
-    if index > 0 {
-        out.push_str(" | ");
-    }
-    value.write_text(out).unwrap();
-}
-
-pub fn format_result(cols: &[String], rows: &[Vec<Value>]) -> String {
-    let mut out = result_header(cols, rows.len());
-    for row in rows {
-        for (index, value) in row.iter().enumerate() {
-            write_field(&mut out, index, value);
-        }
-        out.push('\n');
-    }
-    out
 }
 
 #[cfg(test)]

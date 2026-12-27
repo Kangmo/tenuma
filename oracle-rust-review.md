@@ -1035,3 +1035,25 @@ can extend the owned header for the projected values. The checked decimal
 log handles zero and the largest usize has at most 20 digits on this target.
 The probe prepares first and checks every row, including appended rows,
 after timing. The mixed batch is divisible into four statements per cycle.
+
+### M40d1 — HA result size and transaction publication
+
+Traced member startup through Limits::load before lock creation. The
+shared capacity counter still uses checked atomic subtraction. Session
+and thread reservations release on drop. Batch consumption lasts only
+until that request ends. Check the separator count before moving tables,
+charge complete statement outputs on their lanes, and join every lane
+before publishing partitions. An error unwinds the batch and the HA
+session discards its entire private snapshot. Control commands and errors
+remain available for recovery.
+
+Traced general and direct SELECT, packed count, VALUES, RETURNING and
+custom DDL replies. The formatter caps initial reservation and checks
+remaining bytes before additions or growth. Text copies use complete
+UTF-8 slices. A failure reaches the native error branch or returns the
+same SQL error from the general writer. Session::complete checks every
+successful payload before transaction retention or autocommit. The
+embedded API leaves reply_limit unset. The existing unbounded memory
+use of intermediates remains in I10. Simultaneous workers can each have
+an unfinished output before charging the batch. The merged payload also
+requires a contiguous allocation.

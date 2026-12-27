@@ -80,7 +80,7 @@ fn compile(width: usize, ordered: bool) -> Result<MachineCode<Direct>, PlExcepti
     code.bind(finish);
     if width == 0 {
         code.call(done, |frame: &mut Frame| {
-            frame.output.count(frame.columns, frame.count);
+            frame.output.count(frame.columns, frame.count)?;
             Ok(true)
         });
     } else {
@@ -108,7 +108,7 @@ fn project(
                 &frame.projection,
             );
         }
-        frame.output.start(frame.columns, frame.selected.len());
+        frame.output.start(frame.columns, frame.selected.len())?;
         Ok(true)
     });
     let head = code.label();
@@ -126,7 +126,7 @@ fn project(
     for column in 0..width {
         code.call(done, move |frame: &mut Frame| {
             let value = frame.projection.field(&frame.position, column);
-            frame.output.field(column, value, column + 1 == width);
+            frame.output.field(column, value, column + 1 == width)?;
             Ok(true)
         });
     }
@@ -291,9 +291,9 @@ impl<'a> Plan<'a> {
     }
 
     pub(crate) fn reply(self, store: &mut Store, selected: &mut Vec<usize>) -> String {
-        let mut text = String::new();
+        let mut text = ReplyText::new(store.reply_limit);
         match self.run(store, selected, Output::Reply(&mut text)) {
-            Ok(()) => text,
+            Ok(()) => text.finish(),
             Err(error) => error,
         }
     }
@@ -312,7 +312,9 @@ impl<'a> Plan<'a> {
                     if sqlmod::native::tracing() {
                         eprintln!("sql-native: packed-count rows={}", values.len());
                     }
-                    output.count(self.columns, count);
+                    output
+                        .count(self.columns, count)
+                        .map_err(|e| e.to_ora_string())?;
                     return Ok(());
                 }
             }

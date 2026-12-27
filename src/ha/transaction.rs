@@ -147,6 +147,7 @@ impl Session {
             }
             _ => {}
         }
+        tx.store.reply_limit = Some(engine.limits.reply_bytes);
         let result = tx.apply(&stmt);
         self.complete(engine, tx, explicit, result)
     }
@@ -181,6 +182,7 @@ impl Session {
                 .reserve(workers - 1)
                 .ok_or("ORA-00020: batch worker capacity exceeded")?;
             let parsed = sql::batch::parse_batch(&lines, workers)?;
+            tx.store.reply_limit = Some(engine.limits.reply_bytes);
             let plan = sql::batch::Batch::prepare(&mut tx.store, &parsed, workers)?;
             let replies = plan.execute()?;
             tx.dirty |= parsed
@@ -198,6 +200,15 @@ impl Session {
         explicit: bool,
         result: Result<String, String>,
     ) -> String {
+        // Reject before retaining the private transaction or publishing
+        // an autocommit, even for operations with custom reply formats.
+        let result = result.and_then(|reply| {
+            if reply.len() > engine.limits.reply_bytes {
+                Err(crate::mlir::REPLY_TOO_LARGE.into())
+            } else {
+                Ok(reply)
+            }
+        });
         match result {
             Err(error) => {
                 self.aborted = explicit;

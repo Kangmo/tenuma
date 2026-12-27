@@ -83,6 +83,7 @@ Invalid settings fail startup before any database files are created.
 | `ORACLE_MAX_SESSIONS` | 64 | Maximum simultaneous local connections, at least 1 |
 | `ORACLE_BATCH_THREADS` | 63 | Shared budget for additional batch threads, zero permits only single-worker batches |
 | `ORACLE_IO_TIMEOUT_SECS` | 300 | Inactivity timeout per blocking socket read or write, at least 1 second |
+| `ORACLE_MAX_REPLY_BYTES` | 67108864 | Maximum successful SQL payload in UTF-8 bytes per request, from 1 to 4294967295 |
 
 A batch requesting four workers runs on its session thread plus three
 reserved threads. Capacity is reserved before parsing and released when
@@ -91,6 +92,21 @@ fail with ORA-00020 and abort any open transaction. Issue `ROLLBACK`
 before reusing that session. A full listener closes new connections and
 attempts to send ORA-00018. A client may see a disconnect if it writes
 during rejection.
+
+A single statement or a whole batch may return up to 64 MiB by default.
+The limit includes headers, line endings and the newlines between batch
+replies. It excludes the eight-byte wire length, client-added newline,
+transaction control, status and diagnostic messages. Each batch shares
+one allowance across workers. If a successful result would exceed the
+allowance, the primary returns ORA-04030 and discards the private writes.
+In an explicit transaction, issue `ROLLBACK` before continuing. Set the
+same value on both members. The embedded API has no HA reply limit.
+
+The limit applies to returned bytes. Allow additional memory for
+intermediate rows, concurrent in-progress results, the contiguous batch
+response and retained snapshots. SELECT, VALUES and INSERT RETURNING
+check growth while formatting. Other statement types may build their
+full message before the final size check.
 
 Each writer may also use up to nine temporary file sync threads and ten
 file handles during publication, independently of the SQL worker budget.
@@ -102,7 +118,7 @@ error stops the writer. Inspect the recovered generation before retrying.
 
 A socket timeout drops the session and its unfinished transaction.
 A disconnected caller must verify commit status before retrying.
-These settings bound threads and idle I/O. They do not set a query
+These settings bound threads, reply payloads and idle I/O. They do not set a query
 deadline, limit total memory, or prevent a client from slowly sending
 data within the timeout. Size them for the available CPU and RAM.
 

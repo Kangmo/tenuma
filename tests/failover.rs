@@ -513,6 +513,7 @@ fn invalid_admission_limit_does_not_start_a_writer() {
         ("ORACLE_MAX_SESSIONS", "0"),
         ("ORACLE_BATCH_THREADS", "-2"),
         ("ORACLE_IO_TIMEOUT_SECS", "never"),
+        ("ORACLE_MAX_REPLY_BYTES", "0"),
     ] {
         let dir = Cluster::new("invalid-admission");
         let mut member = Member(
@@ -722,3 +723,6 @@ fn limited_file_descriptors_preserve_large_publications() {
 
 #[path = "failover/publication.rs"]
 mod publication;
+
+#[path = "failover/replies.rs"]
+mod replies;

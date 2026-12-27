@@ -1033,3 +1033,56 @@ workers fell from 9,080 to 6,780, down 25.33%. Requested bytes fell
 three samples recorded 5 / 5 / 7 system calls including no executable
 publication. The complete one-worker and four-worker traces recorded
 25 and 130 calls with all native publications in preparation.
+
+## Reply budget overhead, 2026-12-27
+
+The service enforces an output byte limit. Embedded replay has no limit,
+but both paths use the same checked text writer. Relative to c5415f8 the
+new version won 22 of 90 alternating pairs with the same inputs, verified
+replies, reads, final tables, CPU masks and optimized Clang binaries.
+All SQL plans were executable before timing. These are medians of 15
+runs per seed and worker count, including launch and join on both sides.
+
+| Seed | Workers | SQL prepare ms | SQL execute ms | Prepared SQL ops/s | C scan ops/s | Indexed C ops/s | Paired SQL change |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 24.115 | 5.200 | 115,384 | 229,416 | 1,219,996 | -1.38% |
+| A | 2 | 18.585 | 3.987 | 150,479 | 326,120 | 1,056,820 | -1.22% |
+| A | 4 | 13.370 | 2.312 | 259,564 | 263,886 | 730,917 | -1.22% |
+| B | 1 | 23.717 | 5.171 | 116,024 | 237,759 | 1,249,628 | -1.14% |
+| B | 2 | 18.551 | 4.060 | 147,766 | 286,423 | 1,092,626 | -0.86% |
+| B | 4 | 13.429 | 2.469 | 243,047 | 281,034 | 717,010 | -1.55% |
+
+The allocation and growth counts stayed at 6,754 and 6,780 for one
+and four workers on A. The measured execution phases published no code.
+At 1,024 rows the separate single-column formatting sample rose from
+28.06 to 33.07 microseconds per statement across the two runs. The
+optimized general formatter now calls ReplyText::field inside the loop.
+This comparison is a diagnostic. It cannot attribute all elapsed time
+changes to that call. Restoring an unchecked path for unlimited embedded
+outputs is an optimization candidate. Preserve all HA limits and exact
+output when testing it. These adapted volatile operations exclude the
+durable service and cannot be converted into tpmC.
+
+A follow-up using 15 alternating pairs of the original uninstrumented
+row probes on CPU 2 found the 1,024-row formatting case slower in 14
+pairs, with a median 14.37% increase in elapsed time. The 1,024-row
+prepared projection took 3.30% longer in paired samples.
+
+For a separate scheduling diagnostic, split each trace by its one target
+table, retain the statement order within each table and prepare each
+group fully before timing. Run these groups serially on CPU 2 and restore
+the original reply order before comparing all replies, reads and final
+tables. The medians below come from 15 verified runs per seed. Isolated
+group timings include their own partition setup and do not predict
+parallel wall time.
+
+| Table | A statements | A µs | B statements | B µs |
+|---|---:|---:|---:|---:|
+| STOCK | 2,100 | 1,268 | 2,100 | 1,210 |
+| ORDER_LINE | 351 | 1,067 | 352 | 1,030 |
+| ORDERS | 500 | 1,030 | 500 | 992 |
+| CUSTOMER | 300 | 618 | 300 | 595 |
+| ITEM | 1,000 | 459 | 1,000 | 442 |
+| DISTRICT | 400 | 301 | 400 | 287 |
+| WAREHOUSE | 100 | 95 | 100 | 91 |
+| HISTORY | 100 | 30 | 100 | 29 |

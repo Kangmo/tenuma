@@ -2,8 +2,10 @@
 //! Typed consumers own their returned rows. Batch replies write directly
 //! to the final string, including text columns and COUNT(*).
 use super::{pipeline::OrderSource, Table, Value, MAX_COLUMNS};
-use crate::mlir::{result_header, write_field};
+use crate::mlir::{ReplyText, REPLY_TOO_LARGE};
+use crate::sql::plsql::PlException;
 use std::borrow::Cow;
+use std::fmt::{self, Write};
 
 pub(super) struct Projection<'a> {
     pub table: &'a Table,
@@ -26,15 +28,20 @@ impl OrderSource<usize> for Projection<'_> {
 
 pub(super) enum Output<'a> {
     Rows(&'a mut Vec<Vec<Value>>),
-    Reply(&'a mut String),
+    Reply(&'a mut ReplyText),
+}
+
+fn too_large(_: fmt::Error) -> PlException {
+    PlException::from_ora_message(REPLY_TOO_LARGE)
 }
 
 impl Output<'_> {
-    pub fn start(&mut self, names: &[String], count: usize) {
+    pub fn start(&mut self, names: &[String], count: usize) -> Result<(), PlException> {
         match self {
             Self::Rows(rows) => rows.reserve(count),
-            Self::Reply(text) => **text = result_header(names, count),
+            Self::Reply(text) => text.header(names, count).map_err(too_large)?,
         }
+        Ok(())
     }
 
     pub fn begin_row(&mut self, width: usize) {
@@ -43,21 +50,27 @@ impl Output<'_> {
         }
     }
 
-    pub fn field(&mut self, column: usize, value: Cow<'_, Value>, last: bool) {
+    pub fn field(
+        &mut self,
+        column: usize,
+        value: Cow<'_, Value>,
+        last: bool,
+    ) -> Result<(), PlException> {
         match self {
             Self::Rows(rows) => rows.last_mut().unwrap().push(value.into_owned()),
             Self::Reply(text) => {
-                write_field(text, column, &value);
+                text.field(column, &value).map_err(too_large)?;
                 if last {
-                    text.push('\n');
+                    text.write_char('\n').map_err(too_large)?;
                 }
             }
         }
+        Ok(())
     }
 
-    pub fn count(&mut self, names: &[String], count: i64) {
-        self.start(names, 1);
+    pub fn count(&mut self, names: &[String], count: i64) -> Result<(), PlException> {
+        self.start(names, 1)?;
         self.begin_row(1);
-        self.field(0, Cow::Owned(Value::Int(count)), true);
+        self.field(0, Cow::Owned(Value::Int(count)), true)
     }
 }

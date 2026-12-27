@@ -462,3 +462,14 @@ initial capacity when a placeholder leads a short template. A new batch
 with 1,024 mixed replies reallocated 1,038 times. Reuse mutation::Kind
 for singular strings and reserve the decimal width and plural suffix for
 other counts. Keep the full owned SQL response in the timed section.
+
+### M40d1 — Check outgoing size before acknowledging a write
+
+A small request could produce a large reply. The previous service emitted
+a 65-byte result with a proposed 64-byte limit, including after INSERT
+RETURNING. Rejecting only at the socket would leave a published write
+behind an error. Enforce the rule before Session::complete retains or
+publishes a transaction. For batches reserve separators first, then charge
+each successful statement once across all lanes. Test the separator alone
+crossing the limit and verify the recovered generation. UTF-8 limits count
+bytes. Row formatting must check an individual text field before copying.

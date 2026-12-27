@@ -4,6 +4,7 @@
 use super::mutation::{Insert, Update};
 use super::{ast::Expr, exec_stmt, plsql::PlException, Statement, Store};
 use super::{prepared::Templates, RowCtx};
+use crate::capacity::Capacity;
 use crate::jit_emitter::{operations, Context, Emitter, MachineCode};
 use crate::mlir::direct::{FilterTemplates, Plan};
 use crate::store::Partition;
@@ -107,6 +108,7 @@ struct Frame<'a, 'b> {
     selected: Vec<usize>,
     replacements: Vec<crate::store::Replacement>,
     replies: Vec<(usize, String)>,
+    budget: Option<&'a Capacity>,
     error: Option<String>,
 }
 impl Context for Program {
@@ -121,6 +123,13 @@ impl Frame<'_, '_> {
     fn reply(&mut self, index: usize, output: String) -> crate::jit_emitter::Eval {
         if output.starts_with("ORA-") {
             self.error = Some(output);
+            return Ok(false);
+        }
+        if self
+            .budget
+            .is_some_and(|bytes| !bytes.consume(output.len()))
+        {
+            self.error = Some(crate::mlir::REPLY_TOO_LARGE.into());
             return Ok(false);
         }
         self.replies.push((index, output));
@@ -243,6 +252,7 @@ impl<'a> Worker<'a> {
         &mut self,
         store: &mut Store,
         sql: &'a [Statement],
+        budget: Option<&Capacity>,
     ) -> Result<Vec<(usize, String)>, String> {
         let mut frame = Frame {
             store,
@@ -251,6 +261,7 @@ impl<'a> Worker<'a> {
             selected: Vec::new(),
             replacements: Vec::new(),
             replies: Vec::with_capacity(self.count),
+            budget,
             error: None,
         };
         self.code.run(&mut frame);
@@ -373,12 +384,23 @@ impl<'a> Batch<'a> {
     /// The guards remain on the calling thread, even if a worker fails to
     /// start or unwinds. No table becomes visible until all workers finish.
     pub fn execute(mut self) -> Result<Vec<String>, String> {
+        // Reserve inter-statement newlines once. Each lane then charges
+        // complete replies before pushing them into its private output.
+        let limit = self.store.reply_limit;
+        let budget = limit.map(Capacity::new);
+        if budget
+            .as_ref()
+            .is_some_and(|bytes| !bytes.consume(self.sql.len().saturating_sub(1)))
+        {
+            return Err(crate::mlir::REPLY_TOO_LARGE.into());
+        }
         let mut slots: Vec<_> = self.store.db.tables.iter_mut().map(Some).collect();
         let mut partitions: Vec<_> = self
             .workers
             .iter()
             .map(|worker| {
                 let mut partition = Partition::default();
+                partition.store.reply_limit = limit;
                 for &i in &worker.tables {
                     partition.take(slots[i].take().unwrap());
                 }
@@ -388,7 +410,7 @@ impl<'a> Batch<'a> {
         let sql = self.sql;
         let completed = parallel::run(
             self.workers.iter_mut().zip(&mut partitions),
-            |(worker, workspace)| worker.run(&mut workspace.store, sql),
+            |(worker, workspace)| worker.run(&mut workspace.store, sql, budget.as_ref()),
         )?;
         let mut result = vec![String::new(); sql.len()];
         for (index, reply) in completed.into_iter().flatten() {

@@ -53,6 +53,8 @@ impl Db {
 #[derive(Default)]
 pub struct Store {
     pub(crate) lookups: Lookups,
+    // Local policy only. Never persisted in a database snapshot.
+    pub(crate) reply_limit: Option<usize>,
     undo: std::collections::HashMap<String, partition::Undo>,
     pub db: Db,
     /// None means volatile. No path, file access or JSON codec in this mode.

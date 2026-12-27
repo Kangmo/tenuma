@@ -158,7 +158,13 @@ I3 and the reload portion of I5 concern the legacy JSON path. The HA service per
 - Proposed solution. Account for allocations and elapsed execution across the
   entire transaction, implement cancellation at safe points and verify rollback
   and continued service under pressure.
-- Resolved no. Limit the service to trusted clients and provision for peak RAM.
+- M40d1 partially resolved. ORACLE_MAX_REPLY_BYTES bounds successful
+  payloads before publication and across all batch workers. A 65-byte
+  SELECT or RETURNING under a 64-byte limit now fails. The explicit
+  transaction is discarded. A reply exactly at the limit is accepted.
+- Resolved no. Intermediate results, parallel in-progress buffers,
+  retained snapshots and execution time remain outside this budget.
+  Limit the service to trusted clients and provision for peak RAM.
 
 ## Resolved issues (kept for history)
 

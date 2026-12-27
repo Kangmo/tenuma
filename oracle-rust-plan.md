@@ -497,3 +497,24 @@ M39w EXISTS / HAVE. The mixed write regression now has 8, 10 and 14
 growths. Stack attribution confirms one allocation for each of 2,300
 DML replies. M39x GAP for native candidate and projection call overhead.
 Indexed C throughput and production readiness remain open.
+
+### M40d1 — Bound successful HA reply payloads before commit
+
+COMPOSITION / GAP. Apply a per-request UTF-8 byte limit on the primary
+before keeping a transaction or committing it. Default to 64 MiB with
+ORACLE_MAX_REPLY_BYTES on each member. Keep transaction control and
+diagnostic messages usable after an error. Reuse the session and worker
+capacity primitive for concurrent reply accounting. Count batch newlines
+once. Reject the entire request and require ROLLBACK in an explicit
+transaction. Guard native projection, general result formatting, VALUES
+and INSERT RETURNING while writing. Check other successful replies at
+the transaction boundary. Preserve unlimited embedded SQL and the
+prepared benchmark. Test exact sizes, one byte over, UTF-8, two workers,
+invalid startup settings and cold restart. This bounds returned payload,
+not intermediate row sets, peak memory, retained snapshots or time.
+
+M40d1 EXISTS / HAVE for the successful HA SQL payload. Checked the
+inclusive byte boundary in both worker orders and after restart. M40d2
+GAP for execution deadlines, cancellation and memory held by intermediate
+results, in-flight worker buffers and retained snapshots. M39x also has
+an observed overhead in the shared output writer for unlimited sessions.

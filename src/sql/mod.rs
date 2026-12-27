@@ -1502,17 +1502,23 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
         },
         Statement::Insert(table, cols, rows) => insert_reply(insert_values(store, table, cols, rows)),
         Statement::InsertReturning(table, cols, rows, returning) => {
+            let limit = store.reply_limit;
             let columns = match store.db.table(table) { Some(t) => t.cols.clone(), None => return format!("ORA-00942: table or view does not exist ({})", table) };
             let inserted = match insert_values(store, table, cols, rows) { Ok(r) => r, Err(e) => return e };
             // RETURNING expressions are evaluated against each inserted row.
-            let mut lines: Vec<String> = Vec::new();
-            for inserted_row in inserted {
-                let row_ctx = RowCtx::new(&columns, inserted_row, &[]);
-                lines.push(returning.iter().map(|e| eval(e, &row_ctx).to_text()).collect::<Vec<_>>().join(", "));
-            }
-            let mut out = MutationKind::Insert.reply(inserted.len());
-            if !lines.is_empty() { out.push('\n'); out.push_str(&lines.join("\n")); }
-            out
+            mlir::render(limit, |out| {
+                use std::fmt::Write;
+                out.write_str(&MutationKind::Insert.reply(inserted.len()))?;
+                for inserted_row in inserted {
+                    let row_ctx = RowCtx::new(&columns, inserted_row, &[]);
+                    out.write_char('\n')?;
+                    for (index, expr) in returning.iter().enumerate() {
+                        if index > 0 { out.write_str(", ")?; }
+                        eval(expr, &row_ctx).write_text(out)?;
+                    }
+                }
+                Ok(())
+            })
         },
         Statement::NoOp(message) => message.clone(),
         Statement::CreateSynonym(name, target) => {
@@ -1568,7 +1574,7 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
             }
             let width = rows.first().map(|r| r.len()).unwrap_or(0);
             let cols: Vec<String> = (1..=width).map(|i| format!("COLUMN{}", i)).collect();
-            mlir::format_result(&cols, &rows)
+            mlir::format_bounded(&cols, &rows, store.reply_limit)
         },
         Statement::InsertSelect(table, cols, query) => exec_insert_select(table, cols, query, store),
         Statement::InsertMulti { first, branches, query } => exec_insert_multi(*first, branches, query, store),
