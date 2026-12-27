@@ -176,3 +176,20 @@ END {
     if (failed) exit 1
 }
 ' "${1:?expected profile log}"
+
+# A prepared scalar should not release separate heap objects for its
+# numeric scratch, bound column offsets and typed literals at each site.
+# Include unavoidable owned strings, plan nodes, worker state and undo.
+awk '
+/^COST phase=(execute|prepared_replies) .*meter=on/ {
+    for (i=2; i<=NF; ++i) {
+        split($i, field, "=")
+        values[field[1]] = field[2]
+    }
+    if (values["free"] > 3 * values["size"] + 32) {
+        print "excess prepared binding cleanup", $0
+        failed = 1
+    }
+}
+END { if (failed) exit 1 }
+' "${1:?expected profile log}"

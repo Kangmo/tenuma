@@ -2141,3 +2141,170 @@ verified 400 commits and 200 reads. With four clients the two runs saw
 completed 44.14 and 30.14 mixed requests/s respectively. These single
 observations include publication and client interaction. Do not compare
 them with the volatile C benchmark.
+
+## Private arguments for shared native expressions, 2026-12-27
+
+M39ac2a compares against the 20c2ace release. The C new-order
+operation reuses fixed arithmetic and supplies the quantity from its
+request. The previous SQL implementation shared machine code but
+copied each numeric frame, column-slot vector and typed literal vector
+for every site. Destroying them counted against execution because the
+prepared batch is single-use. The new binding shares both native
+programs and the resolved column slots for the same expression shape
+within a table. Each site owns its arguments and scratch. Two literals
+and four numeric slots cover a point predicate with two distinct input
+columns. Larger expressions use private dynamic buffers.
+
+### Worker diagnostic
+
+Measured separate diagnostic binaries on CPUs 2–5, nine fresh processes
+per mode and seed. The worker clock surrounds the native program.
+CPU time comes from CLOCK_THREAD_CPUTIME_ID. It excludes launching
+workers and combining output. The workload is unchanged. Each process
+checks all reads, replies and the nine final tables. The detailed
+instrumentation adds timing calls around phases and drops the update
+bindings explicitly after their last use. It increases elapsed time, so
+compare the same phase across builds. All headline comparisons below
+use uninstrumented release binaries.
+
+Median worker elapsed time in µs, with each seed shown separately.
+
+| Worker | Statements | A previous | A current | B previous | B current |
+|---|---:|---:|---:|---:|---:|
+| STOCK | 2,100 | 1,292 | 991 | 1,271 | 995 |
+| ITEM | 1,000 | 563 | 495 | 566 | 513 |
+| ORDERS, CUSTOMER, HISTORY | 900 | 1,044 | 990 | 1,047 | 1,003 |
+| DISTRICT, ORDER_LINE, WAREHOUSE | 851 or 852 | 1,016 | 1,009 | 1,024 | 1,072 |
+
+STOCK worker CPU time fell from 1,287 to 992 µs on A and 1,265 to
+997 µs on B. In the detailed run, dropping predicates and assignments
+for its 1,000 updates took 344 → 146 µs on A and 349 → 155 µs on B.
+The native mutation loop including staging and NOT NULL checks took
+240 → 212 and 244 → 209 µs. Lookup alone still took about 32 µs.
+The read phase including cleanup and output fell from 428 to 357 and
+421 to 332 µs. PreparedExpr, Update and Plan stayed at 200, 280 and
+456 bytes on this build. The slowest median moved to the group with
+ORDER_LINE. Its update and staging phase rose from 252 to 272 and
+251 to 273 µs, so isolate that work before changing scheduling.
+
+### Prepared execution against Clang C
+
+Replayed the two frozen traces from the preceding experiment. Each
+contains 600 mixed requests, equivalent to 4,851 or 4,852 SQL statements.
+Each of 720 fresh processes checked the reads and the nine final tables.
+For each seed, worker count and starting CPU, rotate four executables
+over 15 rounds. The four-worker mask starting at CPU 2 spans two L3
+domains. CPUs 44–47 share one. Both are on the same physical NUMA node.
+
+Throughput is median mixed requests/s. Changes and wins pair the new
+SQL execution with 20c2ace within each round. Both SQL engines parse,
+bind and compile before the measured execution. The two time columns
+show current preparation and execution separately. Execution includes
+worker startup, lazy index work, undo, binding destruction and formatted
+replies. The unchanged 257a9c2 Clang 21.1.8 C controls use native
+optimization, -O3, LTO and profile feedback. Indexed C prepares its
+initial order index and schedule before execution and returns typed
+results without SQL formatting or undo. Ratio divides indexed C by SQL.
+These are volatile, single-use prepared programs. Neither clock measures
+replication or durable commits. The workload is derived from TPC-C and
+does not produce a reportable tpmC score.
+
+| Seed | Workers | CPU | Previous SQL | Current SQL | Change | Wins | Prepare ms | Execute ms | Scan C | Indexed C | Ratio |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 176,373 | 205,967 | +16.31% | 15/15 | 23.256 | 2.913 | 223,961 | 1,185,848 | 5.76× |
+| A | 1 | 44 | 176,950 | 207,195 | +16.70% | 15/15 | 22.994 | 2.896 | 224,896 | 1,190,989 | 5.75× |
+| A | 2 | 2 | 271,176 | 293,265 | +7.74% | 14/15 | 16.832 | 2.046 | 306,356 | 990,009 | 3.38× |
+| A | 2 | 44 | 272,029 | 294,450 | +8.16% | 14/15 | 16.619 | 2.038 | 319,824 | 1,017,580 | 3.46× |
+| A | 4 | 2 | 403,126 | 486,860 | +21.47% | 13/15 | 12.733 | 1.232 | 258,703 | 708,896 | 1.46× |
+| A | 4 | 44 | 412,725 | 499,422 | +20.88% | 15/15 | 11.766 | 1.201 | 340,528 | 958,479 | 1.92× |
+| B | 1 | 2 | 175,597 | 205,489 | +16.97% | 15/15 | 23.256 | 2.920 | 229,461 | 1,171,511 | 5.70× |
+| B | 1 | 44 | 178,419 | 207,755 | +16.44% | 15/15 | 23.039 | 2.888 | 230,224 | 1,191,438 | 5.73× |
+| B | 2 | 2 | 270,284 | 293,870 | +8.10% | 14/15 | 16.941 | 2.042 | 329,018 | 1,053,339 | 3.58× |
+| B | 2 | 44 | 271,150 | 295,360 | +8.70% | 15/15 | 16.606 | 2.031 | 331,952 | 1,000,510 | 3.39× |
+| B | 4 | 2 | 406,378 | 491,514 | +20.72% | 15/15 | 12.515 | 1.221 | 267,711 | 724,268 | 1.47× |
+| B | 4 | 44 | 412,153 | 508,128 | +24.01% | 15/15 | 11.738 | 1.181 | 342,085 | 939,914 | 1.85× |
+
+SQL improved in 175 of 180 pairs. The median paired gain was 16.11%.
+At four workers it exceeded scan C on both placements. Indexed C
+remained 1.46–1.92× faster at four workers and 5.70–5.76× faster at
+one. Comparing the fastest four-worker SQL case with one-worker C
+also shows why these timings should include a scaling check. Indexed
+C achieved its highest throughput at one worker. The smaller execution
+time makes startup and synchronization relatively more expensive.
+
+### Balanced repeat
+
+For a separate SQL-only control, alternate which release starts first,
+15 times each way per configuration. Each of the 720 runs uses a fresh
+process. Throughput and paired changes use the same definitions.
+
+| Seed | Workers | CPU | Previous SQL | Current SQL | Paired change | Wins |
+|---|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 176,524 | 205,914 | +16.53% | 30/30 |
+| A | 1 | 44 | 177,589 | 207,247 | +17.13% | 30/30 |
+| A | 2 | 2 | 270,507 | 291,731 | +7.99% | 30/30 |
+| A | 2 | 44 | 272,155 | 294,804 | +8.44% | 30/30 |
+| A | 4 | 2 | 405,473 | 499,460 | +24.00% | 30/30 |
+| A | 4 | 44 | 413,684 | 501,280 | +20.94% | 30/30 |
+| B | 1 | 2 | 176,712 | 206,202 | +16.64% | 30/30 |
+| B | 1 | 44 | 177,312 | 207,758 | +16.86% | 30/30 |
+| B | 2 | 2 | 270,300 | 293,212 | +8.48% | 30/30 |
+| B | 2 | 44 | 270,372 | 292,964 | +8.33% | 30/30 |
+| B | 4 | 2 | 402,030 | 492,403 | +21.56% | 29/30 |
+| B | 4 | 44 | 413,493 | 505,191 | +22.55% | 30/30 |
+
+Across both seeds and placements, the paired gains were 16.80% at
+one worker, 8.29% at two and 21.99% at four, with 120, 120 and 119 wins
+in 120 pairs each.
+
+### Allocation and row controls
+
+In the separately metered A replay, one-worker preparation made 9,382
+allocations, down from 32,636. Four workers made 9,416, down from
+32,670. Binding requested 594,632 fewer bytes in each configuration.
+Execution frees fell from 29,280 to 6,068 and 29,315 to 6,103. New
+allocations stayed at 1,854 and 1,883. At one worker the only traced
+execution calls were 24 munmap operations. Four workers made 96 calls
+including thread startup and teardown. Neither published code during
+execution. The 64, 256 and 1,024 statement mixed replies freed
+124, 316 and 1,084 objects, down from 404, 1,460 and 5,684.
+
+These changes also affect single statements that visit many rows.
+The following independent 30-pair controls report median ns per operation
+at 1,024 rows and paired elapsed change. Positive means slower here.
+
+| Operation | CPU 2 previous → current | Change | CPU 44 previous → current | Change |
+|---|---:|---:|---:|---:|
+| Standalone format | 10,452 → 8,938 | −14.42% | 11,201 → 8,997 | −18.01% |
+| Ordered first row | 33,113 → 33,778 | +2.27% | 33,087 → 34,053 | +2.58% |
+| Cold projection | 50,491 → 55,992 | +13.04% | 51,287 → 58,363 | +13.27% |
+| Warm projection | 48,280 → 54,199 | +12.01% | 49,679 → 54,409 | +10.90% |
+| Full update | 53,516 → 54,507 | +1.99% | 53,864 → 54,628 | +1.71% |
+
+Both projections slowed in all 30 pairs on both CPUs. Both releases
+made the same two munmap calls per phase. Warm projection requested
+977 bytes in nine allocations. Cold projection requested 1,526,771
+bytes in twelve allocations and five growths. Both freed 23 objects
+instead of 69. Investigate the per-row numeric call separately from
+the per-statement savings. See I15–I17 in the issue log.
+
+### Independent durable transactions
+
+Each configuration ran 400 write transactions and 200 reads, checked all
+replies, killed the primary with a further uncommitted write and verified
+all nine tables after promotion and cold restart at generation
+402. The following rates include the transaction work, synchronous
+publication and serialization retries. Each entry is one run. The
+concurrent clients write to the same warehouse.
+
+| Seed | Clients | Requests/s | Serialization conflicts | p99 ms |
+|---|---:|---:|---:|---:|
+| A | 1 | 44.54 | 0 | 49.5 |
+| A | 2 | 43.87 | 270 | 225.9 |
+| A | 4 | 44.45 | 759 | 411.1 |
+| B | 1 | 34.29 | 0 | 75.0 |
+| B | 2 | 31.50 | 313 | 312.7 |
+| B | 4 | 30.60 | 860 | 898.2 |
+
+The volatile prepared speedup does not resolve durable writer contention.
+More concurrent writers produced additional retries and long tails.

@@ -7,28 +7,31 @@ use crate::{
 };
 use std::sync::{Arc, OnceLock};
 
+mod arguments;
 mod templates;
+use arguments::Arguments;
 pub(super) use templates::Templates;
 
 pub(crate) struct PreparedExpr {
-    native: Option<Prepared>,
-    fallback: Fallback,
+    binding: Binding,
     scratch: Vec<Value>,
 }
 
-enum Fallback {
+enum Binding {
     Local {
+        native: Option<Prepared>,
         ir: expr::Program,
         code: Option<TypedCode>,
         bound: bool,
     },
     Shared {
         program: Arc<Parameterized>,
-        arguments: Vec<Value>,
+        arguments: Arguments,
     },
 }
 
 struct Parameterized {
+    numeric: Option<Prepared>,
     ir: expr::Program,
     code: OnceLock<Result<TypedCode, super::plsql::PlException>>,
 }
@@ -45,8 +48,8 @@ impl Parameterized {
 impl PreparedExpr {
     pub(crate) fn new(expr: &Expr) -> Self {
         Self {
-            native: Prepared::new(expr),
-            fallback: Fallback::Local {
+            binding: Binding::Local {
+                native: Prepared::new(expr),
                 ir: expr::lower(expr),
                 code: None,
                 bound: false,
@@ -57,7 +60,7 @@ impl PreparedExpr {
 
     /// Resolve window and PRIOR operands once while binding the operator.
     pub(crate) fn inputs(&mut self, mut bind: impl FnMut(&Expr) -> Option<usize>) {
-        let Fallback::Local { ir, .. } = &mut self.fallback else {
+        let Binding::Local { ir, .. } = &mut self.binding else {
             unreachable!("batch expressions cannot contain window or PRIOR operands")
         };
         for instruction in &mut ir.instrs {
@@ -74,9 +77,12 @@ impl PreparedExpr {
     }
 
     fn bind_schema(&mut self, row: &RowCtx) {
-        if let Fallback::Local { ir, bound, .. } = &mut self.fallback {
+        if let Binding::Local {
+            ir, bound, native, ..
+        } = &mut self.binding
+        {
             if !*bound {
-                if let Some(native) = &mut self.native {
+                if let Some(native) = native {
                     native.bind(row);
                 }
                 ir.bind(row);
@@ -88,11 +94,11 @@ impl PreparedExpr {
     /// Prepare typed exits too. Numeric columns can contain NULL at execution.
     pub(crate) fn prepare(&mut self, schema: &RowCtx) -> Result<(), String> {
         self.bind_schema(schema);
-        match &mut self.fallback {
-            Fallback::Local { ir, code, .. } => {
+        match &mut self.binding {
+            Binding::Local { ir, code, .. } => {
                 *code = Some(TypedCode::from_ir(ir).map_err(|e| e.to_ora_string())?);
             }
-            Fallback::Shared { program, .. } => {
+            Binding::Shared { program, .. } => {
                 program.kernel()?;
             }
         }
@@ -101,20 +107,30 @@ impl PreparedExpr {
 
     pub(crate) fn with_inputs(&mut self, row: &RowCtx, inputs: &[Value]) -> Value {
         self.bind_schema(row);
-        if let Some(value) = self.native.as_mut().and_then(|native| native.run(row)) {
-            return value;
-        }
-        let (code, values): (&TypedCode, &[Value]) = match &mut self.fallback {
-            Fallback::Local { ir, code, .. } => (
-                code.get_or_insert_with(|| {
+        let (code, values): (&TypedCode, &[Value]) = match &mut self.binding {
+            Binding::Local {
+                native, ir, code, ..
+            } => {
+                if let Some(value) = native.as_mut().and_then(|kernel| kernel.run(row)) {
+                    return value;
+                }
+                let code = code.get_or_insert_with(|| {
                     TypedCode::from_ir(ir).expect("SQL JIT publication failed")
-                }),
-                inputs,
-            ),
-            Fallback::Shared { program, arguments } => (
-                program.kernel().expect("SQL JIT publication failed"),
-                arguments,
-            ),
+                });
+                (&*code, inputs)
+            }
+            Binding::Shared { program, arguments } => {
+                let (values, frame) = arguments.parts();
+                if let Some(kernel) = &program.numeric {
+                    if let Some(value) = kernel.run_bound(row, frame) {
+                        return value;
+                    }
+                }
+                (
+                    program.kernel().expect("SQL JIT publication failed"),
+                    values,
+                )
+            }
         };
         code.with_inputs(row, &mut self.scratch, None, None, values)
     }

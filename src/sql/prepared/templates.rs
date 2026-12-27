@@ -17,14 +17,9 @@ enum Symbol<'a> {
     WideInteger,
 }
 
-struct Kernel {
-    numeric: Option<Prepared>,
-    typed: Arc<Parameterized>,
-}
-
 #[derive(Default)]
 pub(in crate::sql) struct Templates<'a> {
-    kernels: HashMap<Vec<Symbol<'a>>, Kernel>,
+    kernels: HashMap<Vec<Symbol<'a>>, Arc<Parameterized>>,
     key: Vec<Symbol<'a>>,
     literals: Vec<Value>,
     pub(in crate::sql) reused: usize,
@@ -89,28 +84,19 @@ impl<'a> Templates<'a> {
                 }
             }
             assert_eq!(next, self.literals.len());
-            let typed = Arc::new(Parameterized {
+            let program = Arc::new(Parameterized {
+                numeric,
                 ir,
                 code: OnceLock::new(),
             });
             self.kernels
                 .entry(std::mem::take(&mut self.key))
-                .or_insert(Kernel { numeric, typed })
+                .or_insert(program)
         };
         PreparedExpr {
-            native: kernel
-                .numeric
-                .as_ref()
-                .map(|native| native.instantiate(&self.literals)),
-            fallback: Fallback::Shared {
-                program: Arc::clone(&kernel.typed),
-                // Numeric slots are cheap to copy and keep our scratch capacity.
-                // Move owned text values directly into the statement instead.
-                arguments: if kernel.numeric.is_some() {
-                    self.literals.clone()
-                } else {
-                    std::mem::take(&mut self.literals)
-                },
+            binding: Binding::Shared {
+                program: Arc::clone(kernel),
+                arguments: Arguments::bind(&mut self.literals, kernel.numeric.as_ref()),
             },
             scratch: Vec::new(),
         }
@@ -121,6 +107,63 @@ impl<'a> Templates<'a> {
 mod tests {
     use super::*;
     use crate::sql::ast::Column;
+
+    #[test]
+    fn bound_frames_keep_all_literals_and_columns_across_native_exits() {
+        let cols = ["A", "B", "C", "D", "E"].map(|name| Column {
+            name: name.into(),
+            ..Default::default()
+        });
+        let schema = RowCtx::new(&cols, &[], &[]);
+        let sql = [
+            "select a+b+1+2 from t",
+            "select a+b+11+12 from t",
+            "select a+b+c+d+e from t",
+            "select a+1+2+3 from t",
+            "select a+9007199254740993 from t",
+            "select a+1+2+3+4 from t",
+            "select a+b+c+d from t",
+            "select a+b+c+d+1 from t",
+        ];
+        let mut sites = {
+            let statements = crate::sql::batch::parse_batch(&sql, 1).unwrap();
+            let mut templates = Templates::default();
+            statements
+                .iter()
+                .map(|stmt| {
+                    let crate::sql::Statement::Select { select_exprs, .. } = stmt else {
+                        panic!("expected select");
+                    };
+                    let mut expr = templates.bind(&select_exprs[0], &schema);
+                    expr.prepare(&schema).unwrap();
+                    expr
+                })
+                .collect::<Vec<_>>()
+        };
+        for first in [1, 20, 1] {
+            let values = [first, 2, 3, 4, 5].map(Value::Int);
+            let row = RowCtx::new(&cols, &values, &[]);
+            let increments = [5, 25, 14, 6, 9_007_199_254_740_993, 10, 9, 10];
+            for (site, delta) in sites.iter_mut().zip(increments) {
+                let value = site.evaluate(&row);
+                let sum = first + delta;
+                if delta >= 1 << 53 {
+                    assert!(matches!(value, Value::Int(n) if n == sum), "{value:?}");
+                } else {
+                    assert!(
+                        matches!(value, Value::Float(n) if n == sum as f64),
+                        "{value:?}"
+                    );
+                }
+            }
+            let mut nulls = values;
+            nulls[0] = Value::Null;
+            let row = RowCtx::new(&cols, &nulls, &[]);
+            for site in &mut sites {
+                assert!(site.evaluate(&row).is_null());
+            }
+        }
+    }
 
     #[test]
     fn text_and_null_kernels_survive_the_binder_and_own_private_inputs() {

@@ -317,11 +317,14 @@ impl Prepared {
         self.slots = self.compiled.variables.iter().map(|name| row.slot(name)).collect();
     }
 
-    /// Instantiate a schema-bound kernel with independent numeric scratch.
-    /// The binder has verified the operator and literal types at every slot.
-    pub(crate) fn instantiate(&self, arguments: &[Value]) -> Self {
-        let mut frame = self.frame.clone();
-        let constants = &mut frame[self.compiled.variables.len()..];
+    pub(crate) fn frame_len(&self) -> usize {
+        self.frame.len()
+    }
+
+    /// Fill the constant suffix once. Each invocation writes the variable
+    /// prefix before entering native code. Literal types are part of the key.
+    pub(crate) fn bind_constants(&self, arguments: &[Value], frame: &mut [f64]) {
+        let constants = &mut frame[self.compiled.variables.len()..self.frame_len()];
         assert_eq!(constants.len(), arguments.len());
         for (slot, value) in constants.iter_mut().zip(arguments) {
             debug_assert!(!value.is_wide_integer());
@@ -332,24 +335,33 @@ impl Prepared {
                 _ => unreachable!("non-numeric argument in numeric template"),
             };
         }
-        Self {
-            compiled: Arc::clone(&self.compiled),
-            result_type: self.result_type,
-            frame,
-            slots: self.slots.clone(),
-        }
     }
 
     pub(crate) fn run(&mut self, row: &RowCtx) -> Option<Value> {
-        let compiled = &self.compiled;
-        let frame = &mut self.frame;
+        Self::evaluate(&self.compiled, self.result_type, &self.slots, &mut self.frame, row)
+    }
+
+    /// The shared template supplies the code and slots, the site owns its
+    /// writable frame. Check its extent before passing any pointer to the JIT.
+    pub(crate) fn run_bound(&self, row: &RowCtx, frame: &mut [f64]) -> Option<Value> {
+        let frame = &mut frame[..self.frame_len()];
+        Self::evaluate(&self.compiled, self.result_type, &self.slots, frame, row)
+    }
+
+    fn evaluate(
+        compiled: &Code,
+        result_type: NumType,
+        slots: &[Option<usize>],
+        frame: &mut [f64],
+        row: &RowCtx,
+    ) -> Option<Value> {
         for (i, name) in compiled.variables.iter().enumerate() {
             if name.eq_ignore_ascii_case("ROWNUM") {
                 if row.rownum <= 0 { return None; }
                 frame[i] = row.rownum as f64;
                 continue;
             }
-            let slot = self.slots.get(i).copied().unwrap_or_else(|| row.slot(name))?;
+            let slot = slots.get(i).copied().unwrap_or_else(|| row.slot(name))?;
             let value = row.vals.get(slot)?;
             if value.is_wide_integer() { return None; }
             frame[i] = match value {
@@ -366,7 +378,7 @@ impl Prepared {
             func(frame.as_ptr())
         };
         if !result.is_finite() { return None; }
-        Some(match self.result_type {
+        Some(match result_type {
             NumType::Bool => Value::Bool(result != 0.0),
             NumType::Int => {
                 if result.fract() == 0.0 && result.abs() < 9_007_199_254_740_992.0 {

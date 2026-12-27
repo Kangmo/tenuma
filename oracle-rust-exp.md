@@ -659,3 +659,19 @@ baseline feature. Rust's target_feature call rules require a compatible
 caller or an explicit safety argument. Restrict the hint to x86-64 and
 use a checked reference to the actual future cell. Never use the hint
 as evidence that a row exists or that its key can be indexed.
+
+The STOCK worker spent more diagnostic time dropping the predicates
+and assignments of 1,000 updates than executing the native mutation
+loop. The earlier allocation guard counted only new requests during
+execution, missing frees of vectors allocated during preparation. Track
+both. Share schema-bound kernels, keep mutable argument frames local
+and move typed literals out of binder scratch. The initial array syntax
+required Copy, which a SQL Value owning a String cannot implement.
+Use an inline const to construct each empty slot independently.
+
+Full scans became slower even though they freed fewer vectors. In the
+two-column projection, sixteen statements invoke the numeric predicate
+16,384 times at size 1,024. The new shared frame uses extra argument
+checks and the numeric helper spills two arguments onto the stack.
+Keep the full-scan control separate from the statement-heavy workload
+and measure each candidate before attributing the slowdown. See I16.

@@ -983,3 +983,42 @@ timers are excluded from the engine.
   Investigate durable contention separately from volatile throughput.
   I15, I16, I17, language coverage, physical multi-node qualification
   and recovery beyond one host remain open.
+
+#### M39ac2a — Shared expression kernels and private arguments
+
+- EXISTS / GAP. The first worker owns every STOCK statement. In the
+  isolated four-worker probe, destroying 1,000 update predicates and
+  assignment vectors took longer than running the update kernels. The
+  C worker reuses its direct operation and stores compact operands.
+  Inspect the prepared SQL binder, numeric code, typed code and the
+  allocator control. Remove repeated allocation of numeric frames,
+  schema slots and typed argument vectors on common parameterized sites.
+- COMPOSITION / GAP. Store both immutable native kernels and the bound
+  slots in the existing per-shape Arc. Preserve local scalar ownership
+  outside template matching. For up to two typed literals and four
+  numeric slots keep independent inputs in the binding. Use dynamic
+  storage for larger expressions. The numeric call must check frame
+  capacity before invoking its machine code. Preserve precision and
+  NULL exits, text ownership, typed native argument order and limits.
+- EXISTS / GAP. Reproduce per-statement frees in the allocation probe
+  before implementation. Verify varying literal count and frame width,
+  including spill and both sides of the wide-integer boundary, alternating
+  typed and numeric rows, post-binder lifetime, snapshot edits, rollback,
+  reordering and recovery. Run the isolated worker profile again. Use
+  the same 20c2ace inputs and Clang controls for prepared release timing.
+
+M39ac2a EXISTS / HAVE for template reuse, checked private frames, the
+cleanup guard and the profiled execution path. Record the signed row
+changes separately from the gains on warehouse statements.
+
+- M39ac2b COMPOSITION / GAP. Resolve the full-scan slowdown. The old
+  two-column projection is faster in all 60 pairs for cold and warmed
+  output. Compare forcing the numeric helper inline with grouping
+  immutable kernel metadata into one object. Use the existing per-row
+  JIT, checked length, typed exits, cost runner and disassembly. Do not
+  lower the frame check or change precision. Then isolate ORDER_LINE
+  staging, undo and index work on the new longest worker.
+- M40d2 COMPOSITION / GAP. Intermediate data, retained transaction
+  snapshots and execution deadlines still need resource limits.
+  Durable writer contention, PL/SQL compatibility, physical multi-node
+  scaling and recovery from loss of the shared host remain open.

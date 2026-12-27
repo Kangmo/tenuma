@@ -1370,3 +1370,37 @@ on both seeds, including a separate single-CPU oversubscription run.
   skipped hint falls through to normal row conversion. The existing
   direct and grouped checks consume only validated coordinates. No
   additional defect found.
+
+## M39ac2a — Parameterized scalar ownership
+
+- Traced the binding paths through Worker::compile, Templates::collect
+  and bind, PreparedExpr::prepare, statement execution and both native
+  ABIs. A template cache is per table. Its shape includes operator,
+  column names, literal types and the wide integer distinction. Numeric
+  and typed programs share the same owning Arc. Neither stores references
+  into the parsed batch. Shape and symbol limits still route unmatched
+  expressions through the local native binding.
+- The numeric suffix is filled in the same left-to-right order as the
+  emitter. The length of the original frame is the minimum required
+  length. Slice checks in bind_constants and run_bound precede every
+  external frame call. Evaluate fills the variable prefix before the
+  machine-code call. A NULL, unresolved slot, wide integer or nonfinite
+  result uses the typed JIT with the current site's inputs. No partial
+  numeric frame is ever passed to the typed program. Unbound local sites
+  still look up column names on demand.
+- Reviewed zero, one, two and spilled literal counts and the independent
+  numeric width bound. Inline storage moves owned values and drains the
+  binder vector, and dynamic storage takes it. Slots after count are
+  inaccessible. The two outputs of parts borrow disjoint fields. No
+  extra unsafe block, aliasing, mutable shared scratch or new executable
+  memory lifetime. Numeric code remains pinned until the final site is
+  dropped. Cancellation and rollback still drop all unconsumed bindings.
+- The measured free ceiling covers allocations created before execution.
+  The previous release failed at one and four workers and at all three
+  mixed-reply sizes. The allocation and byte controls remain independent.
+
+The end-to-end review checked the generated width-two scan and the
+numeric and typed entry points against the frame bounds. The cost script
+failed on all five old cases and passed on the new report. A new
+performance issue remains in the per-row predicate path, tracked under
+I16 with the old and new disassembly and controlled retest plan.

@@ -247,3 +247,21 @@ from code placement before attributing the change. Resolved no.
   control instruction placement, and check allocation counts alongside
   both the standalone formatter and actual prepared execution.
 - Resolved no.
+
+### M39ac2a retest of I15, I16 and I17
+
+- Reproduce with 30 alternating pairs of the 20c2ace and M39ac2a
+  unmetered rows runners at 1,024 rows. On CPUs 2 and 44 respectively
+  cold projection rose 13.04% and 13.27%, warm projection rose 12.01%
+  and 10.90%, first-row time rose 2.27% and 2.58% and update time rose
+  1.99% and 1.71%. Standalone formatting improved 14.42% and 18.01%.
+- Cause under investigation. Both projections used two munmap calls
+  and identical fresh allocation and byte counts on both builds.
+  The width-two stream site retained its length. Disassembly shows
+  additional frame dispatch, slice bounds and a change from register
+  arguments to two stack arguments on the numeric predicate path.
+  The earlier standalone format regression is against a different build.
+- Proposed solution. Compare the same binaries with isolated changes to
+  numeric dispatch and binding while preserving the frame length check.
+  Include ordered, NULL, wide integer, fractional and missing inputs.
+  Resolved no.
