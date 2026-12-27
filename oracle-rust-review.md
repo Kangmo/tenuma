@@ -2299,3 +2299,19 @@ All incoming keys still go through the checked offset path. The test
 counter is thread-local and absent from production. The regression
 compares every cell with a source-order enumeration and checks both
 axes just outside the rectangle, including aliases of valid flat slots.
+
+#### Post-commit review of f26bc5c
+
+Indexed src and tests and traced 51 roots in both directions. Checked
+the graph against the source. The local slot closures are unrelated
+to RowCtx::slot. Iterator map calls do not invoke the HA slot mapper.
+Only Grid::build and Grid::runs reach gathered_position. Both consume
+the immutable pairs that defined the bounds. Checked the u32 run end,
+the prefix sentinel and reverse scatter offsets against row counts.
+The direct and grouped constant-key paths preserve the signed primary
+origin. An append to a true grid promotes it to hashed primary buckets.
+Key edits invalidate affected positions. Index::group uses the checked
+probe path or primary lookup, then the native predicate checks surviving
+rows. No new correctness or memory-safety defect identified. Capture
+85 shows the measured binary, canonical fixture, grid check, client
+timings and recovery evidence. I16 and HISTORY timing remain open.
