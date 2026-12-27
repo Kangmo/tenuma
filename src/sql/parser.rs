@@ -81,19 +81,20 @@ impl Parser {
         self.aliases.iter().find(|(a, _)| a == t).map(|(_, r)| r.clone()).unwrap_or_else(|| t.to_string())
     }
 
-    /// Qualified or bare column reference with alias resolution on the table prefix.
-    fn col_ref(&mut self) -> String {
+    // A write target cannot fall back to an unqualified source column.
+    // Read each identifier separately so quoted dots stay in the name.
+    fn merge_column(&mut self, owner: &str) -> String {
         let first = self.ident();
-        if first.is_empty() { return first; }
-        if self.at_punct('.') {
-            self.next();
-            if let Tok::Ident(c) = self.next() {
-                let t = self.resolve_alias(&first);
-                return format!("{}.{}", t, c);
-            }
+        if !self.eat_punct('.') {
             return first;
         }
-        first
+        let column = self.ident();
+        if !first.eq_ignore_ascii_case(owner) || column.is_empty() {
+            self.err.get_or_insert_with(|| {
+                format!("ORA-00904: invalid identifier: {first}.{column}")
+            });
+        }
+        column
     }
 
     pub fn parse(mut self) -> Statement {
@@ -303,6 +304,7 @@ impl Parser {
         self.next(); // MERGE
         self.eat_kw("INTO");
         let (target, target_alias) = self.table_ref();
+        let owner = target_alias.as_deref().unwrap_or(&target);
         self.eat_kw("USING");
         let (source, source_alias) = if self.at_punct('(') && matches!(self.peek_at(1), Tok::Ident(s) if s == "SELECT") {
             self.next(); // (
@@ -325,14 +327,26 @@ impl Parser {
             if self.eat_kw("MATCHED") {
                 self.eat_kw("THEN"); self.eat_kw("UPDATE"); self.eat_kw("SET");
                 let mut assigns = Vec::new();
-                loop { let c = self.ident(); self.eat_op("="); let e = self.condition(); assigns.push((c, e)); if !self.eat_punct(',') { break; } }
+                loop {
+                    let column = self.merge_column(owner);
+                    if !self.eat_op("=") {
+                        return Statement::Error("ORA-00927: missing equal sign".into());
+                    }
+                    assigns.push((column, self.condition()));
+                    if !self.eat_punct(',') { break; }
+                }
                 matched = Some(assigns);
                 if self.eat_kw("DELETE") { self.eat_kw("WHERE"); matched_delete = Some(self.condition()); }
             } else if self.eat_kw("NOT") {
                 self.eat_kw("MATCHED"); self.eat_kw("THEN"); self.eat_kw("INSERT");
                 let mut cols = Vec::new();
                 if self.eat_punct('(') {
-                    if !self.at_punct(')') { loop { cols.push(self.ident()); if !self.eat_punct(',') { break; } } }
+                    if !self.at_punct(')') {
+                        loop {
+                            cols.push(self.merge_column(owner));
+                            if !self.eat_punct(',') { break; }
+                        }
+                    }
                     self.eat_punct(')');
                 }
                 self.eat_kw("VALUES");
@@ -344,6 +358,10 @@ impl Parser {
                 self.eat_punct(')');
                 not_matched = Some((cols, exprs));
             } else { break; }
+        }
+        // Embedded PL/SQL calls parse_stmt directly, bypassing parse().
+        if let Some(error) = self.err.take() {
+            return Statement::Error(error);
         }
         Statement::Merge { target, target_alias, source, source_alias, on, matched, matched_delete, not_matched }
     }

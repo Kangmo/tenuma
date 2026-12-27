@@ -1000,6 +1000,17 @@ fn exec_insert_select(table: &str, cols: &[String], query: &Statement, store: &m
     MutationKind::Insert.reply(inserted)
 }
 
+fn merge_slots<'a>(
+    table: &Table,
+    columns: impl Iterator<Item = &'a String>,
+) -> Result<Vec<usize>, String> {
+    columns
+        .map(|name| {
+            col_index(table, name).ok_or_else(|| format!("ORA-00904: invalid identifier: {name}"))
+        })
+        .collect()
+}
+
 /// Execute a MERGE against a cloned copy of the target rows, then write the
 /// result back in one pass — a multi-match error (ORA-30926) leaves the
 /// target untouched.
@@ -1013,6 +1024,18 @@ fn exec_merge(merge: &Statement, store: &mut Store) -> String {
     let target_table = match store.db.table(target) {
         Some(t) => t.clone(),
         None => return format!("ORA-00942: table or view does not exist ({})", target),
+    };
+    // Validate both branches before reading the source, including an
+    // empty source or a branch that the current data never takes.
+    let updates = matched.iter().flatten().map(|(name, _)| name);
+    let inserts = not_matched.iter().flat_map(|(cols, _)| cols);
+    let update_slots = match merge_slots(&target_table, updates) {
+        Ok(slots) => slots,
+        Err(error) => return error,
+    };
+    let insert_slots = match merge_slots(&target_table, inserts) {
+        Ok(slots) => slots,
+        Err(error) => return error,
     };
     // Load source rows with their column definitions.
     let (source_cols, source_rows) = match source {
@@ -1072,10 +1095,11 @@ fn exec_merge(merge: &Statement, store: &mut Store) -> String {
                     let mut combined_vals: Vec<Value> = new_target_rows[ti].clone();
                     combined_vals.extend(source_row.iter().cloned());
                     let ctx = RowCtx { cols: &combined_cols, vals: &combined_vals, tables: &combined_tables, rownum: 0 };
-                    for (colname, expr) in assigns {
-                        if let Some(idx) = target_table.cols.iter().position(|c| c.name.eq_ignore_ascii_case(colname)) {
-                            new_target_rows[ti][idx] = eval(expr, &ctx);
-                        }
+                    for (&slot, (_, expr)) in update_slots.iter().zip(assigns) {
+                        let Some(cell) = new_target_rows[ti].get_mut(slot) else {
+                            return "ORA-00947: not enough values in stored row".into();
+                        };
+                        *cell = eval(expr, &ctx);
                     }
                     if let Err(e) = rules.validate_all(&store.db, &target_table, &new_target_rows[ti], new_target_rows.iter(), Some(ti)) { return e; }
                     updated += 1;
@@ -1102,10 +1126,8 @@ fn exec_merge(merge: &Statement, store: &mut Store) -> String {
                     if cols.is_empty() {
                         for (i, e) in exprs.iter().enumerate() { if i < full.len() { full[i] = eval(e, &ctx); } }
                     } else {
-                        for (ci, cn) in cols.iter().enumerate() {
-                            if let Some(idx) = target_table.cols.iter().position(|c| c.name.eq_ignore_ascii_case(cn)) {
-                                full[idx] = exprs.get(ci).map(|e| eval(e, &ctx)).unwrap_or(Value::Null);
-                            }
+                        for (position, &slot) in insert_slots.iter().enumerate() {
+                            full[slot] = exprs.get(position).map(|e| eval(e, &ctx)).unwrap_or(Value::Null);
                         }
                     }
                     if let Err(e) = rules.validate_all(&store.db, &target_table, &full, new_target_rows.iter(), None) { return e; }

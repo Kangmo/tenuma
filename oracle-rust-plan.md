@@ -1376,3 +1376,33 @@ foreign key, multi-table rollback and restart tests passed.
   predicates and atomic staging, including mixed cell and row writes.
 - I22 EXISTS / GAP. Fix target binding for MERGE. The current parser
   rejects target qualification and silently ignores unknown columns.
+
+#### I22 — Resolve MERGE target columns before scanning source rows
+
+- EXISTS / GAP. The [Oracle MERGE example](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/MERGE.html)
+  qualifies assignment targets with the destination alias. The current
+  parser takes a single identifier and the executor ignores unknown
+  names. Reuse the identifier and column-reference readers, keep
+  qualified column tokens separate and verify the destination owner.
+- COMPOSITION / GAP. Bind update and explicit insert slots once before
+  the source loop. Reject invalid columns with ORA-00904 even on an
+  empty source. Keep old-row expression semantics, column order, mixed
+  assignments and existing validation and atomic publication.
+- Verify the native SQL and PL/SQL entries, table and alias owners,
+  invalid owners and unknown slots, empty sources and late constraints.
+  Compare valid unqualified statements with 71e22a2. Recheck release,
+  client rollback and warehouse controls.
+
+I22 review and remaining gaps
+
+- EXISTS / HAVE. Destination qualifiers are checked at parse time.
+  Slot lookup runs once for each assignment or named insert column.
+  Existing write validation, expression compilation and statement
+  staging are retained.
+- COMPOSITION / HAVE. Native CLI, PL/SQL, stored cells, empty input,
+  malformed assignment, failed HA commit, rollback and a process kill
+  after a second uncommitted MERGE exercise both destination lists.
+- I23 EXISTS / GAP. Preserve a quoted column as one identifier through
+  SQL reads. Check direct and wildcard projections against a conflicting
+  suffix, including a qualified expression and join. Do not change the
+  stored representation or introduce interpreted evaluation.

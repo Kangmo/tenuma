@@ -3451,3 +3451,26 @@ These are separate builds and time windows. Use the paired release
 results above for attribution. STOCK, and the combined ORDERS,
 CUSTOMER and HISTORY group, are now close on CPUs 44–47. The detailed
 timers still show substantial work in staging and publishing updates.
+
+### MERGE binding control (2026-12-27)
+
+Repeated the preceding two-seed comparison against 71e22a2 after
+changing destination binding in MERGE. The warehouse trace has no
+MERGE. Treat this as a regression control. All 720 runs agreed with
+the fixture. Across 180 paired measurements the median change in
+prepared throughput was −0.38%, with 69 wins. On CPUs 44–47 the
+four-worker medians in requests/s were as follows.
+
+| Seed | Before | Current | Scanning C | Indexed C | Indexed C / current SQL |
+|---|---:|---:|---:|---:|---:|
+| A | 583,353 | 577,714 | 319,627 | 926,697 | 1.60× |
+| B | 580,976 | 565,163 | 359,300 | 902,793 | 1.60× |
+
+Preparation took 11.815 and 11.816 ms. The respective execution times
+were 1.039 and 1.062 ms for 600 requests. The mixed trace runs in RAM
+and excludes durable commit costs. It is an adapted workload.
+
+The separate six durable recovery controls each recovered generation
+402 and all nine tables after 400 commits and 200 reads. With 1, 2 and
+4 clients, seed A delivered 45.77, 45.16 and 44.54 requests/s. Seed B
+delivered 46.68, 45.96 and 46.41. No conflict retries occurred.

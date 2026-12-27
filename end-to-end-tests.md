@@ -107,3 +107,7 @@ The CLI has usage and startup, a local SQL session (line input, results/errors, 
 - [x] M39ab5c. Verify socket and mapped byte identity, all-row allocation guard, invalidation and HA restart. Compare both servers and both transports with the same resident dataset.
 - [x] M39ac2e. Bind write metadata once per written table across interleaved groups. Verify zero schema rebinds on execution and live key changes, NULL ordering, swaps and rollback.
 - [x] M39ac2e. Check standalone CHECK and foreign key semantics, multiworker constraint failures, prepared SQL against both Clang modes, publication, restart and mapped delivery.
+- [x] I22. MERGE using target alias, table name and unqualified names, matched and unmatched actions, simultaneous old values, SQL and PL/SQL.
+- [x] I22. Reject a source-qualified target, unknown assignment and insert columns even on empty input, and roll back a late NULL failure.
+- [x] I22. Inspect quoted destination cells after a matched update and insert. Reject a missing equals sign or wrong insert owner. Check generation and exact rows across failed COMMIT, rollback and SIGKILL with another MERGE open.
+- [ ] I23. Read "cost.v" next to V, quoted keywords and literal stars via direct and wildcard SQL. Check qualified joins and native predicates.

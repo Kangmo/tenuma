@@ -765,3 +765,45 @@ fn local_transaction_spellings_match_the_ha_session() {
         client.count(0);
     }
 }
+
+#[test]
+fn qualified_merge_recovers_only_committed_rows() {
+    let dir = Cluster::new("merge-recovery");
+    let mut primary = dir.start("0");
+    let mut client = dir.primary("0", &mut primary);
+    client.check("create table dest(k int primary key,v int not null)", "created");
+    client.check("create table src(k int,delta int)", "created");
+    client.check("insert into dest values(1,20),(2,10)", "2 rows inserted");
+    client.check("insert into src values(1,5),(2,10),(3,15)", "3 rows inserted");
+    let merge = "merge into dest d using src s on (d.k=s.k) \
+                 when matched then update set d.v=d.v+s.delta \
+                 when not matched then insert(k,v) values(s.k,s.delta)";
+    let read = "select k,v from dest order by k";
+    let original = client.sql(read);
+    let generation = client.sql("status");
+    for (column, error) in [("s.v", "ORA-00904"), ("d.missing", "ORA-00904"), ("d.v", "ORA-01400")] {
+        client.check("begin", "Begin");
+        client.check(merge, "2 rows updated; 1 row inserted");
+        let bad = format!("merge into dest d using src s on (d.k=s.k) when matched then update set {column}=null");
+        client.check(&bad, error);
+        client.check("commit", "ORA-02091");
+        client.check("rollback", "Rollback");
+        assert_eq!(client.sql(read), original);
+        assert_eq!(client.sql("status"), generation);
+    }
+    client.check("begin", "Begin");
+    client.check(merge, "2 rows updated; 1 row inserted");
+    client.check("commit", "Commit");
+    let committed = client.sql(read);
+    assert!(committed.contains("3 rows selected") && committed.contains("25.000"));
+    let published = client.sql("status");
+    assert_ne!(generation, published);
+    client.check("begin", "Begin");
+    client.check(merge, "3 rows updated");
+    client.check(read, "30.000");
+    drop(primary);
+    let mut restarted = dir.start("0");
+    let mut recovered = dir.primary("0", &mut restarted);
+    assert_eq!(recovered.sql("status"), published);
+    assert_eq!(recovered.sql(read), committed);
+}

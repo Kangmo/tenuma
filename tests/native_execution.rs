@@ -164,3 +164,100 @@ fn ordered_resident_reads_preserve_nulls_ties_and_invalid_keys() {
     );
     assert_eq!(trace.matches("sql-native: pipeline").count(), 1, "{trace}");
 }
+
+#[test]
+fn merge_binds_qualified_targets_before_updating_rows() {
+    let sql = "create table dest(k int primary key,v int not null,prev int)
+insert into dest values(1,20,0),(2,10,0)
+create table src(k int,delta int)
+insert into src values(1,5),(2,10),(3,15)
+merge into dest d using src s on (d.k=s.k) when matched then update set d.v=d.v+s.delta,d.prev=d.v when not matched then insert(k,v,prev) values(s.k,s.delta,0)
+select k,v,prev from dest order by k
+merge into dest using src on (dest.k=src.k) when matched then update set dest.v=dest.v+src.delta,prev=dest.v
+select v,prev from dest where k=1
+begin merge into dest d using src s on (d.k=s.k) when matched then update set d.v=s.delta; end;
+select v,prev from dest where k=2
+";
+    let (out, trace) = execute(sql);
+    assert!(!out.contains("ORA-"), "{out}");
+    assert!(out.contains("2 rows updated; 1 row inserted"), "{out}");
+    assert!(
+        out.contains("1.000000000000000 | 25.000000000000000 | 20.000000000000000"),
+        "{out}"
+    );
+    assert!(
+        out.contains("3.000000000000000 | 15.000000000000000 | 0.000000000000000"),
+        "{out}"
+    );
+    assert!(
+        out.contains("30.000000000000000 | 25.000000000000000"),
+        "{out}"
+    );
+    assert!(
+        out.contains("10.000000000000000 | 20.000000000000000"),
+        "{out}"
+    );
+    assert!(trace.contains("sql-native: statement"), "{trace}");
+}
+
+#[test]
+fn merge_rejects_unknown_targets_even_without_source_rows() {
+    let (out, _) = execute(
+        "create table dest(k int primary key,v int not null)
+create table src(k int,v int)
+insert into dest values(1,10),(2,20)
+merge into dest d using src s on (d.k=s.k) when matched then update set missing=1
+merge into dest d using src s on (d.k=s.k) when not matched then insert(k,ghost) values(s.k,1)
+insert into src values(1,5),(2,null)
+merge into dest d using src s on (d.k=s.k) when matched then update set s.v=7
+merge into dest d using src s on (d.k=s.k) when matched then update set d.v=1,d.missing=2
+merge into dest d using src s on (d.k=s.k) when matched then update set d.v=s.v
+select k,v from dest order by k
+",
+    );
+    assert_eq!(out.matches("ORA-00904").count(), 4, "{out}");
+    assert_eq!(out.matches("ORA-01400").count(), 1, "{out}");
+    assert!(!out.contains("rows updated"), "{out}");
+    assert!(
+        out.contains("1.000000000000000 | 10.000000000000000"),
+        "{out}"
+    );
+    assert!(
+        out.contains("2.000000000000000 | 20.000000000000000"),
+        "{out}"
+    );
+}
+
+#[test]
+fn merge_keeps_quoted_dots_in_destination_names() {
+    use oracle_rust::{sql::run_sql_with, store::Store};
+
+    let mut store = Store::memory();
+    for statement in [
+        r#"create table dest(k int primary key,"cost.v" int)"#,
+        "create table src(k int,v int)",
+        "insert into dest values(1,0)",
+        "insert into src values(1,10),(2,20)",
+        r#"merge into dest d using src s on (d.k=s.k) when matched then update set d."cost.v"=s.v when not matched then insert(d.k,d."cost.v") values(s.k,s.v)"#,
+    ] {
+        let reply = run_sql_with(statement, &mut store);
+        assert!(!reply.contains("ORA-"), "{statement}: {reply}");
+    }
+    for (clause, code) in [
+        (r#"when matched then update set d."cost.v" 5"#, "ORA-00927"),
+        (
+            r#"when not matched then insert(s.k,d."cost.v") values(s.k,1)"#,
+            "ORA-00904",
+        ),
+    ] {
+        let sql = format!("merge into dest d using src s on (d.k=s.k) {clause}");
+        let reply = run_sql_with(&sql, &mut store);
+        assert!(reply.contains(code), "{reply}");
+    }
+    let rows = &store.db.table("DEST").unwrap().rows;
+    let costs: Vec<_> = rows
+        .iter()
+        .map(|row| row[1].to_text().parse::<f64>().unwrap())
+        .collect();
+    assert_eq!(costs, [10., 20.]);
+}

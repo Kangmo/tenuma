@@ -849,3 +849,21 @@ Counting STOCK binds over the whole replay produced two events. The
 first came from the fixture load. Recording prepare and execute markers
 showed exactly one bind before each marker and none after execute.
 Scope the counter to the operation being tested.
+
+### I22 — MERGE destinations and HA errors
+
+An aliased target left a dot at the expression parser. A missing
+unqualified column instead reported success, even on empty input.
+Read destination tokens separately, validate ownership, and resolve
+both lists against the destination schema before visiting the source.
+A bad target must reach embedded blocks through parse_stmt as well.
+
+An HA probe initially expected a second independent identifier error in
+an already failed transaction. Session::execute rejects further work with
+ORA-02091. Exercise each error after a fresh BEGIN, verify that COMMIT
+fails and ROLLBACK restores the original generation and rows.
+
+A direct check of a quoted write showed NULL on display even after a
+plain INSERT. Adding a sibling V revealed the actual collision. The
+wildcard read returned V twice. Inspect both stored values and SQL
+output, and use distinct values in columns sharing a suffix.

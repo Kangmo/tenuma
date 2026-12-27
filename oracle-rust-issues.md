@@ -376,3 +376,21 @@ strings and use the current unmetered cost runner for borrowed output.
 - Bind a target-qualified assignment after validating the qualifier,
   preserve plain assignments and reject unexpected owners.
 - Resolved no. The constraint change does not change parsing.
+- Resolved yes in I22. Match the qualifier against the target alias or
+  table. Bind both target lists before visiting even the first source
+  row. Invalid targets now reject the whole operation. SQL, PL/SQL and
+  HA tests cover the successful and rejected operations.
+
+### I23 — Quoted column read can return a sibling value, found in I22
+
+- Create dest(k int,"cost.v" int,v int), insert (1,10,99) and run
+  SELECT * FROM dest and SELECT "cost.v" FROM dest. The wildcard
+  displays 99 twice. The explicit expression returns NULL. Both
+  releases do this without MERGE. The stored values remain distinct.
+- The lexer emits QuotedIdent but atom only handles Ident for a column.
+  Wildcard expansion builds DEST.cost.v and the last-dot lookup in
+  RowCtx::slot treats V as the column. With no V sibling it returns NULL.
+- Preserve quoted names through expression parsing, label selection,
+  wildcard expansion and native slot binding. Verify explicit and
+  wildcard projection, filters, arithmetic and same-name joins.
+- Resolved no. The I22 test verifies the write independently of display.

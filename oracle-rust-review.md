@@ -1765,3 +1765,18 @@ including the first INSERT ALL row per table, live distinct proof,
 failed lookup, assignment to a key and discarded worker frame. No new
 correctness defect found. The separate I22 target parsing gap can
 silently accept an unknown column before the validator sees it.
+
+### I22 — destination binding and atomic MERGE
+
+Before compiling, traced direct SQL and the embedded parse_stmt route,
+alias selection, two branch lists and their expression vectors. The
+parser consumes an optional owner and dot and validates the owner
+against the alias or bare table. It transfers errors to the embedded
+statement as well. A missing equals sign fails before execution.
+
+Both vectors of indices are built from the destination schema before
+loading any source. Each zipped assignment reads the same pre-update
+image. A missing stored cell exits without publishing the staged copy.
+Explicit inserts write within a vector sized from that same schema.
+Existing source matching, row constraints, statement finish and HA
+generation changes are unchanged. The independent SELECT issue is I23.
