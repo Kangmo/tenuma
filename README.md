@@ -101,11 +101,11 @@ For repeated large responses on a trusted local connection, set
 `ORACLE_SHARED_REPLY_BYTES=2097152` on **both** HA members before
 startup. This example reserves a 2 MiB reply slot per participating
 connection. Existing socket clients continue using the ordinary stream.
-In the [latest in-place client comparison](oracle-rust-benchmarks.md#mapped-replies-with-bound-inputs),
-a 2 MiB slot reduced median paired latency by 16–27% on 96 KB to
-1.54 MB replies. A 512 KiB slot keeps the largest of these on the
-stream. Size the slot for the expected reply distribution and number
-of concurrent clients.
+In the [in-place Rust client comparison](oracle-rust-benchmarks.md#shared-memory-between-client-and-service),
+a 2 MiB slot reduced median paired latency by 33–66% on 96 KB to
+1.54 MB replies against a reused socket buffer. A 512 KiB slot keeps
+the largest of these on the stream. Size the slot for the expected
+reply distribution and number of concurrent clients.
 
 ```sh
 target/release/oracle --connect work/cluster --shared-replies

@@ -2278,3 +2278,24 @@ edit leaves primary positions usable and the live predicate sees the
 new value. Appends still extend a direct progression or promote to
 hashed buckets. No new correctness defect. I29 retains the measured
 full-grid overhead. Capture 84 shows the measured release.
+
+### M39ac2r — checked grid construction, 2026-12-28
+
+Before compiling, traced the two build variants and the selected
+production path. Store lookup supplies the immutable rows and both
+column positions. Missing cells or inexact numbers reject the gather.
+The empty case has a negative distance. Every retained coordinate
+lies between the minima and maxima from these same pairs. Widening to
+i64 before subtraction covers the full i32 range. The checked spans
+and product bound each computed slot by area minus one. No unchecked
+array access, new unsafe block, externally supplied offset or stored
+row pointer was introduced.
+
+A height of one retains the signed origin and the stricter primary
+span limit. Both its direct scan and grouped fallback use the same
+first coordinate. True grids detect exact row order, try consecutive
+ranges, then scatter any split runs in reverse to recover source order.
+All incoming keys still go through the checked offset path. The test
+counter is thread-local and absent from production. The regression
+compares every cell with a source-order enumeration and checks both
+axes just outside the rectangle, including aliases of valid flat slots.

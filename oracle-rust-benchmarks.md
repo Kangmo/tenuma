@@ -5240,3 +5240,242 @@ passed. The scoped version again took longer than 8cd1d61 (+2.74%,
 30 wins in 96 pairs). The two copies differed by −0.43% signed and
 3.50% absolute at the median. Current versus scoped took 0.93% less
 time, winning 60/96. The earlier append penalty remains under review.
+
+## Checked grid construction, 2026-12-28
+
+The handwritten C reference validates its dense layout before using
+offsets. SQL's first pass already validated each integer pair and found
+both axis bounds, yet the histogram and scatter passes each repeated
+two sign tests and two upper-bound comparisons per row. Disassembly of
+the optimized trial confirmed that the new builder uses widened
+subtraction, multiplication and addition with ordinary slice bounds
+checks. It handles a constant second key separately. Probes from SQL
+must still validate both axes. An excessive first coordinate could
+otherwise alias the next row of the rectangle.
+
+### Repeated construction on identical rows
+
+Compared three implementations in one process. The first was 689621d.
+The second reused validated coordinates. The third also moved the
+constant case to an early return. Reversed the order of the three
+entry points at link time and verified addresses with nm. Each process
+checked the warehouse replay, then round-tripped the typed rows through
+bincode and checked the serialized bytes. All variants used those same
+allocations. Timed each build including fallback, checked cardinality
+and dropped the result outside the timer.
+
+Five processes per seed, CPU (2 or 44) and link order rotated through
+all six call orders 20 times per index. Each percentage is a median
+of 2,400 paired time changes against the first implementation. The
+33,600 triples share 40 processes. Negative means faster.
+
+| Key | Reuse, forward | Split, forward | Reuse, reverse | Split, reverse |
+|---|---:|---:|---:|---:|
+| CUSTOMER ID, district | −4.07% | −7.49% | −3.84% | −7.25% |
+| ORDERS ID, district | −6.52% | −7.19% | −6.47% | −7.26% |
+| ORDERS customer, district | −5.93% | −6.13% | −5.88% | −6.35% |
+| ORDER_LINE order, district | −1.89% | −3.82% | −2.44% | −5.12% |
+| ORDERS district, warehouse | −0.16% | +0.06% | 0.00% | +0.43% |
+| STOCK item, warehouse | −3.81% | −13.19% | −3.80% | −12.99% |
+| DISTRICT ID, warehouse | −10.00% | −20.00% | −0.99% | −10.00% |
+
+The split version won on all four two-dimensional shapes in both
+layouts. DISTRICT took only 80–100 ns, so timer granularity matters.
+The constant ORDERS case gave up less than half a percent.
+
+### Initial construction during execution
+
+Two separate instrumented builds ran 12 alternating pairs per seed,
+worker count (1 or 4) and starting CPU (2 or 44). All 192 runs
+verified replies, final state and the same nine index cardinalities.
+Times are independent medians. Changes and wins compare matched runs.
+
+| Key or sum | Prior µs | Current µs | Time change | Wins |
+|---|---:|---:|---:|---:|
+| CUSTOMER ID | 45.633 | 44.821 | −1.47% | 66/96 |
+| ORDERS ID | 40.508 | 34.666 | −5.64% | 76/96 |
+| ORDERS customer | 46.956 | 46.214 | −1.39% | 60/96 |
+| ORDER_LINE order | 194.274 | 193.277 | +0.03% | 48/96 |
+| Three constant cases | 35.348 | 33.804 | −3.90% | 71/96 |
+| All nine builds | 379.247 | 374.291 | −1.11% | 56/96 |
+
+The largest first build, ORDER_LINE, was flat. The sum across concurrent
+workers includes overlap. At four workers it changed by +0.01% on
+CPUs 2–5 and −6.42% on CPUs 44–47. Use the release comparison below
+for elapsed time.
+
+### Prepared SQL and handwritten C
+
+Compared the prior and current SQL releases and both C strategies on
+the same two frozen 600-request traces. Clang 21.1.8 used -O3, native
+architecture and tuning, full LTO and profiles from verified indexed
+and scan runs for each seed. The reference checks exercised 1–16
+workers, malformed inputs, a changed payment and address and undefined
+behavior sanitizers. Rotated all four programs over 15 rounds per cell.
+All 720 executions matched reads and nine final tables. SQL additionally
+verified the complete reply stream.
+
+Rates are requests per second on a resident in-process replay. Parsing,
+binding and native compilation precede the SQL execution interval.
+Execution includes starting and joining workers and producing results.
+Socket transport and durable publication are separate. These are
+internal workload rates and cannot be reported as tpmC. Columns give
+independent medians except for paired changes and win counts. CPU is the
+first allowed core. CPUs 2–5 span two L3 caches and 44–47 share one.
+Both sets are on host node 0.
+
+| Seed | Workers | CPU | Prior SQL | Current SQL | Change | Wins | Prep ms | Execute ms | Scan C | Indexed C | C / SQL |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 273,038 | 275,685 | +0.81% | 11/15 | 22.489 | 2.176 | 227,744 | 1,173,181 | 4.26× |
+| A | 1 | 44 | 277,140 | 276,968 | -0.13% | 7/15 | 22.237 | 2.166 | 223,879 | 1,205,291 | 4.35× |
+| A | 2 | 2 | 349,940 | 367,147 | +0.62% | 10/15 | 17.014 | 1.634 | 277,213 | 946,977 | 2.58× |
+| A | 2 | 44 | 373,091 | 373,399 | +0.31% | 10/15 | 16.123 | 1.607 | 330,454 | 1,004,628 | 2.69× |
+| A | 4 | 2 | 588,434 | 585,173 | -2.33% | 6/15 | 11.994 | 1.025 | 268,006 | 730,108 | 1.25× |
+| A | 4 | 44 | 678,960 | 676,177 | +0.45% | 8/15 | 11.340 | 0.887 | 347,544 | 875,895 | 1.30× |
+| B | 1 | 2 | 277,385 | 277,318 | +0.59% | 10/15 | 22.206 | 2.164 | 228,286 | 1,186,991 | 4.28× |
+| B | 1 | 44 | 277,422 | 278,398 | +0.16% | 10/15 | 22.186 | 2.155 | 225,661 | 1,182,282 | 4.25× |
+| B | 2 | 2 | 369,195 | 372,055 | +0.18% | 9/15 | 16.459 | 1.613 | 329,946 | 1,049,342 | 2.82× |
+| B | 2 | 44 | 370,593 | 370,738 | -0.26% | 5/15 | 16.139 | 1.618 | 320,093 | 1,026,532 | 2.77× |
+| B | 4 | 2 | 590,691 | 580,095 | -1.99% | 4/15 | 11.903 | 1.034 | 296,702 | 723,553 | 1.25× |
+| B | 4 | 44 | 671,325 | 664,959 | +0.16% | 8/15 | 11.338 | 0.902 | 341,316 | 872,614 | 1.31× |
+
+SQL won 98/180 matched pairs. The median rate change was +0.16%.
+The four-worker runs on CPUs 2–5 lost 2.33% and 1.99%, while those
+on CPUs 44–47 gained 0.45% and 0.16%. Small changes require a control
+for timing variation.
+
+### Release timing variation
+
+In each triple, ran the current release and two byte-identical copies
+of the prior release. The six orders ran four times per seed and CPU
+set at one and four workers. All 576 replays passed. The two copy
+columns are median signed and median absolute rate differences between
+the copies. The current rate is compared to their within-triple mean.
+
+| Workers | First CPU | Triples | Copy difference | Absolute difference | Current change | Current wins |
+|---:|---|---:|---:|---:|---:|---:|
+| 1 | 2 | 48 | +0.07% | 1.56% | +0.13% | 27 |
+| 1 | 44 | 48 | -0.16% | 0.70% | +0.62% | 35 |
+| 1 | Both | 96 | -0.10% | 0.92% | +0.59% | 62 |
+| 4 | 2 | 48 | +2.87% | 12.01% | -1.36% | 23 |
+| 4 | 44 | 48 | -0.19% | 3.97% | +1.08% | 26 |
+| 4 | Both | 96 | +0.47% | 6.88% | +0.53% | 49 |
+
+The four-worker deficit on CPUs 2–5 repeated in direction, but the
+median absolute difference between identical copies there was 12.01%.
+The interval of interest lasts about a millisecond. The observed
+end-to-end change is too small to attribute to the grid work. The
+warm same-process comparison provides the strongest evidence for
+retaining the builder change.
+
+### Isolated table groups
+
+Timed each already prepared group on one worker, rotating the eight
+table groups through each starting position twice per seed and CPU.
+All 128 runs restored replies by statement ordinal and matched the
+complete result stream, canonical reads and final state. Changes are
+paired time differences, with 64 pairs per table.
+
+| Table | Prior µs | Current µs | Time change | Wins |
+|---|---:|---:|---:|---:|
+| STOCK | 570.35 | 563.14 | -0.22% | 32/64 |
+| ITEM | 350.34 | 338.03 | -2.55% | 49/64 |
+| ORDERS | 368.18 | 357.92 | -1.42% | 45/64 |
+| DISTRICT | 93.10 | 96.41 | +1.30% | 27/64 |
+| ORDER_LINE | 407.74 | 402.71 | -0.59% | 35/64 |
+| CUSTOMER | 210.00 | 210.53 | -1.52% | 36/64 |
+| HISTORY | 23.22 | 23.20 | +3.55% | 22/64 |
+| WAREHOUSE | 81.69 | 75.50 | -2.32% | 37/64 |
+
+The HISTORY inserts made no two-key probes. Their paired time rose
+3.55% despite similar independent medians. Keep the append investigation
+open and use a separate control before attributing the shift.
+
+### Execution costs and row controls
+
+Instrumented separately on each seed, the single worker allocated
+1,744 times and made 24 munmap calls. Four workers allocated 1,773
+times and made 106 and 89 system calls, including thread setup and
+synchronization. The independent update loops made no system calls.
+The prepared projection with reused storage made two munmap calls
+per 16 statements.
+
+At 1,024 rows in 24 alternating pairs on CPUs 2 and 44, prepared
+updates took 11.32% less time and full-table standalone updates took
+6.84% less time. Prepared points took 2.13% longer and mixed replies
+0.18% longer. Fresh and reused prepared projection took 8.42% and
+8.83% longer. Ordered first-row selection moved −0.05%. The projection
+query uses a range predicate, so the changed two-key builder cannot
+explain those shifts through direct execution.
+
+In a second diagnostic, used a runtime switch in a single executable
+per version. Either ran the identical 1,024-row projection immediately
+or followed the normal sequence of operations. Rotated all four
+combinations through all 24 permutations on each CPU. Each measurement
+used 16 statements with preparation excluded and checked every result.
+
+| When | Buffers | Prior µs | Current µs | Paired time change | Wins |
+|---|---|---:|---:|---:|---:|
+| After earlier operations | Fresh | 743.08 | 741.41 | +0.34% | 21/48 |
+| After earlier operations | Reused | 716.20 | 713.82 | −0.20% | 25/48 |
+| First | Fresh | 1,186.59 | 1,220.33 | +2.02% | 14/48 |
+| First | Reused | 700.85 | 721.29 | +1.21% | 13/48 |
+
+Earlier work affected fresh-buffer time in both releases. Changing
+the driver also changed the comparison even on the standard sequence.
+The initial 8–9% loss did not recur in this driver, but it remains
+measurable in the original one. I16 remains open.
+
+### Correctness and durability checks
+
+The new unit test first failed on the previous implementation with
+six calls to the probe validator during a six-row build. The selected
+builder made zero. It preserved checked probes for all twelve layouts
+covering both signed extremes, direct and shuffled input, adjacent and
+split duplicates, holes and adjacent out-of-range keys. A separate CLI
+differential ran 4,300 commands per release across 200 tables. Both
+produced byte-identical output, including 3,100 counts independently
+checked against the model before and after edits and rollback.
+
+All 255 debug and 255 release tests passed, along with the borrow
+lifetime check, node 0 placement and publication fault tests. Two
+unacknowledged readers held distinct versions across a primary kill.
+Restart retained a committed key change and discarded 65 updates.
+Both traces ran through the ordinary and mapped durable service,
+checking every reply and all nine recovered tables.
+
+The host Docker case used one physical NUMA node. SIGKILL preserved
+acknowledged commits and discarded an open transaction. The two-node
+case used one container per virtual NUMA node in the guest. Killing
+the primary, promotion, rejoin, failback and cold recovery all passed.
+Guest resets covered open writes, staged publication and acknowledged
+commits on new and reused slots. A physical multi-socket run remains
+outstanding. The five-query analytical smoke run completed without
+engine errors, with a sum of medians of 10.048 ms. It used the small
+local fixture and has no certified TPC-H score.
+
+### Shared memory between client and service
+
+On the two durable traces the existing Linux shared client received
+an eight-byte response header for workloads of 186,686 and 187,329
+bytes. After restart, reading all nine tables through the ordinary
+socket needed 497 reads for each payload (4,047,926 and 4,048,076
+bytes plus the header). Each mapped session read the header in one
+call, consumed the same payload directly from the mapping and sent
+an acknowledgement. These counts exclude descriptor negotiation.
+The service retains a single copy into a private slot after successful
+execution and any required publication. The client has read-only
+access. No table pages or speculative writes enter the mapping.
+
+Ran the [Rust client comparison](#in-place-rust-client-2026-12-28)
+against this release on CPUs 2–3 and 44–45. Both clients used warmed
+persistent connections, compared every byte and alternated order.
+The regular client reused its receive buffer. The 3,020-byte control
+stayed inline. All 96 pairs eligible for mapping favored shared memory.
+
+| Bytes | Socket µs | Shared session µs | Paired time change | Shared wins |
+|---:|---:|---:|---:|---:|
+| 3,020 | 25.15 | 25.24 | -0.15% | 16/32 |
+| 96,052 | 50.43 | 33.73 | -32.97% | 32/32 |
+| 384,149 | 126.47 | 57.95 | -54.14% | 32/32 |
+| 1,536,533 | 426.40 | 145.08 | -65.91% | 32/32 |

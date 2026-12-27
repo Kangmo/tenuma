@@ -611,3 +611,32 @@ strings and use the current unmetered cost runner for borrowed output.
   differed by 3.50% absolute at the median. This table has no probe.
   Check directory setup and worker cleanup separately before changing
   the scope rule. Cause unconfirmed. Resolved no.
+
+### I29 follow-up, M39ac2r
+
+- The probe validator ran once per direct input and twice per scattered
+  input after the gather had proven the bounds. Disassembly confirmed
+  repeated sign and upper-bound branches. Early primary-only return
+  plus a distinct builder offset removed that work. The independent
+  probe still rejects invalid coordinates on either axis.
+- Repeat all seven layouts on the same rows with both link orders and
+  all six call orders. All four two-key warm builds improved 3.82–7.49%
+  over 689621d. Resolved yes for the repeated two-key build regression.
+  Initial ORDER_LINE construction stayed flat (+0.03%, 48/96 wins).
+  This finding does not establish a general throughput gain.
+
+### I16 and HISTORY, M39ac2r
+
+- Run the standard row cost driver on 1,024 rows. Fresh and reused
+  projection took 8.42% and 8.83% longer. A second driver varied
+  earlier operations at runtime within each executable. Its standard
+  sequence changed +0.34% and −0.20%, while projecting first changed
+  +2.02% and +1.21%. Prior work changes the absolute cost. It cannot
+  alone explain the difference between executables. Compare generated
+  and helper addresses and instruction samples in the affected driver.
+  Root cause open. Resolved no.
+- Rotate each of eight table groups through all positions twice per
+  CPU and seed. HISTORY took 3.55% longer at the paired median, with
+  22/64 wins. These inserts bypass the changed builder. Isolate
+  append, allocation and reply costs before modifying that path.
+  Root cause open. Resolved no.

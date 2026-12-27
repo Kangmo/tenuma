@@ -1912,3 +1912,42 @@ results and times query receipt through consumption and ACK.
   plans and general projection without exposing extra result columns.
   HA group eligibility, production resource bounds and qualification
   on physical multi-socket hardware remain open.
+
+### M39ac2r — First-build cost for two-key grids
+
+- EXISTS / HAVE. Confirm live cardinalities and assembly. The first
+  gather checks every numeric pair and computes the exact rectangle.
+  The two scatter loops repeat two sign and two upper-bound checks per
+  input. C validates its dense layout before calculating row offsets.
+- COMPOSITION / GAP. Count calls to the probe validator in tests.
+  Exercise complete, shuffled, split and adjacent keys, both signed
+  extremes, empty cells and out-of-range probes that would otherwise
+  alias another row. Verify the expected failure before changing code.
+- COMPOSITION / GAP. Compare separating the constant-key exit and
+  using only proven coordinates during direct, run and grouped builds.
+  Keep independent checks for every probe and the checked rectangle,
+  primary span, numeric conversion and memory limits. No unchecked
+  indexing. Compare both function orders using the same typed rows.
+- COMPOSITION / GAP. Run fresh builds, ordered SQL, scoped and general
+  batch changes, recovery and full matched Clang and prepared SQL
+  tests on both traces. Retain a measured improvement only after
+  inspecting regressions, HISTORY, I16 and binary-to-binary variation.
+
+#### Gap Registry after M39ac2r
+
+- EXISTS / HAVE. The direct build failed the new probe-count check
+  before implementation. Gathered pairs now use their proven rectangle
+  during direct, run and scatter construction. Constant primary buckets,
+  external probes and live residual checks retain their own limits.
+- COMPOSITION / HAVE. Two code orders, fresh construction, 200 CLI
+  tables, both prepared traces, Clang controls and identical executables
+  verified. I29 is closed for repeated builds. The first ORDER_LINE
+  build remains flat and the warehouse-wide change is inconclusive.
+- EXISTS / PARTIAL. Optimizing for prepared groups leaves the general
+  HA batch on its versioned path. Keep the existing mapped client for
+  large local replies and the ordinary socket for small ones.
+- COMPOSITION / GAP. Investigate the cross-cache four-worker spread,
+  the largest first build, the HISTORY append difference and I16.
+  Bind unprojected ORDER BY source keys under I11/I18 with the same
+  validation as projected keys. Physical multi-socket testing, resource
+  bounds and production qualification remain open.

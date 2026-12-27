@@ -1077,3 +1077,16 @@ suppressed and prove rejection with an actual 64 KiB slot.
   autocommitted after the preceding COMMIT. Opening a transaction with
   BEGIN before both edits restored all 12 hits on ROLLBACK. Include the
   transaction boundary explicitly when testing snapshot restoration.
+
+### M39ac2r, 2026-12-28
+
+- A direct six-row build entered the external coordinate validator
+  six times. Both scatter passes also repeated its lower and upper
+  checks. The gather had already established the complete rectangle.
+  Reuse that proof only for values from the same gather. A flat slot
+  bound alone is insufficient on probes because one out-of-range
+  axis can still name a slot inside the rectangle.
+- Repeated ORDER_LINE builds sped up in two link orders, while initial
+  construction was even across 96 pairs. Repeated construction on the
+  same allocations excludes much of the first visit to the rows.
+  Report both measurements separately from end-to-end throughput.
