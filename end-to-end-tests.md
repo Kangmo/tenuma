@@ -105,3 +105,5 @@ The CLI has usage and startup, a local SQL session (line input, results/errors, 
 - [x] M39ac2d. Check proof reuse on repeated and interleaved first-row queries, live residual edits, direction and column changes, unsorted appends, version changes, rollback and bounded retention.
 - [x] M39ab5c. Compare single-query text and typed results, abort during the first oversized row, verify sparse count headers, exact and short budgets, multibyte fields and ordered output.
 - [x] M39ab5c. Verify socket and mapped byte identity, all-row allocation guard, invalidation and HA restart. Compare both servers and both transports with the same resident dataset.
+- [x] M39ac2e. Bind write metadata once per written table across interleaved groups. Verify zero schema rebinds on execution and live key changes, NULL ordering, swaps and rollback.
+- [x] M39ac2e. Check standalone CHECK and foreign key semantics, multiworker constraint failures, prepared SQL against both Clang modes, publication, restart and mapped delivery.

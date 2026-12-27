@@ -1726,3 +1726,31 @@ only standalone and render callers, while batch ranges use take_range.
 Checked early exit and byte counts through Session::complete, inline
 errors and the ACK branch. Reviewed meter warmup and allocation guard
 against all sizes. No new correctness defect found.
+
+### M39ac2e — Write constraints by table group
+
+Before compilation, traced Worker::compile and run through the emitted
+group boundary, Insert and Update, Frame::execute and stage_update,
+the full validators and Store publication. A batch exclusively borrows
+the store, rejects DDL and keeps each table in one group. Each group
+has one queue entry, even with no writes. The next boundary drops
+only the finished entry. An error exits the worker and the partition
+retains its undo entries until batch success. The rules hold positions
+only, with no table, expression or row pointers shared across workers.
+
+Checked the previous required-column and unique key ordering against
+WriteRules. Inline and table constraint keys use the same resolution
+as before. NULL, simultaneous assignment, duplicate target columns,
+short stored rows and column-before-table CHECK order are unchanged.
+Indexed misses have no candidates. Live distinct proofs still precede
+the final position borrow. Only unproved keys are scanned against the
+visible staged image. A full candidate remains necessary with CHECKs
+or references. Insert checks the visible prefix. Explicit table-level
+and foreign key checks still use live rows. Delete has no write checks.
+
+Checked INSERT SELECT, MERGE and UPDATE FROM against the bound target.
+For multi-table inserts the first row for each actual destination creates
+one staging entry. Each later row uses the same rules and staged prefix.
+Only the final loop publishes. A duplicate, failed check or NULL on any
+branch returns before publication. No new unsafe code or indexing with
+unvalidated row offsets. The new grammar finding is tracked as I22.

@@ -3,7 +3,7 @@
 //! disjoint tables from the same version. Rollback uses a scoped undo log.
 use super::mutation::{Insert, Kind, Update};
 use super::{ast::Expr, exec_stmt, plsql::PlException, Statement, Store};
-use super::{prepared::Templates, RowCtx};
+use super::{prepared::Templates, RowCtx, WriteRules};
 use crate::capacity::Capacity;
 use crate::jit_emitter::{operations, Context, Emitter, MachineCode};
 use crate::mlir::direct::{FilterTemplates, Plan};
@@ -143,6 +143,8 @@ impl Frame<'_, '_> {
 
 #[derive(Default)]
 struct Bindings<'a> {
+    // One entry per table group, including read-only boundaries.
+    rules: VecDeque<Option<WriteRules>>,
     reads: VecDeque<Plan<'a>>,
     writes: VecDeque<Update<'a>>,
     inserts: VecDeque<Insert<'a>>,
@@ -175,10 +177,12 @@ impl<'a> Worker<'a> {
                 // value or undo entry borrows its candidate positions.
                 emitter.call(done, |frame: &mut Frame| {
                     frame.store.lookups.finish_group();
+                    frame.bindings.rules.pop_front();
                     Ok(true)
                 });
             }
             let schema = RowCtx::new(&store.db.tables[table].cols, &[], &[]);
+            let mut rules = None;
             let mut templates = Templates::default();
             let mut filters = FilterTemplates::default();
             let mut prepare = |expr| templates.bind(expr, &schema);
@@ -213,20 +217,28 @@ impl<'a> Worker<'a> {
                     if strict {
                         update.prepare(&schema)?;
                     }
+                    rules.get_or_insert_with(|| WriteRules::bind(&store.db.tables[table]));
                     bindings.writes.push_back(update);
                     emitter.call(done, move |frame: &mut Frame| {
                         let update = frame.bindings.writes.pop_front().unwrap();
-                        let output = update.execute(frame.store, &mut frame.replacements);
+                        let rules = frame.bindings.rules[0]
+                            .as_ref()
+                            .expect("bound update rules");
+                        let output = update.execute(frame.store, &mut frame.replacements, rules);
                         frame.affected(Kind::Update, output)
                     });
                 } else if let Some(insert) = Insert::bind(&store.db.tables[table], stmt) {
                     if strict {
                         insert.prepare()?;
                     }
+                    rules.get_or_insert_with(|| WriteRules::bind(&store.db.tables[table]));
                     bindings.inserts.push_back(insert);
                     emitter.call(done, move |frame: &mut Frame| {
                         let insert = frame.bindings.inserts.pop_front().unwrap();
-                        let output = insert.execute(frame.store);
+                        let rules = frame.bindings.rules[0]
+                            .as_ref()
+                            .expect("bound insert rules");
+                        let output = insert.execute(frame.store, rules);
                         frame.affected(Kind::Insert, output)
                     });
                 } else if strict {
@@ -251,6 +263,7 @@ impl<'a> Worker<'a> {
                 }
                 emitter.if_false(done);
             }
+            bindings.rules.push_back(rules);
             reused += templates.reused + filters.reused;
         }
         if super::native::tracing() {
@@ -521,4 +534,40 @@ fn native_worker_releases_indexes_at_table_boundaries() {
     assert_eq!(lane.get(4), "0 rows selected.\n");
     assert_eq!(Arc::weak_count(&store.db.tables[0]), 0, "finished group");
     assert_eq!(Arc::weak_count(&store.db.tables[1]), 1, "current group");
+}
+
+#[test]
+fn bind_write_constraints_once_per_written_table() {
+    use super::{run_sql_with, KEY_BINDS};
+    let mut store = Store::memory();
+    for sql in [
+        "create table stock(id int,qty int)",
+        "create table ledger(id int primary key,v int not null)",
+        "create table prices(id int primary key)",
+        "insert into prices values(1)",
+    ] {
+        assert!(!run_sql_with(sql, &mut store).starts_with("ORA-"));
+    }
+    let sql = parse_batch(
+        &[
+            "insert into stock values(1,5)",
+            "select id from prices where id=1",
+            "insert into ledger values(1,4)",
+            "update stock set qty=qty-1 where id=1",
+            "select id from prices where id=2",
+            "update ledger set v=v+1 where id=1",
+            "select id from prices where id=3",
+            "update stock set qty=qty-1 where id=1",
+            "select qty from stock where id=1",
+        ],
+        1,
+    )
+    .unwrap();
+    KEY_BINDS.set(0);
+    let plan = Batch::prepare_executable(&mut store, &sql, 1).unwrap();
+    let prepared = KEY_BINDS.replace(0);
+    let replies = plan.execute().unwrap();
+    assert_eq!(replies[8], "1 rows selected.\nQTY\n3.000000000000000\n");
+    assert_eq!(replies[5], "1 row updated");
+    assert_eq!((prepared, KEY_BINDS.get()), (2, 0));
 }

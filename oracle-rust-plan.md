@@ -1340,3 +1340,39 @@ largest fixture. The old second session had 630–715 faults per request.
   across HA requests without exposing unfinished output or retaining
   unbounded session capacity. Keep ACK and publish ordering intact.
   Continue the independent I21 controls and M39ac2e STOCK work.
+
+#### M39ac2e — Bind write constraints by table
+
+- EXISTS / HAVE. The order-preserving batch groups table-local statements
+  under an exclusive store borrow. DDL is outside the accepted batch.
+  Unique key locations, required slots and CHECK column locations are
+  stable for this lifetime. Standalone DML binds against the current table.
+- COMPOSITION / GAP. Build one shared schema description per written
+  table in worker order. Use the existing group boundary to advance
+  metadata. Keep read-only groups aligned without scanning their columns.
+  Reuse the same validation code in standalone writes and prepared
+  INSERT and UPDATE. Check required slots in schema order and evaluate
+  the last assignment to a repeated slot against the original row.
+- EXISTS / GAP. Keep candidate values, live unique proofs, key-changing
+  assignments, earlier staged changes, CHECK results, foreign references
+  and error order dynamic. No borrowed row survives mutation. Preserve
+  rollback, malformed-row guards, statement order and NUMA gates.
+- COMPOSITION / GAP. Count key binding across mixed insert and update
+  groups and read-only boundaries. Compare constraint failures with the
+  old release. Check 1, 2 and 4 workers and both Clang modes on two
+  inputs and CPU placements, separate preparation, count allocations
+  and syscalls, and repeat durability and mapped reply checks.
+- M39ac2e extension COMPOSITION / GAP. The same validator is used
+  inside INSERT SELECT, UPDATE FROM, MERGE and multitable INSERT.
+  Avoid rebuilding its new vectors for each row. Bind one description
+  per destination with the existing staged rows and test late failure.
+
+M39ac2e COMPOSITION / HAVE. All three execution-time schema walks
+disappeared on STOCK. Shared validation and live key, NULL, CHECK,
+foreign key, multi-table rollback and restart tests passed.
+- M39ac2g EXISTS / GAP. Compare native mutation dispatch and publication
+  costs against the three direct C field writes. Inspect generation
+  boundaries, version detach, undo and buffer ownership. Require live
+  predicates and atomic staging, including mixed cell and row writes.
+- I22 EXISTS / GAP. Fix target binding for MERGE. The current parser
+  rejects target qualification and silently ignores unknown columns.

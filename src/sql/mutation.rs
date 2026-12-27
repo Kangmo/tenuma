@@ -16,7 +16,8 @@ struct Frame<'a, 'b> {
     columns: &'b [String],
     rows: Option<&'b [Vec<Expr>]>,
     assignments: Vec<(usize, PreparedExpr)>,
-    keys: Vec<Vec<usize>>,
+    rules: &'a WriteRules,
+    pending_keys: Vec<&'a [usize]>,
     inserted: Vec<Vec<Value>>,
     changed: HashMap<usize, Vec<Value>>,
     cells: Option<&'a mut Vec<Replacement>>,
@@ -121,7 +122,8 @@ fn compile(kind: Kind) -> Result<MachineCode<Mutation>, PlException> {
             // Prepared literal rows are already in their final layout.
             // Only the validated prefix is visible to the next candidate.
             let existing = f.table.rows.iter().chain(&f.inserted[..f.index]);
-            validate_with_keys(f.db, f.table, &f.inserted[f.index], existing, None, &f.keys)
+            f.rules
+                .validate_all(f.db, f.table, &f.inserted[f.index], existing, None)
                 .map_err(|e| PlException::from_ora_message(&e))?;
             Ok(true)
         }),
@@ -165,7 +167,7 @@ impl Frame<'_, '_> {
             }
             // All assignments read the original row. The last assignment
             // to a repeated column supplies its value for validation.
-            return validate_required(self.table, |slot| {
+            return self.rules.validate_required(self.table, |slot| {
                 cells[start..]
                     .iter()
                     .rev()
@@ -187,13 +189,13 @@ impl Frame<'_, '_> {
             .iter()
             .enumerate()
             .map(|(i, v)| self.changed.get(&i).unwrap_or(v));
-        validate_with_keys(
+        self.rules.validate(
             self.db,
             self.table,
             &candidate,
             visible,
             Some(self.index),
-            &self.keys,
+            self.pending_keys.iter().copied(),
         )?;
         self.changed.insert(self.index, candidate);
         Ok(())
@@ -205,6 +207,7 @@ impl<'a, 'b: 'a> Frame<'a, 'b> {
         db: &'a crate::store::Db,
         table: &'a Table,
         positions: &'a mut dyn Iterator<Item = usize>,
+        rules: &'a WriteRules,
     ) -> Self {
         Self {
             db,
@@ -215,7 +218,8 @@ impl<'a, 'b: 'a> Frame<'a, 'b> {
             columns: &[],
             rows: None,
             assignments: Vec::new(),
-            keys: Vec::new(),
+            rules,
+            pending_keys: Vec::new(),
             inserted: Vec::new(),
             changed: HashMap::new(),
             cells: None,
@@ -240,10 +244,10 @@ pub(super) fn insert(
     rows: &[Vec<Expr>],
 ) -> Result<Vec<Vec<Value>>, String> {
     let mut indices = 0..rows.len();
-    let mut frame = Frame::new(&store.db, table, &mut indices);
+    let rules = WriteRules::bind(table);
+    let mut frame = Frame::new(&store.db, table, &mut indices, &rules);
     frame.columns = columns;
     frame.rows = Some(rows);
-    frame.keys = unique_keys(table);
     frame.inserted.reserve(rows.len());
     frame.execute(Kind::Insert)?;
     Ok(frame.inserted)
@@ -252,7 +256,6 @@ pub(super) fn insert(
 pub(super) struct Insert<'a> {
     name: &'a str,
     rows: Vec<Vec<Value>>,
-    keys: Vec<Vec<usize>>,
 }
 
 impl<'a> Insert<'a> {
@@ -270,22 +273,17 @@ impl<'a> Insert<'a> {
             .iter()
             .map(|row| build_insert_row(target, columns, row, &schema))
             .collect();
-        Some(Self {
-            name,
-            rows,
-            keys: unique_keys(target),
-        })
+        Some(Self { name, rows })
     }
 
     pub(super) fn prepare(&self) -> Result<(), String> {
         kernel(Kind::Insert).map(|_| ())
     }
 
-    pub(super) fn execute(self, store: &mut Store) -> Result<usize, String> {
+    pub(super) fn execute(self, store: &mut Store, rules: &WriteRules) -> Result<usize, String> {
         let target = store.db.table(self.name).expect("bound batch table");
         let mut indices = 0..self.rows.len();
-        let mut frame = Frame::new(&store.db, target, &mut indices);
-        frame.keys = self.keys;
+        let mut frame = Frame::new(&store.db, target, &mut indices, rules);
         frame.inserted = self.rows;
         frame.execute(Kind::Insert)?;
         publish_inserts(store, self.name, frame.inserted).map(|rows| rows.len())
@@ -301,8 +299,9 @@ pub(super) fn update(
     let Some(target) = store.db.table(name) else {
         return format!("ORA-00942: table or view does not exist ({name})");
     };
+    let rules = WriteRules::bind(target);
     Update::bind(target, name, assignments, condition, PreparedExpr::new)
-        .execute(store, &mut Vec::new())
+        .execute(store, &mut Vec::new(), &rules)
         .map_or_else(|error| error, |count| Kind::Update.reply(count))
 }
 
@@ -347,6 +346,7 @@ impl<'a> Update<'a> {
         self,
         store: &mut Store,
         replacements: &mut Vec<Replacement>,
+        rules: &WriteRules,
     ) -> Result<usize, String> {
         replacements.clear();
         let Self {
@@ -358,21 +358,25 @@ impl<'a> Update<'a> {
         let Some(target) = store.db.version(name) else {
             return Err(format!("ORA-00942: table or view does not exist ({name})"));
         };
-        let mut keys = unique_keys(target);
+        let mut pending_keys = Vec::new();
         // The current version remains exclusively borrowed until publication.
         // No staged row can change an unassigned key. All other constraints
         // still see earlier staged updates and skip just the current row.
         // An unrelated key proof can evict the probe index. Finish all
         // proofs before taking the slice used by the native loop.
-        let target = if !keys.is_empty()
+        let target = if !rules.keys.is_empty()
             && !matches!(store.lookups.probe(target, probe.as_ref()), Some([]))
         {
-            keys.retain(|key| match key.as_slice() {
-                [column] if !assignments.iter().any(|(slot, _)| slot == column) => {
-                    !store.distinct_numeric_column(name, *column)
+            for key in &rules.keys {
+                if let [column] = key.as_slice() {
+                    if !assignments.iter().any(|(slot, _)| slot == column)
+                        && store.distinct_numeric_column(name, *column)
+                    {
+                        continue;
+                    }
                 }
-                _ => true,
-            });
+                pending_keys.push(key.as_slice());
+            }
             store.db.version(name).expect("lookup retains the table")
         } else {
             target
@@ -380,18 +384,14 @@ impl<'a> Update<'a> {
         // Only NOT NULL checks remain when all uniqueness proofs succeeded
         // and no expression or reference needs a complete candidate.
         let width = assignments.len();
-        let use_cells = width != 0
-            && keys.is_empty()
-            && target.constraints.checks.is_empty()
-            && target.constraints.foreign_keys.is_empty()
-            && target.cols.iter().all(|col| col.check.is_none());
+        let use_cells = width != 0 && pending_keys.is_empty() && !rules.needs_row(target);
         let changed = {
             let hits = store.lookups.probe(target, probe.as_ref());
             let mut positions = crate::store::positions(target.rows.len(), hits);
-            let mut frame = Frame::new(&store.db, target, &mut positions);
+            let mut frame = Frame::new(&store.db, target, &mut positions, rules);
             frame.predicate = predicate;
             frame.assignments = assignments;
-            frame.keys = keys;
+            frame.pending_keys = pending_keys;
             if use_cells {
                 frame.cells = Some(replacements);
             }
@@ -420,7 +420,8 @@ pub(super) fn delete(store: &mut Store, name: &str, condition: Option<&Expr>) ->
     let mut count = 0;
     if let Some(target) = store.db.table(name) {
         let mut positions = 0..target.rows.len();
-        let mut frame = Frame::new(&store.db, target, &mut positions);
+        let rules = WriteRules::default();
+        let mut frame = Frame::new(&store.db, target, &mut positions, &rules);
         frame.predicate = condition.map(PreparedExpr::new);
         if let Err(e) = frame.execute(Kind::Delete) {
             return e;

@@ -823,3 +823,29 @@ Reversing the order of connection setup moved 630–715 process minor
 faults per response to the other transport. Both new sessions had a
 median of zero. Check setup order as well as sample order, and report
 the previously fault-free comparison separately.
+
+### M39ac2e. Separate fixed constraint locations from live proofs
+
+STOCK had no declared constraints, yet 1,000 updates visited 51,000
+schema slots. The mutation frame rebuilt key descriptions, checked
+columns for CHECK expressions and examined each required flag. Bind
+slots once in the worker's table order and advance them at the existing
+group boundary. Include a read-only group between writes in the test.
+A key assigned by the current statement or invalidated by an earlier
+write must still be checked on the current version. Continue to
+validate earlier staged rows and the final assignment to each slot.
+
+Extending the timing probe initially failed at index 55 of 48.
+Each timing slot has a second counter 24 places higher. Expanded
+the scratch layout and separated the new visit counts at 56–61.
+The numbers from the failed run were discarded.
+
+The set-oriented validator first rebound once per candidate. Six
+bindings for three source rows and two INSERT ALL destinations exposed
+this. Store metadata beside each destination's pending rows. The
+same workload now binds twice and a late error discards both sets.
+
+Counting STOCK binds over the whole replay produced two events. The
+first came from the fixture load. Recording prepare and execute markers
+showed exactly one bind before each marker and none after execute.
+Scope the counter to the operation being tested.

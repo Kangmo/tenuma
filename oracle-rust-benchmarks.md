@@ -3356,3 +3356,98 @@ those slow samples include this effect. On the previously fault-free
 connection, the new build reduced elapsed time by 6–10%. This experiment
 does not establish the allocator mechanism or a universal crossover.
 The ordinary pipe client can still use splice.
+
+## Binding write constraints by table, 2026-12-27
+
+The optimized C NewOrder code resolves a stock row and changes its
+quantity, year-to-date quantity and order count by physical slot.
+Prepared SQL already binds assignment locations, but the old UPDATE
+loop still rediscovered which columns required validation. On each
+dataset STOCK has 17 columns and 1,000 matching updates. The baseline
+submitted 17,000 column positions for key discovery, 17,000 for CHECK
+eligibility and 17,000 for required flags. This schema has no such
+constraints.
+
+M39ac2e binds required columns, key definitions and column checks once
+per written table group. An UPDATE still proves an unassigned key
+against the current data or validates it against staged values. SQL
+CHECK expressions and foreign references run on live candidates.
+The C reference does not implement SQL constraints or undo.
+
+The comparison used identical Clang binaries built with native tuning,
+-O3, full LTO and profile feedback. It kept both the scan and indexed C
+implementations. Each frozen input has 600 requests and 4,851 or 4,852
+SQL statements. Each of 15 rounds rotated the four executables. All
+720 processes checked their results. SQL execution starts after parsing,
+binding and native code publication. It includes worker launch, live
+probes, staging, undo and reply formatting. No durable commits occur
+inside the timed replay.
+
+Rates are median requests per second. Change is the median of the 15
+paired throughput differences in percent. Preparation and execution are
+separate medians in milliseconds for the new build. The CPU column is
+the first of the contiguous CPUs allocated to the workers.
+
+| Seed | Workers | CPU | f2c27d8 | New SQL | Paired change | Wins | Prepare ms | Execute ms | C scan | C indexed | C / SQL |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 217,143 | 230,228 | +5.93% | 11/15 | 23.452 | 2.606 | 223,746 | 1,161,647 | 5.05× |
+| A | 1 | 44 | 221,436 | 233,483 | +5.54% | 15/15 | 23.066 | 2.570 | 225,613 | 1,193,598 | 5.11× |
+| A | 2 | 2 | 318,824 | 329,548 | +3.95% | 13/15 | 16.952 | 1.821 | 293,630 | 969,465 | 2.94× |
+| A | 2 | 44 | 318,209 | 331,788 | +4.29% | 15/15 | 16.586 | 1.808 | 312,712 | 1,035,141 | 3.12× |
+| A | 4 | 2 | 503,577 | 527,124 | +4.68% | 9/15 | 12.501 | 1.138 | 269,650 | 728,237 | 1.38× |
+| A | 4 | 44 | 533,639 | 568,996 | +5.78% | 15/15 | 11.691 | 1.054 | 317,180 | 942,904 | 1.66× |
+| B | 1 | 2 | 217,790 | 230,243 | +5.38% | 12/15 | 23.470 | 2.606 | 216,693 | 1,168,149 | 5.07× |
+| B | 1 | 44 | 221,186 | 231,454 | +5.06% | 14/15 | 23.260 | 2.592 | 218,230 | 1,194,218 | 5.16× |
+| B | 2 | 2 | 317,482 | 330,110 | +4.03% | 13/15 | 18.321 | 1.818 | 271,622 | 1,009,950 | 3.06× |
+| B | 2 | 44 | 317,868 | 326,247 | +2.39% | 13/15 | 16.659 | 1.839 | 286,101 | 1,004,325 | 3.08× |
+| B | 4 | 2 | 465,833 | 525,469 | +4.77% | 11/15 | 13.506 | 1.142 | 271,253 | 703,198 | 1.34× |
+| B | 4 | 44 | 552,445 | 580,210 | +4.18% | 15/15 | 11.735 | 1.034 | 331,625 | 915,656 | 1.58× |
+
+Prepared SQL won 156 of 180 pairs with median throughput up 4.95%.
+Median paired preparation elapsed time rose 0.74%. Four workers on
+CPUs 44–47 won all 30 pairs and reached 568,996 and 580,210 requests/s.
+Indexed C remained 1.66 and 1.58 times as fast. On CPUs 2–5 SQL won
+9 and 11 of 15 pairs. The separate medians there are noisier.
+Four-worker C preparation on CPUs 44–47 was 27.29 and 26.72 µs.
+
+The preceding and new releases matched the live constraint checks,
+successful and failing set writes and 96 mixed batches with rollback
+across one, two and four workers. The batches included 72 rejected
+writes and 24 successes. Both releases restored the starting image.
+
+Both frozen inputs saved 100 execution allocations. One-worker runs
+fell from 1,856 to 1,756 and four-worker runs from 1,885 to 1,785.
+Reallocations held at 50 per batch. The separate syscall trace counted
+24 munmaps for one worker and 97 total calls including three thread
+starts for four. There were no per-row syscalls or executable mappings.
+
+The separate durable controls committed 400 transactions and verified
+200 reads for each of two inputs at one, two and four clients. All six
+runs had zero conflicts. Each recovered nine tables at generation 402.
+Four-client throughput was 45.67 and 46.22 requests/s with p99 157.3
+and 157.2 ms. These elapsed times include durable publication.
+
+### STOCK diagnostic
+
+Two phase markers in the diagnostic driver isolated one schema bind
+during the initial bulk insert and one during batch preparation. No
+STOCK binding occurred during execution. Counters confirmed 1,000
+UPDATEs and 1,000 hits on both builds. None of the three full-schema
+walks ran during execution on the new build. The required-slot list
+was empty for STOCK. Constrained fixtures still visit actual required
+slots.
+
+Median elapsed time for the STOCK table group, in µs across 11 separate
+diagnostic processes per build and placement, with detailed timers off
+
+| Seed | CPUs | Before | After |
+|---|---|---:|---:|
+| A | 2–5 | 1,008.7 | 812.6 |
+| A | 44–47 | 943.4 | 825.5 |
+| B | 2–5 | 1,007.9 | 812.3 |
+| B | 44–47 | 932.7 | 814.2 |
+
+These are separate builds and time windows. Use the paired release
+results above for attribution. STOCK, and the combined ORDERS,
+CUSTOMER and HISTORY group, are now close on CPUs 44–47. The detailed
+timers still show substantial work in staging and publishing updates.

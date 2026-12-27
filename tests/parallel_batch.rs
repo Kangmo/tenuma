@@ -624,3 +624,53 @@ fn pooled_generic_and_native_replies_match_owned_bytes() {
         .unwrap();
     assert_eq!(result, expected);
 }
+
+#[test]
+fn bound_constraints_follow_staged_values_and_rollback_across_tables() {
+    let mut store = database();
+    for sql in [
+        "create table pairkey(x int,y int,v int not null,primary key(x,y))",
+        "insert into pairkey values(1,2,3),(2,3,4)",
+    ] {
+        assert!(!run_sql_with(sql, &mut store).starts_with("ORA-"));
+    }
+    let show = "select x,y,v from pairkey order by x";
+    let original = run_sql_with(show, &mut store);
+    for workers in [1, 2] {
+        for (update, error) in [
+            (
+                "update pairkey set y=null,v=null where x=1",
+                "ORA-01400: cannot insert NULL into (Y)",
+            ),
+            (
+                "update pairkey set v=8,v=null where x=1",
+                "ORA-01400: cannot insert NULL into (V)",
+            ),
+            (
+                "update pairkey set x=3,y=4 where x=1",
+                "ORA-00001: unique constraint violated",
+            ),
+            (
+                "update pairkey set x=8,y=9",
+                "ORA-00001: unique constraint violated",
+            ),
+        ] {
+            let sql = [
+                "update a set v=v+7 where id=1",
+                "insert into pairkey values(3,4,5)",
+                "update pairkey set v=null,v=1 where x=2",
+                update,
+            ]
+            .map(parse);
+            let result = Batch::prepare_executable(&mut store, &sql, workers)
+                .unwrap()
+                .execute();
+            assert_eq!(result.unwrap_err(), error);
+            assert_eq!(run_sql_with(show, &mut store), original);
+            assert_eq!(
+                run_sql_with("select v from a where id=1", &mut store),
+                "1 rows selected.\nV\n20.000000000000000\n"
+            );
+        }
+    }
+}

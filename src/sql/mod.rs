@@ -5,6 +5,8 @@ pub mod parser;
 pub mod plsql;
 pub(crate) mod reduce;
 pub(crate) mod native;
+mod constraints;
+use constraints::WriteRules;
 mod mutation;
 use mutation::Kind as MutationKind;
 
@@ -972,6 +974,7 @@ fn exec_insert_select(table: &str, cols: &[String], query: &Statement, store: &m
     if cols.is_empty() && !query_rows.is_empty() && query_cols.len() != target.cols.len() {
         return format!("ORA-00947: not enough values (query has {} columns, target has {})", query_cols.len(), target.cols.len());
     }
+    let rules = WriteRules::bind(target);
     let mut new_rows = Vec::with_capacity(query_rows.len());
     for query_row in &query_rows {
         let mut full = vec![Value::Null; target.cols.len()];
@@ -988,7 +991,7 @@ fn exec_insert_select(table: &str, cols: &[String], query: &Statement, store: &m
         }
         apply_defaults(target, &mut full, &supplied);
         let existing = target.rows.iter().chain(&new_rows);
-        if let Err(e) = validate_candidate(store, target, &full, existing, None) { return e; }
+        if let Err(e) = rules.validate_all(&store.db, target, &full, existing, None) { return e; }
         new_rows.push(full);
     }
     let inserted = new_rows.len();
@@ -1044,6 +1047,7 @@ fn exec_merge(merge: &Statement, store: &mut Store) -> String {
     combined_cols.extend(source_cols.iter().cloned());
     let mut combined_tables: Vec<String> = vec![target_owner.clone(); target_table.cols.len()];
     combined_tables.extend(std::iter::repeat(source_owner.clone()).take(source_cols.len()));
+    let rules = WriteRules::bind(&target_table);
     let mut new_target_rows = target_table.rows.clone();
     let mut matched_targets: Vec<usize> = Vec::new();
     let mut inserted = 0usize;
@@ -1073,7 +1077,7 @@ fn exec_merge(merge: &Statement, store: &mut Store) -> String {
                             new_target_rows[ti][idx] = eval(expr, &ctx);
                         }
                     }
-                    if let Err(e) = validate_candidate(store, &target_table, &new_target_rows[ti], new_target_rows.iter(), Some(ti)) { return e; }
+                    if let Err(e) = rules.validate_all(&store.db, &target_table, &new_target_rows[ti], new_target_rows.iter(), Some(ti)) { return e; }
                     updated += 1;
                 }
                 if let Some(delete_cond) = matched_delete {
@@ -1104,7 +1108,7 @@ fn exec_merge(merge: &Statement, store: &mut Store) -> String {
                             }
                         }
                     }
-                    if let Err(e) = validate_candidate(store, &target_table, &full, new_target_rows.iter(), None) { return e; }
+                    if let Err(e) = rules.validate_all(&store.db, &target_table, &full, new_target_rows.iter(), None) { return e; }
                     new_target_rows.push(full);
                     inserted += 1;
                 }
@@ -1143,71 +1147,9 @@ fn apply_defaults(table: &Table, row: &mut [Value], supplied: &[bool]) {
     }
 }
 
-fn unique_keys(table: &Table) -> Vec<Vec<usize>> {
-    let mut keys = Vec::new();
-    for (index, column) in table.cols.iter().enumerate() {
-        if column.unique || column.primary_key {
-            keys.push(vec![index]);
-        }
-    }
-    let constraints = &table.constraints;
-    let primary = (!constraints.primary_key.is_empty()).then_some(&constraints.primary_key);
-    for names in primary.into_iter().chain(&constraints.unique_sets) {
-        if let Some(indices) = names.iter().map(|name| col_index(table, name)).collect() {
-            keys.push(indices);
-        }
-    }
-    keys
-}
-
-/// Validate a candidate row against NOT NULL, UNIQUE/PK, CHECK and FK
-/// constraints. `existing` holds the rows the candidate is compared with
-/// (skip `skip` when validating an UPDATE of that row in place).
-fn validate_candidate<'a>(
-    store: &Store, table: &Table, candidate: &[Value],
-    existing: impl Iterator<Item = &'a Vec<Value>> + Clone, skip: Option<usize>,
-) -> Result<(), String> {
-    validate_with_keys(&store.db, table, candidate, existing, skip, &unique_keys(table))
-}
-
-fn validate_required(table: &Table, is_null: impl Fn(usize) -> bool) -> Result<(), String> {
-    for (i, col) in table.cols.iter().enumerate() {
-        let is_pk = col.primary_key || table.constraints.primary_key.iter()
-            .any(|name| name.eq_ignore_ascii_case(&col.name));
-        if (col.not_null || is_pk) && is_null(i) {
-            return Err(format!("ORA-01400: cannot insert NULL into ({})", col.name));
-        }
-    }
-    Ok(())
-}
-
-fn validate_with_keys<'a>(
-    db: &crate::store::Db,
-    table: &Table,
-    candidate: &[Value],
-    existing: impl Iterator<Item = &'a Vec<Value>> + Clone,
-    skip: Option<usize>,
-    key_sets: &[Vec<usize>],
-) -> Result<(), String> {
-    let ctx = RowCtx::new(&table.cols, candidate, &[]);
-    validate_required(table, |i| candidate.get(i).is_none_or(Value::is_null))?;
-    for idxs in key_sets {
-        if idxs.iter().any(|&i| candidate.get(i).map(Value::is_null).unwrap_or(true)) { continue; } // NULLs never conflict
-        for (ri, other) in existing.clone().enumerate() {
-            if Some(ri) == skip { continue; }
-            if keys_match(candidate, other, idxs) {
-                return Err("ORA-00001: unique constraint violated".to_string());
-            }
-        }
-    }
-    // CHECK constraints: only an explicit FALSE rejects (UNKNOWN passes).
-    let checks = table.cols.iter().filter_map(|column| column.check.as_ref());
-    for check in checks.chain(&table.constraints.checks) {
-        if matches!(eval(check, &ctx), Value::Bool(false)) {
-            return Err("ORA-02290: check constraint violated".to_string());
-        }
-    }
-    validate_references(db, table, candidate)
+#[cfg(test)]
+thread_local! {
+    static KEY_BINDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub(crate) fn validate_references(db: &crate::store::Db, table: &Table, candidate: &[Value]) -> Result<(), String> {
@@ -1326,7 +1268,12 @@ fn exec_insert_multi(first: bool, branches: &[crate::sql::ast::InsertMultiBranch
     };
     let query_defs: Vec<Column> = query_cols.iter().map(|c| Column { name: c.clone(), ty: ColTy::Text, len: 0, ..Default::default() }).collect();
     let query_tables: Vec<String> = vec![String::new(); query_cols.len()];
-    let mut pending: Vec<(String, Vec<Vec<Value>>)> = Vec::new();
+    struct Destination {
+        name: String,
+        rules: WriteRules,
+        rows: Vec<Vec<Value>>,
+    }
+    let mut pending: Vec<Destination> = Vec::new();
     let mut total = 0usize;
     for query_row in &query_rows {
         let ctx = RowCtx::new(&query_defs, query_row, &query_tables);
@@ -1342,21 +1289,28 @@ fn exec_insert_multi(first: bool, branches: &[crate::sql::ast::InsertMultiBranch
             };
             for row_exprs in &branch.values {
                 let full = build_insert_row(target, &branch.cols, row_exprs, &ctx);
-                let staged = pending.iter().find(|(name, _)| name.eq_ignore_ascii_case(&target.name))
-                    .map_or(&[][..], |(_, rows)| rows.as_slice());
-                let existing = target.rows.iter().chain(staged);
-                if let Err(e) = validate_candidate(store, target, &full, existing, None) { return e; }
-                match pending.iter_mut().find(|(name, _)| name.eq_ignore_ascii_case(&target.name)) {
-                    Some((_, staged)) => staged.push(full),
-                    None => pending.push((target.name.clone(), vec![full])),
+                let index = pending.iter().position(|dest| dest.name.eq_ignore_ascii_case(&target.name))
+                    .unwrap_or_else(|| {
+                        pending.push(Destination {
+                            name: target.name.clone(),
+                            rules: WriteRules::bind(target),
+                            rows: Vec::new(),
+                        });
+                        pending.len() - 1
+                    });
+                let dest = &mut pending[index];
+                let existing = target.rows.iter().chain(&dest.rows);
+                if let Err(e) = dest.rules.validate_all(&store.db, target, &full, existing, None) {
+                    return e;
                 }
+                dest.rows.push(full);
                 total += 1;
             }
             if first { break; }
         }
     }
-    for (name, staged) in pending {
-        store.append_rows(&name, staged);
+    for dest in pending {
+        store.append_rows(&dest.name, dest.rows);
     }
     if let Err(e) = store.finish_statement() { return storage_error(e); }
     MutationKind::Insert.reply(total)
@@ -1379,6 +1333,7 @@ fn exec_update_from(table: &str, assigns: &[(String, Expr)], from_tables: &[Stri
     combined_cols.extend(from_cols.iter().cloned());
     let mut combined_tabs: Vec<String> = vec![table.to_string(); target.cols.len()];
     combined_tabs.extend(from_tabs.iter().cloned());
+    let rules = WriteRules::bind(target);
     let mut rows = target.rows.clone();
     let mut updated = 0usize;
     for ri in 0..rows.len() {
@@ -1393,7 +1348,7 @@ fn exec_update_from(table: &str, assigns: &[(String, Expr)], from_tables: &[Stri
                     candidate[idx] = eval(e, &ctx);
                 }
             }
-            if let Err(e) = validate_candidate(store, target, &candidate, rows.iter(), Some(ri)) { return e; }
+            if let Err(e) = rules.validate_all(&store.db, target, &candidate, rows.iter(), Some(ri)) { return e; }
             rows[ri] = candidate;
             updated += 1;
             break;

@@ -365,3 +365,14 @@ strings and use the current unmetered cost runner for borrowed output.
   and +31.80% for prepared_reuse and +0.08% and −0.74% for grouped
   counts. Standalone text now uses the batch writer. The prepared
   algorithm did not change. Keep binary layout sensitivity open.
+
+### I22 — Qualified MERGE assignment rejected in M39ac2e controls
+
+- Reproduce with dest(k,v) and inputrows(k,v). Run
+  `merge into dest d using inputrows s on (d.k=s.k) when matched then update set d.v=s.v`.
+  The old release reports ORA-00911. Replacing d.v with v succeeds.
+- Parser::parse_merge reads a single identifier for the target and
+  then expects the assignment operator. The qualifier dot remains.
+- Bind a target-qualified assignment after validating the qualifier,
+  preserve plain assignments and reject unexpected owners.
+- Resolved no. The constraint change does not change parsing.
