@@ -40,7 +40,7 @@ const STOP_KWS: &[&str] = &[
     "SET","VALUES","INTO","AS","SELECT","INSERT","UPDATE","DELETE","CREATE","DROP","ALTER",
     "COMMIT","ROLLBACK","DESCRIBE","DESC","SHOW","TABLE","INDEX","DATABASE","ADD","COLUMN",
     "PRIMARY","UNIQUE","REFERENCES","CHECK","DEFAULT","CONSTRAINT","OUTER","NEXT","ROW","ROWS",
-    "ONLY","BY","ALL","DISTINCT","OFFSET","SAMPLE","TABLESAMPLE","SEED","BLOCK","PIVOT","UNPIVOT","INCLUDE","EXCLUDE",
+    "ONLY","BY","ALL","DISTINCT","OFFSET","SAMPLE","TABLESAMPLE","SEED","BLOCK","PIVOT","UNPIVOT","INCLUDE","EXCLUDE","MODEL","RULES","LATERAL","TABLE",
 ];
 
 pub struct Parser {
@@ -135,7 +135,7 @@ impl Parser {
             "COMMENT" => { self.consume_rest(); Statement::NoOp("Comment stored".to_string()) }
             "SET" => { self.next();
                 if self.eat_kw("TRANSACTION") { self.consume_rest(); Statement::NoOp("SET TRANSACTION succeeded".to_string()) }
-                else { Statement::Empty } }
+                else { Statement::Error("ORA-00900: unsupported SET statement".into()) } }
             "CREATE" => { self.next();
                 if self.eat_kw("DATABASE") { let name = self.ident(); Statement::CreateDatabase(name) }
                 else if self.eat_kw("VIEW") {
@@ -182,12 +182,12 @@ impl Parser {
                     if self.is_kw("TYPE") { self.next(); self.parse_create_type() }
                     else if self.is_kw("PROCEDURE") || self.is_kw("FUNCTION") {
                         crate::sql::plsql::parse_create_routine(self)
-                    } else { Statement::Empty }
+                    } else { Statement::Error("ORA-00900: invalid CREATE OR REPLACE statement".into()) }
                 }
                 else if self.is_kw("PROCEDURE") || self.is_kw("FUNCTION") {
                     crate::sql::plsql::parse_create_routine(self)
                 }
-                else { Statement::Empty } }
+                else { Statement::Error("ORA-00900: invalid CREATE statement".into()) } }
             "DROP" => { self.next();
                 if self.eat_kw("DATABASE") { let name = self.ident(); Statement::DropDatabase(name) }
                 else if self.eat_kw("SYNONYM") { Statement::DropSynonym(self.ident()) }
@@ -200,7 +200,7 @@ impl Parser {
                     if self.eat_kw("CASCADE") { self.eat_kw("CONSTRAINTS"); }
                     Statement::DropTable(name, if_exists)
                 }
-                else { Statement::Empty } }
+                else { Statement::Error("ORA-00900: invalid DROP statement".into()) } }
             "TRUNCATE" => { self.next(); self.eat_kw("TABLE"); Statement::Truncate(self.ident()) }
             "ALTER" => { self.next();
                 if self.eat_kw("TABLE") {
@@ -233,7 +233,7 @@ impl Parser {
                         return Statement::RenameColumn(t, old_name, self.ident());
                     }
                 }
-                Statement::Empty }
+                Statement::Error("ORA-00900: invalid ALTER TABLE statement".into()) }
             "INSERT" => { self.next();
                 if self.is_kw("ALL") || self.is_kw("FIRST") {
                     return self.parse_insert_multi();
@@ -740,9 +740,9 @@ impl Parser {
             if !self.eat_punct(',') { break; }
         }
         match self.parse_select_query() {
-            Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived: mut inner_derived, offset, fetch_with_ties, grouping_sets, fetch_percent, sample, connect_by, connect_start, connect_nocycle, pivot } => {
+            Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived: mut inner_derived, offset, fetch_with_ties, grouping_sets, fetch_percent, sample, connect_by, connect_start, connect_nocycle, pivot, model_rules } => {
                 inner_derived.append(&mut derived);
-                Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived: inner_derived, offset, fetch_with_ties, grouping_sets, fetch_percent, sample, connect_by, connect_start, connect_nocycle, pivot }
+                Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived: inner_derived, offset, fetch_with_ties, grouping_sets, fetch_percent, sample, connect_by, connect_start, connect_nocycle, pivot, model_rules }
             }
             other => other,
         }
@@ -1027,6 +1027,32 @@ impl Parser {
             }
         }
         let having = if self.eat_kw("HAVING") { Some(self.condition()) } else { None };
+        let mut model_rules: Vec<crate::sql::ast::ModelRule> = Vec::new();
+        if self.eat_kw("MODEL") {
+            if self.eat_kw("MAIN") { self.ident(); }
+            self.eat_kw("IGNORE"); self.eat_kw("NAV");
+            if self.eat_kw("RETURN") { self.ident(); self.eat_kw("ROWS"); }
+            self.eat_kw("RULES");
+            self.eat_kw("SEQUENTIAL"); self.eat_kw("ORDER");
+            self.eat_kw("UPSERT"); self.eat_kw("UPDATE");
+            self.eat_punct('(');
+            if !self.at_punct(')') {
+                loop {
+                    let measure = self.ident();
+                    self.eat_punct('[');
+                    let mut dims = Vec::new();
+                    if !self.at_punct(']') {
+                        loop { dims.push(self.condition()); if !self.eat_punct(',') { break; } }
+                    }
+                    self.eat_punct(']');
+                    self.eat_op("=");
+                    let value = self.condition();
+                    model_rules.push(crate::sql::ast::ModelRule { measure, dims, value });
+                    if !self.eat_punct(',') { break; }
+                }
+            }
+            self.eat_punct(')');
+        }
         let order = self.parse_order_keys();
         let mut limit = None;
         let mut offset = None;
@@ -1047,7 +1073,7 @@ impl Parser {
         }
         let for_update = if self.eat_kw("FOR") { self.eat_kw("UPDATE"); true } else { false };
 
-        (Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived, offset, fetch_with_ties, grouping_sets, fetch_percent, sample, connect_by, connect_start, connect_nocycle, pivot }, into_targets)
+        (Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived, offset, fetch_with_ties, grouping_sets, fetch_percent, sample, connect_by, connect_start, connect_nocycle, pivot, model_rules }, into_targets)
     }
 
     /// `CASE [base] WHEN v THEN r ... [ELSE r] END`.
@@ -1075,6 +1101,20 @@ impl Parser {
     /// A FROM source: plain table (name, optional alias) or a derived table
     /// `(SELECT ...) alias` — returns the derived query in the third slot.
     fn parse_table_source(&mut self) -> (String, Option<String>, Option<(String, Statement)>) {
+        self.eat_kw("LATERAL");
+        if self.is_kw("TABLE") {
+            self.next();
+            self.eat_punct('(');
+            let query = if matches!(self.peek(), Tok::Ident(s) if s == "SELECT" || s == "WITH") {
+                if self.eat_kw("WITH") { self.parse_with() } else { self.parse_select_query() }
+            } else {
+                self.err.get_or_insert_with(|| "ORA-00942: TABLE() requires a subquery in this clone".to_string());
+                Statement::Empty
+            };
+            self.eat_punct(')');
+            let alias = if self.eat_kw("AS") { self.ident() } else { self.ident() };
+            return (alias.clone(), None, Some((alias, query)));
+        }
         if self.at_punct('(') && matches!(self.peek_at(1), Tok::Ident(s) if s == "SELECT") {
             self.next(); // (
             let query = self.parse_select_query();
@@ -1262,7 +1302,22 @@ impl Parser {
                 }
                 // DATE / TIMESTAMP literal: DATE '2024-01-15'
                 if (s == "DATE" || s == "TIMESTAMP") && matches!(self.peek(), Tok::Str(_)) {
-                    if let Tok::Str(v) = self.next() { return Expr::Lit(Value::Text(v)); }
+                    if let Tok::Str(v) = self.next() {
+                        let date_part = v.split([' ', 'T']).next().unwrap_or("");
+                        let valid = {
+                            let parts: Vec<&str> = date_part.split('-').collect();
+                            parts.len() == 3
+                                && parts[0].len() == 4 && parts[0].chars().all(|c| c.is_ascii_digit())
+                                && parts[1].len() == 2 && parts[1].chars().all(|c| c.is_ascii_digit())
+                                && parts[2].len() == 2 && parts[2].chars().all(|c| c.is_ascii_digit())
+                                && (1..=12).contains(&parts[1].parse::<u32>().unwrap_or(0))
+                                && (1..=31).contains(&parts[2].parse::<u32>().unwrap_or(0))
+                        };
+                        if !valid {
+                            self.err.get_or_insert_with(|| format!("ORA-01847: day of month must be between 1 and last day of month (bad {} literal '{}')", s, v));
+                        }
+                        return Expr::Lit(Value::Text(v));
+                    }
                 }
                 // EXTRACT(part FROM expr): the field name is not an
                 // expression, so it is parsed as a literal part tag.

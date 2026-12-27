@@ -1744,6 +1744,7 @@ mod tests {
             connect_start: None,
             connect_nocycle: false,
             pivot: None,
+            model_rules: vec![],
         }
     }
 
@@ -1785,6 +1786,7 @@ mod tests {
             connect_start: None,
             connect_nocycle: false,
             pivot: None,
+            model_rules: vec![],
         }, &mut st);
         assert!(out.contains("1 rows selected"), "got: {}", out);
         assert!(out.contains("2"), "got: {}", out);
@@ -1844,6 +1846,7 @@ mod tests {
             connect_start: None,
             connect_nocycle: false,
             pivot: None,
+            model_rules: vec![],
         }, &mut st);
         assert!(out.contains("1 rows selected.") && out.contains("x") && out.contains("1"), "got: {}", out);
         let _ = std::fs::remove_dir_all(root);
@@ -1891,6 +1894,7 @@ mod tests {
             connect_start: None,
             connect_nocycle: false,
             pivot: None,
+            model_rules: vec![],
         }, &mut st);
         assert!(out.contains("1 rows selected"), "got: {}", out);
         assert!(out.contains("Acme"), "join missing Acme got: {}", out);
@@ -2911,6 +2915,30 @@ mod tests {
         assert!(out.contains("2.000000") && out.contains("1.000000") && out.contains(" 4 |"), "regression: {}", out);
         let out = crate::sql::run_sql_with("SELECT XMLAGG(name) FROM (SELECT 'a' AS name FROM DUAL UNION ALL SELECT 'b' FROM DUAL)", &mut st);
         assert!(out.contains("ab"), "xmlagg: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn m17_lateral_model_and_date_validation() {
+        let root = "work/test-m17-lateral-model";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        // LATERAL derived table in FROM.
+        let out = crate::sql::run_sql_with(
+            "SELECT id, name FROM emp, LATERAL (SELECT MAX(sal) AS top_sal FROM emp) d WHERE sal = d.top_sal", &mut st);
+        assert!(out.contains("carol"), "lateral: {}", out);
+        // TABLE(subquery) as a FROM source.
+        let out = crate::sql::run_sql_with(
+            "SELECT id, name FROM TABLE (SELECT id, name FROM emp WHERE dept = 'eng') e ORDER BY id", &mut st);
+        assert!(out.contains("alice") && out.contains("bob"), "table(): {}", out);
+        // MODEL RULES: double every salary, row-wise.
+        let out = crate::sql::run_sql_with(
+            "SELECT id, sal FROM emp MODEL RULES (sal[id] = sal * 2) ORDER BY id", &mut st);
+        assert!(out.contains("200.000000") && out.contains("400.000000"), "model rules: {}", out);
+        // Malformed DATE literal is rejected at parse time.
+        let out = crate::sql::run_sql_with("SELECT DATE '2024-13-40' FROM DUAL", &mut st);
+        assert!(out.contains("ORA-01847"), "bad date literal: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
 

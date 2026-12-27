@@ -757,7 +757,7 @@ fn apply_pivot(out_cols: &[String], rows: &[Vec<Value>], spec: &crate::sql::ast:
 
 pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, Vec<Vec<Value>>), String> {
     match stmt {
-        Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived, offset, fetch_with_ties, grouping_sets, fetch_percent, sample, connect_by, connect_start, connect_nocycle, pivot } => {
+        Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived, offset, fetch_with_ties, grouping_sets, fetch_percent, sample, connect_by, connect_start, connect_nocycle, pivot, model_rules } => {
             let _ = for_update; // parsed; row locking is out of scope for the clone
             // Materialize derived tables / CTEs in definition order, then run
             // the query; materialized tables are removed on every exit path.
@@ -928,11 +928,23 @@ pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, 
                 ops.push(fetch);
             }
             let res = execute_ops(store, &mut ops);
+            let mut model_rows = res.rows;
+            if !model_rules.is_empty() {
+                let model_defs: Vec<Column> = out_cols.iter().map(|c| Column { name: c.clone(), ty: ColTy::Text, len: 0, ..Default::default() }).collect();
+                for rule in model_rules {
+                    let Some(idx) = out_cols.iter().position(|c| c.eq_ignore_ascii_case(&rule.measure)) else { continue };
+                    for row in model_rows.iter_mut() {
+                        let _ = rule.dims.iter().map(|d| sqlmod::eval(d, &sqlmod::RowCtx::new(&model_defs, row, &[]))).collect::<Vec<_>>();
+                        let new_value = sqlmod::eval(&rule.value, &sqlmod::RowCtx::new(&model_defs, row, &[]));
+                        if idx < row.len() { row[idx] = new_value; }
+                    }
+                }
+            }
             if let Some(spec) = pivot {
-                let (pivoted_cols, pivoted_rows) = apply_pivot(&out_cols, &res.rows, spec);
+                let (pivoted_cols, pivoted_rows) = apply_pivot(&out_cols, &model_rows, spec);
                 return Ok((pivoted_cols, pivoted_rows));
             }
-            Ok((out_cols, res.rows))
+            Ok((out_cols, model_rows))
             })();
             for name in &materialized {
                 store.db.tables.retain(|t| !t.name.eq_ignore_ascii_case(name));

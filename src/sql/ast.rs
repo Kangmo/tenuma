@@ -188,6 +188,14 @@ pub struct PivotSpec {
     pub include_nulls: bool,
 }
 
+/// One `MODEL ... RULES` assignment: `measure[dim, ...] = value`.
+#[derive(Debug, Clone)]
+pub struct ModelRule {
+    pub measure: String,
+    pub dims: Vec<Expr>,
+    pub value: Expr,
+}
+
 /// One join specification: `<lhs_table> <kind> JOIN <rhs_table> ON <lhs_col> = <rhs_col>`
 /// (or `USING (col)`). `kind` is INNER | LEFT | RIGHT | FULL | CROSS. Table fields may be
 /// empty when the ON side was a bare column name (resolved against combined columns).
@@ -301,6 +309,8 @@ pub enum Statement {
         connect_nocycle: bool,
         /// `PIVOT` / `UNPIVOT` applied to the projected result.
         pivot: Option<PivotSpec>,
+        /// `MODEL ... RULES` assignments applied row-wise to the result.
+        model_rules: Vec<ModelRule>,
         /// Derived tables / CTEs materialized before this query runs:
         /// (name, defining query). Includes FROM `(SELECT ...) alias` and
         /// `WITH name AS (...)`.

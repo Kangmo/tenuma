@@ -615,3 +615,22 @@ Mental trace:
   (XMLType rendering is out of scope for the clone). All regression
   names added to `is_agg`.
 - Tests: `m17_date_convert_and_regression_functions`. 55/55 green.
+
+## M17f — LATERAL / TABLE(), MODEL, literal validation, error fallbacks (2026-12-27)
+
+- `src/sql/parser.rs`: `LATERAL (SELECT ...)` and `TABLE (SELECT ...)`
+  parse as derived tables (alias required, as for plain derived
+  tables); `MODEL ... RULES (measure[dim] = expr)` parses into
+  `ModelRule` assignments; DATE/TIMESTAMP literals are format-checked
+  at parse time (ORA-01847 on malformed shapes); unknown CREATE /
+  DROP / ALTER / SET statements now return `Statement::Error`
+  (ORA-00900) instead of degrading to `Statement::Empty`.
+- `src/mlir.rs`: MODEL rules apply row-wise to the projected result
+  in rule order (documented limitation: no cell-reference RHS).
+- `ooo-sql-gaps.md`: audited and updated — every verified-missing
+  gap is now implemented/tested; remaining limitations are stated
+  inline (MODEL row-wise, CONVERT charset no-op, XMLAGG
+  concatenation, ISO-text dates).
+- Tests: `m17_lateral_model_and_date_validation`. 56/56 green.
+  Benchmarks re-verified: TPC-H (Q1/Q5/Q6/Q12/Q22) all ok;
+  TPC-C 600/600 succeeded.

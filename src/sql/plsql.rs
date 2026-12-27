@@ -1328,7 +1328,7 @@ fn substitute_vars_in_expr(expr: &Expr, env: &PlEnv) -> Expr {
 
 fn substitute_vars_in_statement(statement: &Statement, env: &PlEnv) -> Statement {
     match statement {
-        Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived, offset, fetch_with_ties, grouping_sets, fetch_percent, sample, connect_by, connect_start, connect_nocycle, pivot } => {
+        Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived, offset, fetch_with_ties, grouping_sets, fetch_percent, sample, connect_by, connect_start, connect_nocycle, pivot, model_rules } => {
             Statement::Select {
                 tables: tables.clone(),
                 joins: joins.iter().map(|join| {
@@ -1355,6 +1355,7 @@ fn substitute_vars_in_statement(statement: &Statement, env: &PlEnv) -> Statement
                 connect_start: connect_start.as_ref().map(|e| substitute_vars_in_expr(e, env)),
                 connect_nocycle: *connect_nocycle,
                 pivot: pivot.clone(),
+                model_rules: model_rules.clone(),
             }
         }
         Statement::Compound { op, all, left, right, order, limit } => Statement::Compound {
