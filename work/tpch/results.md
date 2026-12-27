@@ -2,9 +2,9 @@
 
 Author: Larry Kim
 
-- Engine commit: `b394377`
+- Engine commit: `4214e51`
 - Generation time: 0.046 s
-- Load time: 46.007 s
+- Load time: 43.356 s
 - Scale: deterministic SplitMix64 seed; modest teaching-clone scale.
 - Method: one warm-up pass, then 3 timed runs per query (`std::time::Instant`).
 
@@ -25,13 +25,13 @@ Author: Larry Kim
 
 | Query | Description | Median (ms) | Mean (ms) | Min (ms) | Max (ms) | Runs (ms) | Status |
 | --- | --- | ---: | ---: | ---: | ---: | --- | --- |
-| Q1 | Pricing summary | 64.112 | 64.255 | 64.016 | 64.638 | [64.015555, 64.111942, 64.638425] | ok |
-| Q5 | Local supplier volumes | 1840.401 | 1839.322 | 1836.250 | 1841.315 | [1836.250394, 1841.315385, 1840.4009380000002] | ok |
-| Q6 | Revenue | 23.508 | 23.636 | 23.460 | 23.941 | [23.940671000000002, 23.50845, 23.460337000000003] | ok |
-| Q12 | Shipping modes | 31.917 | 31.911 | 31.830 | 31.984 | [31.984467000000002, 31.829775999999995, 31.917437] | ok |
-| Q22 | Volumes by region (phone country code) | 98.662 | 98.655 | 98.384 | 98.918 | [98.38427399999999, 98.91783, 98.66159200000001] | ok |
+| Q1 | Pricing summary | 73.580 | 76.469 | 68.669 | 87.158 | [68.669454, 73.57965800000001, 87.158388] | ok |
+| Q5 | Local supplier volumes | 1934.528 | 1974.636 | 1927.019 | 2062.359 | [2062.3590919999997, 1934.528368, 1927.01942] | ok |
+| Q6 | Revenue | 23.199 | 23.250 | 23.011 | 23.539 | [23.539047, 23.199011, 23.010979000000003] | ok |
+| Q12 | Shipping modes | 31.776 | 31.752 | 31.573 | 31.906 | [31.905731, 31.573379, 31.775519000000003] | ok |
+| Q22 | Volumes by region (phone country code) | 99.584 | 100.536 | 98.986 | 103.037 | [103.037306, 98.98643, 99.584313] | ok |
 
-Total (sum of medians): 2058.600 ms
+Total (sum of medians): 2162.667 ms
 
 ## Sample first line per query
 
