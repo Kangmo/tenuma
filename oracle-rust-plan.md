@@ -1478,3 +1478,25 @@ I23 review and remaining gaps
 - I26 EXISTS / GAP. Isolate derived table names from the resident
   catalog. Check successful, failed and nested queries, plus a write
   in the same durable transaction.
+
+#### I26 — Query-local materialization
+
+- EXISTS / HAVE. Reuse Store::memory and the shallow Arc table snapshot
+  already used by Transaction::new. Reuse Db::table, add_table and
+  select_rows. Direct queries already decline derived inputs.
+- COMPOSITION / GAP. Build a local catalog only for derived inputs or
+  a referenced view. Keep the outer Store, lookup tokens, transaction
+  and catalog unchanged. Materialize each SELECT in definition order.
+  Within the local catalog replace only the matching binding, including
+  a synonym. Consult views after explicit definitions. WITH inputs must
+  precede dependent inline views. A failed query must drop all temporaries.
+- Check the same live SQL and durable fixtures before and after. Require
+  the original balance and a committed audit row after SIGKILL, exact
+  inline, synonym, view and chained results, and no table loss when
+  a subsequent definition fails. Verify native dispatch and the ordinary
+  direct path. Review callers and callees after committing.
+- I26 COMPOSITION / HAVE. Four failing cases now pass including the
+  transaction recovery test. The query-local snapshot protects every
+  return path. The prior table versions remain shared.
+- EXISTS / GAP. Derived metadata still infers a common type from the
+  first field. Full column typing and recursive SQL remain outside I26.

@@ -14,6 +14,7 @@
 pub mod expr;
 mod join;
 mod resident;
+mod scope;
 pub(crate) mod direct;
 mod filter;
 mod result;
@@ -539,32 +540,8 @@ fn general_rows(
     match stmt {
         Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived, offset, fetch_with_ties, grouping_sets, fetch_percent, sample, connect_by, connect_start, connect_nocycle, pivot, model_rules } => {
             let _ = for_update; // parsed; row locking is out of scope for the clone
-            // Materialize derived tables / CTEs in definition order, then run
-            // the query; materialized tables are removed on every exit path.
-            let mut materialized: Vec<String> = Vec::new();
-            let result = (|| -> Result<(Vec<String>, Vec<Vec<Value>>), String> {
-                // Views referenced by this query are materialized like derived
-                // tables (in FROM and JOIN positions), then cleaned up below.
-                let mut all_derived: Vec<(String, Box<Statement>)> = derived.clone();
-                let mut view_names: Vec<String> = tables.clone();
-                view_names.extend(joins.iter().map(|j| j.rhs_table.clone()));
-                for view_name in view_names {
-                    if store.db.table(&view_name).is_none() {
-                        if let Some((_, view_query)) = store.db.views.iter().find(|(n, _)| n.eq_ignore_ascii_case(&view_name)) {
-                            all_derived.push((view_name.clone(), Box::new(view_query.clone())));
-                        }
-                    }
-                }
-                for (name, query) in &all_derived {
-                    let (dcols, drows) = select_rows(store, query)?;
-                    let dcol_defs: Vec<Column> = dcols.iter().map(|c| {
-                        let ty = drows.iter().find_map(|r| r.first().and_then(|v| match v { Value::Int(_) => Some(ColTy::Int), Value::Float(_) => Some(ColTy::Float), _ => None })).unwrap_or(ColTy::Text);
-                        Column { name: c.clone(), ty, len: 0, ..Default::default() }
-                    }).collect();
-                    store.db.tables.retain(|t| !t.name.eq_ignore_ascii_case(name));
-                    store.db.add_table(crate::sql::ast::Table { name: name.clone(), cols: dcol_defs, rows: drows, ..Default::default() });
-                    materialized.push(name.clone());
-                }
+            let mut local = scope::materialize(store, derived, tables, joins)?;
+            let store = local.as_mut().unwrap_or(store);
                 let where_expr = match where_expr {
                     Some(w) => Some(resolve_subqueries(w, store)?),
                     None => None,
@@ -736,11 +713,6 @@ fn general_rows(
                 return Ok((pivoted_cols, pivoted_rows));
             }
             Ok((out_cols, model_rows))
-            })();
-            for name in &materialized {
-                store.db.tables.retain(|t| !t.name.eq_ignore_ascii_case(name));
-            }
-            result
         }
         Statement::Compound { .. } => compound::execute(store,stmt),
         Statement::Error(msg) => Err(msg.clone()),

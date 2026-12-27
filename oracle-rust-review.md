@@ -1843,3 +1843,19 @@ and the worker executes the emitted callbacks through MachineCode::run.
 The two production UPDATE call sites each supply the corresponding
 table and journal. The direct test callers use a fresh journal. Checked
 the live terminal in capture 71. No additional journal defect found.
+
+### I26 — Private derived relation catalog
+
+Traced Parser::parse_with, SELECT binding, both typed and formatted
+entry points, materialization, nested SELECTs, view lookup, synonym
+resolution, table versions and HA publication. WITH inputs now precede
+inline queries that consume them. Queries without derived relations
+or referenced views retain their original Store and lookup cache.
+Materialization borrows the caller immutably and clones catalog metadata
+and Arc handles, preserving reply limits. It binds definitions after
+evaluating them and removes shadowed names only from the private
+catalog. A view is taken out before expansion to prevent recursive
+re-entry. Success, a failed dependency, a window return and an unwind
+all drop the private catalog. Returned values own their data. A later
+write can publish only the outer catalog. Column inference retains
+the existing heuristic and full SQL type inference remains open.

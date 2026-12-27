@@ -427,3 +427,7 @@ strings and use the current unmetered cost runner for borrowed output.
   primary. Generation 5 recovers the audit row with ACCOUNTS missing.
   A registered view or synonym can also win over the temporary name.
   parse_with appends WITH inputs after dependent inline views.
+- Resolved yes for I26. The query snapshot shares resident table storage.
+  Explicit bindings precede view resolution and shadow synonyms locally.
+  The live transaction recovered the committed audit row and balance
+  100 after SIGKILL. Existing damaged snapshots need independent recovery.

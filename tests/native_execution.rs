@@ -381,3 +381,67 @@ select p."cost.v" from prices p union all select p."cost.v" from dest p
         "{out}"
     );
 }
+
+#[test]
+fn derived_names_shadow_only_inside_their_query() {
+    let (out, _) = execute(
+        "create table accounts(id int primary key,balance int)\n\
+         insert into accounts values(1,100)\n\
+         with accounts as (select 7 as id,42 as balance from dual) select balance from accounts\n\
+         select balance from accounts\n\
+         select * from (select 18 as balance from dual) accounts\n\
+         select balance from accounts\n\
+         with accounts as (select 29 as balance from dual), \
+         next_query as (select balance from accounts) select * from next_query\n\
+         select balance from accounts\n\
+         with accounts as (select 9 as id from dual), \
+         broken as (select * from absent) select * from accounts\n\
+         select balance from accounts\n",
+    );
+    assert_eq!(out.matches("ORA-").count(), 1, "{out}");
+    assert!(
+        out.contains("ORA-00942: table or view does not exist (ABSENT)"),
+        "{out}"
+    );
+    let balances: Vec<_> = out
+        .lines()
+        .filter_map(|line| line.parse::<f64>().ok())
+        .collect();
+    assert_eq!(balances, [42., 100., 18., 100., 29., 100., 100.]);
+}
+
+#[test]
+fn derived_names_take_precedence_over_registered_views() {
+    let (out, _) = execute(
+        "create view v as select 91 as id from dual\n\
+         with v as (select 17 as id from dual) select * from v\n\
+         select * from v\n",
+    );
+    let ids: Vec<_> = out
+        .lines()
+        .filter_map(|line| line.parse::<f64>().ok())
+        .collect();
+    assert_eq!(ids, [17., 91.], "{out}");
+}
+
+#[test]
+fn derived_names_resolve_in_definition_order_and_leave_synonyms_intact() {
+    let (out, _) = execute(
+        "create table real_t (id int)\n\
+         insert into real_t values(55)\n\
+         create synonym alias_t for real_t\n\
+         with alias_t as (select 7 as id from dual) select * from alias_t\n\
+         select * from alias_t\n\
+         create view base_v as select id from real_t\n\
+         create view outer_v as select id from base_v\n\
+         select * from outer_v\n\
+         with outer_v as (select 19 as id from dual) select * from outer_v\n\
+         select * from outer_v\n\
+         with named as (select 22 as id from dual) select * from (select id from named) inner_t\n",
+    );
+    let ids: Vec<_> = out
+        .lines()
+        .filter_map(|line| line.parse::<f64>().ok())
+        .collect();
+    assert_eq!(ids, [7., 55., 55., 19., 55., 22.], "{out}");
+}

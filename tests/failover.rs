@@ -807,3 +807,33 @@ fn qualified_merge_recovers_only_committed_rows() {
     assert_eq!(recovered.sql("status"), published);
     assert_eq!(recovered.sql(read), committed);
 }
+
+#[test]
+fn derived_names_cannot_replace_a_table_in_a_committed_snapshot() {
+    let dir = Cluster::new("derived-recovery");
+    let mut primary = dir.start("0");
+    let mut client = dir.primary("0", &mut primary);
+    client.check(
+        "create table accounts(id int primary key,balance int)",
+        "created",
+    );
+    client.check("insert into accounts values(1,100)", "1 row inserted");
+    client.check("create table audit(id int)", "created");
+    let original = client.sql("select * from accounts");
+    let generation = client.sql("status");
+    client.check("begin", "Begin");
+    client.check(
+        "with accounts as (select 7 as id,42 as balance from dual) select * from accounts",
+        "42.000000000000000",
+    );
+    client.check("insert into audit values(7)", "1 row inserted");
+    client.check("commit", "Commit");
+    let published = client.sql("status");
+    assert_ne!(generation, published);
+    drop(primary);
+    let mut restarted = dir.start("0");
+    let mut recovered = dir.primary("0", &mut restarted);
+    assert_eq!(recovered.sql("status"), published);
+    recovered.check("select * from audit", "7.000000000000000");
+    assert_eq!(recovered.sql("select * from accounts"), original);
+}

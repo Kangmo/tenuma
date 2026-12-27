@@ -114,3 +114,5 @@ The CLI has usage and startup, a local SQL session (line input, results/errors, 
 - [x] I23. Compare strict prepared keys and payloads with an adjacent suffix. Retain both owners in projections, nested arithmetic, qualified stars, JOIN, USING and compound SELECT arms. Check quoted UTF-8 output in a sealed mapping across restart.
 - [x] M39ac2g. Exercise prepared point updates at 64, 256 and 1,024 statements. Track undo growth and validate simultaneous reads and writes.
 - [x] M39ac2g. Reject a late mixed cell and row write after appending, including worker order changes. Check recovery, generation, reply limits and index validity.
+- [x] I26. Shadow a real table, a view and a synonym in a CTE or inline view. Check failed materialization, dependent scopes and later reads.
+- [x] I26. Commit an unrelated audit write after a shadowing SELECT and recover both the original table and audit row after SIGKILL.

@@ -899,3 +899,14 @@ prefix in reverse before discarding appended rows.
 The first one-row setup check expected a plural reply. The live
 server returns “1 row inserted”. Verify singular controls independently
 before attributing a test failure to the allocator.
+
+### I26 — Disposable query names and durable writes
+
+A SELECT under a WITH definition returned the expected 42 yet left
+ACCOUNTS missing. A later audit write committed that catalog. Removing
+a binding by name destroyed both the temporary and its predecessor.
+Build a shallow query snapshot when materialization is needed, resolve
+WITH inputs before dependent inline views, replace bindings only there
+and let ownership end the scope. Verify the catalog after another
+statement commits and the process dies. A read-only autocommit test
+alone discarded the damaged session and missed this failure.
