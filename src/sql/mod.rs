@@ -1193,27 +1193,9 @@ pub(crate) fn validate_references(db: &crate::store::Db, table: &Table, candidat
     Ok(())
 }
 
-/// Sort compound-query rows by `(column name | position, asc, nulls_first)`
-/// keys, then apply LIMIT. Shared by the two Compound execution paths.
+/// Compatibility helper for already materialized, output-only rows.
 pub fn sort_and_limit_rows(cols: &[String], rows: &mut Vec<Vec<Value>>, order: &[(String, bool, bool)], limit: Option<i64>) {
-    for (key, asc, nulls_first) in order {
-        let idx = if let Ok(n) = key.parse::<usize>() { if n == 0 { continue; } n - 1 }
-            else { match cols.iter().position(|c| c.eq_ignore_ascii_case(key)) { Some(i) => i, None => continue } };
-        if idx >= cols.len() { continue; }
-        let (asc, nulls_first) = (*asc, *nulls_first);
-        rows.sort_by(|a, b| {
-            let av = a.get(idx).cloned().unwrap_or(Value::Null);
-            let bv = b.get(idx).cloned().unwrap_or(Value::Null);
-            if av.is_null() || bv.is_null() {
-                if av.is_null() && bv.is_null() { return std::cmp::Ordering::Equal; }
-                return if av.is_null() { if nulls_first { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater } }
-                       else if nulls_first { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less };
-            }
-            let o = cmp_val(&av, &bv);
-            if asc { o } else { o.reverse() }
-        });
-    }
-    if let Some(n) = limit { if n >= 0 { rows.truncate(n as usize); } }
+    mlir::sort_materialized(cols, rows, order, limit);
 }
 
 /// Build, validate and append every VALUES row. Returns the inserted rows

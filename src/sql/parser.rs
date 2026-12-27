@@ -687,7 +687,7 @@ impl Parser {
 
     /// One SELECT plus any chained set operators (UNION/INTERSECT/MINUS/EXCEPT).
     pub(crate) fn parse_select_query(&mut self) -> Statement {
-        let mut left = self.parse_query_primary();
+        let mut left = self.parse_query_primary(false);
         loop {
             let op = if self.eat_kw("UNION") { "UNION" }
                 else if self.eat_kw("INTERSECT") { "INTERSECT" }
@@ -696,8 +696,9 @@ impl Parser {
                 else { break };
             let all = self.eat_kw("ALL");
             if !all { self.eat_kw("DISTINCT"); }
-            let right = self.parse_query_primary();
-            left = Statement::Compound { op: op.to_string(), all, left: Box::new(left), right: Box::new(right), order: Vec::new(), limit: None };
+            let right = self.parse_query_primary(true);
+            left = Statement::Compound { op: op.to_string(), all, left: Box::new(left), right: Box::new(right),
+                order: Vec::new(), limit: None, offset: None, fetch_with_ties: false, fetch_percent: false };
         }
         // A trailing ORDER BY after a lone parenthesized select belongs to it.
         if matches!(left, Statement::Select { .. }) && self.is_kw("ORDER") {
@@ -708,33 +709,46 @@ impl Parser {
             }
             return left;
         }
-        // Compound-level ORDER BY / LIMIT apply to the whole set result.
-        if matches!(left, Statement::Compound { .. }) && self.is_kw("ORDER") {
-            let order = self.parse_order_keys();
-            let mut limit = None;
-            if self.eat_kw("LIMIT") { limit = Some(self.number()); }
-            if self.eat_kw("FETCH") {
-                self.eat_kw("FIRST"); self.eat_kw("NEXT");
-                limit = Some(self.number());
-                self.eat_kw("ROW"); self.eat_kw("ROWS"); self.eat_kw("ONLY");
-            }
-            if let Statement::Compound { order: co, limit: cl, .. } = &mut left {
-                *co = order; *cl = limit;
-            }
+        // The outer sort sees only the columns exported by the set.
+        if let Statement::Compound { order, limit, offset, fetch_with_ties, fetch_percent, .. } = &mut left {
+            let ordered = self.is_kw("ORDER");
+            *order = self.parse_order_keys();
+            (*limit, *offset, *fetch_with_ties, *fetch_percent) = self.parse_row_limit(ordered);
         }
         left
     }
 
     /// A query primary: `(SELECT ...)` (possibly nested) or a plain SELECT.
-    fn parse_query_primary(&mut self) -> Statement {
+    fn parse_query_primary(&mut self, set_operand: bool) -> Statement {
         if self.at_punct('(') && matches!(self.peek_at(1), Tok::Ident(s) if s == "SELECT" || s == "WITH") {
             self.next(); // (
             let inner = self.parse_select_query();
             self.eat_punct(')');
             inner
         } else {
-            self.parse_select()
+            self.parse_select_body(set_operand).0
         }
+    }
+
+    fn parse_row_limit(&mut self, ordered: bool) -> (Option<i64>, Option<i64>, bool, bool) {
+        let mut limit = None;
+        let mut offset = None;
+        let mut fetch_with_ties = false;
+        if self.eat_kw("OFFSET") {
+            offset = Some(self.number());
+            self.eat_kw("ROW"); self.eat_kw("ROWS");
+        }
+        if self.eat_kw("LIMIT") { limit = Some(self.number()); }
+        let mut fetch_percent = false;
+        if self.eat_kw("FETCH") {
+            self.eat_kw("FIRST"); self.eat_kw("NEXT");
+            limit = Some(self.number());
+            if self.eat_kw("PERCENT") { fetch_percent = true; }
+            self.eat_kw("ROW"); self.eat_kw("ROWS");
+            if self.eat_kw("WITH") { self.eat_kw("TIES"); fetch_with_ties = true; }
+            else { self.eat_kw("ONLY"); }
+        }
+        (limit, offset, ordered && fetch_with_ties, fetch_percent)
     }
 
     /// `ORDER BY key [ASC|DESC] [NULLS FIRST|LAST] [, ...]` — shared by
@@ -744,13 +758,22 @@ impl Parser {
         if self.eat_kw("ORDER") {
             self.eat_kw("BY");
             loop {
-                let key = if let Tok::Number(n) = self.peek().clone() { self.next(); n.to_string() }
-                    else { let e = self.condition(); default_col_name(&e) };
+                let key = if let Tok::Number(n) = self.peek().clone() {
+                    self.next();
+                    Some(n.to_string())
+                } else {
+                    match self.condition() {
+                        // Keep the owner and quoted spelling until ORDER BY binding.
+                        Expr::Col(column) => Some(column),
+                        Expr::Lit(_) => None, // constant across every input row
+                        expression => Some(super::column_ref::quote(None, &default_col_name(&expression))),
+                    }
+                };
                 let asc = if self.eat_kw("DESC") { false } else { self.eat_kw("ASC"); true };
                 let nulls_first = if self.eat_kw("NULLS") {
                     if self.eat_kw("FIRST") { true } else { self.eat_kw("LAST"); false }
                 } else { !asc };
-                order.push((key, asc, nulls_first));
+                if let Some(key) = key { order.push((key, asc, nulls_first)); }
                 if !self.eat_punct(',') { break; }
             }
         }
@@ -784,10 +807,6 @@ impl Parser {
             }
             other => other,
         }
-    }
-
-    fn parse_select(&mut self) -> Statement {
-        self.parse_select_with_into().0
     }
 
     /// One grouping element: a parenthesized composite `(e, e, ...)` or a
@@ -903,9 +922,13 @@ impl Parser {
         crate::sql::ast::PivotSpec { unpivot: true, agg: String::new(), agg_arg: Expr::Lit(Value::Null), for_col: String::new(), values, name_col, value_col, include_nulls }
     }
 
-    /// Like `parse_select`, but also returns any `INTO` targets found
+    /// Parse a SELECT and return any `INTO` targets found
     /// between the select list and `FROM` (PL/SQL `SELECT ... INTO`).
     pub(crate) fn parse_select_with_into(&mut self) -> (Statement, Option<Vec<String>>) {
+        self.parse_select_body(false)
+    }
+
+    fn parse_select_body(&mut self, set_operand: bool) -> (Statement, Option<Vec<String>>) {
         let outer_aliases = std::mem::take(&mut self.aliases);
         self.next(); // SELECT
         let distinct = if self.eat_kw("DISTINCT") { true } else { self.eat_kw("ALL"); false };
@@ -1101,24 +1124,13 @@ impl Parser {
             }
             self.eat_punct(')');
         }
-        let order = self.parse_order_keys();
-        let mut limit = None;
-        let mut offset = None;
-        let mut fetch_with_ties = false;
-        if self.eat_kw("OFFSET") {
-            offset = Some(self.number());
-            self.eat_kw("ROW"); self.eat_kw("ROWS");
-        }
-        if self.eat_kw("LIMIT") { limit = Some(self.number()); }
-        let mut fetch_percent = false;
-        if self.eat_kw("FETCH") {
-            self.eat_kw("FIRST"); self.eat_kw("NEXT");
-            limit = Some(self.number());
-            if self.eat_kw("PERCENT") { fetch_percent = true; }
-            self.eat_kw("ROW"); self.eat_kw("ROWS");
-            if self.eat_kw("WITH") { self.eat_kw("TIES"); fetch_with_ties = true; }
-            else { self.eat_kw("ONLY"); }
-        }
+        let ordered = self.is_kw("ORDER");
+        let order = if set_operand { Vec::new() } else { self.parse_order_keys() };
+        let (limit, offset, fetch_with_ties, fetch_percent) = if set_operand {
+            (None, None, false, false)
+        } else {
+            self.parse_row_limit(ordered)
+        };
         let for_update = if self.eat_kw("FOR") { self.eat_kw("UPDATE"); true } else { false };
 
         self.aliases = outer_aliases;

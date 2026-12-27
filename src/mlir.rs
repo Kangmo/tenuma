@@ -13,6 +13,8 @@
 
 pub mod expr;
 mod join;
+mod ordering;
+pub(crate) use ordering::sort_materialized;
 mod resident;
 mod scope;
 pub(crate) mod direct;
@@ -316,23 +318,6 @@ fn resolve_subqueries(expr: &Expr, store: &mut Store) -> Result<Expr, String> {
     }
 }
 
-/// Resolve ORDER BY keys (names or 1-based positions) against output columns.
-fn resolve_order(order: &[(String, bool, bool)], out_cols: &[String]) -> Result<Vec<(usize, bool, bool)>, String> {
-    let mut idxs = Vec::new();
-    for (key, asc, nulls_first) in order {
-        let idx = if let Ok(n) = key.parse::<usize>() {
-            if n == 0 { return Err(format!("ORA-00904: invalid identifier: {}", key)); }
-            n - 1
-        } else {
-            out_cols.iter().position(|c| c.eq_ignore_ascii_case(key))
-                .ok_or_else(|| format!("ORA-00904: invalid identifier: {}", key))?
-        };
-        if idx >= out_cols.len() { return Err(format!("ORA-00904: invalid identifier: {}", key)); }
-        idxs.push((idx, *asc, *nulls_first));
-    }
-    Ok(idxs)
-}
-
 fn contains_window(e: &Expr) -> bool {
     match e {
         Expr::Window { .. } => true,
@@ -560,7 +545,13 @@ fn general_rows(
                         && grouping_sets.is_empty() && cols.len() == select_exprs.len()
                         && !cols.iter().any(|name| name == "*" || name.ends_with(".*")) {
                         join::required(joins, select_exprs.iter().chain(where_expr.iter())
-                            .chain(group_by.iter()).chain(having.iter()))
+                            .chain(group_by.iter()).chain(having.iter())).map(|mut names| {
+                            for (key, _, _) in order {
+                                let column = sqlmod::column_ref::ColumnRef::parse(key);
+                                names.insert(column.name.to_ascii_uppercase());
+                            }
+                            names
+                        })
                     } else { None };
                     let early = where_expr.as_ref().filter(|_| sample.is_none()
                         && joins.iter().all(|join| join.kind == "INNER")
@@ -617,6 +608,11 @@ fn general_rows(
                     None => None,
                 };
                 let need_group = !group_by.is_empty() || !grouping_sets.is_empty() || having.is_some() || proj.iter().any(sqlmod::has_agg);
+                let grouping = group_by.iter().chain(resolved_grouping_sets.iter().flatten());
+                let ordering = ordering::Materialized::bind(
+                    order, &out_cols, &mut proj, &sqlmod::RowCtx::new(&col_defs, &[], &tabs),
+                    *distinct, need_group.then_some(grouping),
+                )?;
                 if !need_group && proj.iter().any(contains_window) {
                     // Window functions need the whole post-WHERE row set:
                     // run Scan+Filter, compute window values, then project.
@@ -639,20 +635,8 @@ fn general_rows(
                     seed.rows = projected;
                     post.push(seed);
                     if *distinct { post.push(new_op(OpKind::Distinct)); }
-                    let order_idx = resolve_order(order, &out_cols)?;
-                    if !order_idx.is_empty() {
-                        let mut sort = new_op(OpKind::Sort);
-                        sort.order = order_idx.clone();
-                        post.push(sort);
-                    }
-                    if limit.is_some() || offset.is_some() {
-                        let mut fetch = new_op(OpKind::Fetch);
-                        fetch.fetch_percent = *fetch_percent;
-                        fetch.fetch = Some((limit.unwrap_or(i64::MAX), offset.unwrap_or(0), *fetch_with_ties));
-                        fetch.order = order_idx;
-                        post.push(fetch);
-                    }
-                    return Ok((out_cols, execute_ops(store, &mut post).rows));
+                    let rows = ordering.execute(store, &mut post, *limit, *offset, *fetch_with_ties, *fetch_percent);
+                    return Ok((out_cols, rows));
                 }
             let mut ops = Vec::new();
             let mut scan = new_op(if resident { OpKind::Scan } else { OpKind::Seed });
@@ -681,22 +665,7 @@ fn general_rows(
                 ops.push(p);
             }
             if *distinct { ops.push(new_op(OpKind::Distinct)); }
-            // ORDER BY: resolve names/positions against the output columns.
-            let order_idx = resolve_order(order, &out_cols)?;
-            if !order_idx.is_empty() {
-                let mut s = new_op(OpKind::Sort);
-                s.order = order_idx.clone();
-                ops.push(s);
-            }
-            if limit.is_some() || offset.is_some() {
-                let mut fetch = new_op(OpKind::Fetch);
-                fetch.fetch_percent = *fetch_percent;
-                fetch.fetch = Some((limit.unwrap_or(i64::MAX), offset.unwrap_or(0), *fetch_with_ties));
-                fetch.order = order_idx;
-                ops.push(fetch);
-            }
-            let res = execute_ops(store, &mut ops);
-            let mut model_rows = res.rows;
+            let mut model_rows = ordering.execute(store, &mut ops, *limit, *offset, *fetch_with_ties, *fetch_percent);
             if !model_rules.is_empty() {
                 let model_defs: Vec<Column> = out_cols.iter().map(|c| Column { name: c.clone(), ty: ColTy::Text, len: 0, ..Default::default() }).collect();
                 for rule in model_rules {

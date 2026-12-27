@@ -443,6 +443,26 @@ replies must outlive the pool. That API copies each reply to an owned
 String. The general batch path can also create temporary strings for
 statements that require runtime binding.
 
+A simple ordered query can sort on input columns that it omits from
+the result. The strict prepared path accepts eligible single-table
+column projections with or without a filter, including a first-row
+lookup such as
+
+```sql
+SELECT o_entry_d, o_carrier_id
+FROM orders
+WHERE o_c_id = 92 AND o_d_id = 2 AND o_w_id = 1
+ORDER BY o_id DESC FETCH FIRST 1 ROWS ONLY
+```
+
+The native loop reads the sort key from the source row. It never
+adds that field to the reply buffer. Output aliases take precedence
+over unqualified input names, and ordinals count only output columns.
+Qualify a sort key to disambiguate it. DISTINCT and compound results
+cannot add new source columns for sorting. The general pipeline
+supports offsets and tied rows. Arbitrary unselected sort expressions
+remain outside this support.
+
 The HA server reuses buffers within each connection, sends the slices
 with vectored writes and releases the pool if it would retain more than
 1 MiB between requests. This idle memory bound is separate from the

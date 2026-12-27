@@ -301,7 +301,7 @@ impl Batch<'_, '_> {
         self.current.retain(|r| seen.insert(sqlmod::row_key(r)));
     }
     fn sort(&mut self, op: Op) {
-        order_rows(&mut self.current, &op.order, false, &Materialized);
+        sort_result(&mut self.current, &op.order);
     }
     fn limit(&mut self, op: Op) {
         if let Some(Expr::Lit(Value::Int(n))) = op.exprs.first() {
@@ -312,37 +312,56 @@ impl Batch<'_, '_> {
     }
     fn fetch(&mut self, op: Op) {
         if let Some((limit, offset, with_ties)) = op.fetch {
-            if offset > 0 {
-                let skip = offset as usize;
-                self.current.drain(..skip.min(self.current.len()));
-            }
-            let limit = if op.fetch_percent && limit >= 0 {
-                ((limit as f64 * self.current.len() as f64) / 100.0).round() as i64
-            } else {
-                limit
-            };
-            if limit >= 0 {
-                if limit > 0
-                    && with_ties
-                    && !op.order.is_empty()
-                    && self.current.len() > limit as usize
-                {
-                    let cutoff = self.current[limit as usize - 1].clone();
-                    let mut keep = limit as usize;
-                    while keep < self.current.len()
-                        && op.order.iter().all(|(idx, _, _)| {
-                            sqlmod::cmp_val(&self.current[keep][*idx], &cutoff[*idx])
-                                == std::cmp::Ordering::Equal
-                        })
-                    {
-                        keep += 1;
-                    }
-                    self.current.truncate(keep);
-                } else {
-                    self.current.truncate(limit as usize);
-                }
-            }
+            fetch_rows(
+                &mut self.current,
+                &op.order,
+                limit,
+                offset,
+                with_ties,
+                op.fetch_percent,
+            );
         }
+    }
+}
+
+pub(super) fn fetch_rows(
+    rows: &mut Vec<Vec<Value>>,
+    order: &[ordering::Key],
+    limit: i64,
+    offset: i64,
+    with_ties: bool,
+    percent: bool,
+) {
+    if offset > 0 {
+        let skip = offset as usize;
+        rows.drain(..skip.min(rows.len()));
+    }
+    let limit = if percent && limit >= 0 {
+        ((limit as f64 * rows.len() as f64) / 100.0).round() as i64
+    } else {
+        limit
+    };
+    if limit >= 0 {
+        // The parser enables ties only with ORDER BY. If all keys
+        // were constant, the empty comparison matches every row.
+        if limit > 0 && with_ties && rows.len() > limit as usize {
+            let cutoff = &rows[limit as usize - 1];
+            let mut keep = limit as usize;
+            while keep < rows.len()
+                && compare_keys(&rows[keep], cutoff, order, &Materialized).is_eq()
+            {
+                keep += 1;
+            }
+            rows.truncate(keep);
+        } else {
+            rows.truncate(limit as usize);
+        }
+    }
+}
+
+pub(super) fn sort_result(rows: &mut Vec<Vec<Value>>, keys: &[ordering::Key]) {
+    if !keys.is_empty() {
+        order_rows(rows, keys, false, &Materialized);
     }
 }
 
@@ -358,6 +377,43 @@ impl OrderSource<Vec<Value>> for Materialized {
     }
 }
 
+#[inline]
+fn compare_keys<R>(
+    a: &R,
+    b: &R,
+    keys: &[ordering::Key],
+    source: &impl OrderSource<R>,
+) -> std::cmp::Ordering {
+    for &(column, ascending, nulls_first) in keys {
+        let left = source.field(a, column);
+        let right = source.field(b, column);
+        // NULL placement is independent of direction and of the text
+        // used to display NULL. The same comparison defines FETCH ties.
+        let order = match (left.is_null(), right.is_null()) {
+            (true, true) => continue,
+            (left_null, right_null) if left_null != right_null => {
+                if left_null == nulls_first {
+                    std::cmp::Ordering::Less
+                } else {
+                    std::cmp::Ordering::Greater
+                }
+            }
+            _ => {
+                let value = sqlmod::cmp_val(&left, &right);
+                if ascending {
+                    value
+                } else {
+                    value.reverse()
+                }
+            }
+        };
+        if !order.is_eq() {
+            return order;
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
 /// Use the same stable comparator for ordinary and fused ORDER BY. A
 /// homogeneous numeric top-one request uses a linear selection instead of sorting.
 pub(super) fn order_rows<R>(
@@ -366,35 +422,7 @@ pub(super) fn order_rows<R>(
     first_only: bool,
     source: &impl OrderSource<R>,
 ) {
-    let compare = |a: &R, b: &R| {
-        for (idx, asc, nulls_first) in keys {
-            let av = source.field(a, *idx);
-            let bv = source.field(b, *idx);
-            if av.is_null() || bv.is_null() {
-                if av.is_null() && bv.is_null() {
-                    continue;
-                }
-                // NULL placement is independent of ASC/DESC.
-                return if av.is_null() {
-                    if *nulls_first {
-                        std::cmp::Ordering::Less
-                    } else {
-                        std::cmp::Ordering::Greater
-                    }
-                } else if *nulls_first {
-                    std::cmp::Ordering::Greater
-                } else {
-                    std::cmp::Ordering::Less
-                };
-            }
-            let o = sqlmod::cmp_val(&av, &bv);
-            let o = if *asc { o } else { o.reverse() };
-            if o != std::cmp::Ordering::Equal {
-                return o;
-            }
-        }
-        std::cmp::Ordering::Equal
-    };
+    let compare = |a: &R, b: &R| compare_keys(a, b, keys, source);
     // Mixed types use the same stable sort as the general pipeline since
     // pairwise coercion may not define a total order across three types.
     if first_only

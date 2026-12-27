@@ -5479,3 +5479,162 @@ stayed inline. All 96 pairs eligible for mapping favored shared memory.
 | 96,052 | 50.43 | 33.73 | -32.97% | 32/32 |
 | 384,149 | 126.47 | 57.95 | -54.14% | 32/32 |
 | 1,536,533 | 426.40 | 145.08 | -65.91% | 32/32 |
+
+## Sorting on source columns, 2026-12-28
+
+The release binds ORDER BY on columns absent from SELECT. For example,
+the order-status request can use the order ID to find the latest order
+while returning only the date, carrier and line count. In the prepared
+native path the sorter reads source cells by physical offset. It keeps
+positions until projection and never formats the omitted keys. A
+materialized query keeps extra columns only through sorting and fetch.
+The two paths share NULL comparison and tie handling.
+
+### Unmodified warehouse comparison
+
+Used the two frozen 600-request traces without changing their SQL,
+reads or expected results. The reference is handwritten multi-threaded
+C compiled by Clang 21.1.8 with -O3, native architecture and tuning,
+full LTO, and profile feedback from checked scan and indexed runs. Both
+seed builds passed the existing reference checks including 1–16 indexed
+workers and ASan/UBSan. Reused those C executables unchanged when
+rerunning the SQL comparison after fixing NULL tie handling.
+
+Each cell rotates both C strategies, prior SQL (cab47a5) and current
+SQL for 15 rounds. All 720 executions matched the canonical reads and
+nine final tables. SQL additionally verified every formatted reply.
+Parsing, binding and machine-code generation finish before the SQL
+execution clock. It includes worker startup, execution, output and
+join. Rates are in-process requests/s excluding transport, durability
+and preparation. They are unsuitable for a published tpmC comparison.
+The CPU column gives the first allowed CPU. Timings and rates use
+independent medians. Changes compare matched SQL runs.
+
+| Seed | Workers | CPU | Prior SQL | Current SQL | Change | Wins | Prep ms | Execute ms | Scan C | Indexed C | C / SQL |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 273,056 | 274,526 | +0.65% | 10/15 | 22.984 | 2.186 | 225,933 | 1,169,851 | 4.26× |
+| A | 1 | 44 | 276,620 | 276,229 | -0.19% | 6/15 | 22.679 | 2.172 | 227,048 | 1,182,322 | 4.28× |
+| A | 2 | 2 | 373,018 | 371,758 | +0.34% | 10/15 | 16.380 | 1.614 | 290,744 | 986,420 | 2.65× |
+| A | 2 | 44 | 370,214 | 371,122 | +0.48% | 8/15 | 16.338 | 1.617 | 298,799 | 1,024,176 | 2.76× |
+| A | 4 | 2 | 576,030 | 590,975 | +2.55% | 10/15 | 12.025 | 1.015 | 269,576 | 737,187 | 1.25× |
+| A | 4 | 44 | 675,289 | 661,482 | -0.41% | 5/15 | 11.273 | 0.907 | 326,235 | 955,265 | 1.44× |
+| B | 1 | 2 | 274,623 | 275,056 | +0.37% | 9/15 | 22.753 | 2.181 | 222,720 | 1,176,286 | 4.28× |
+| B | 1 | 44 | 277,223 | 276,054 | -0.43% | 5/15 | 22.579 | 2.173 | 227,968 | 1,202,311 | 4.36× |
+| B | 2 | 2 | 367,923 | 363,888 | -2.36% | 4/15 | 16.354 | 1.649 | 308,458 | 1,015,665 | 2.79× |
+| B | 2 | 44 | 372,280 | 373,062 | -0.08% | 6/15 | 15.954 | 1.608 | 340,621 | 1,064,768 | 2.85× |
+| B | 4 | 2 | 593,670 | 644,073 | +1.41% | 8/15 | 11.799 | 0.932 | 279,251 | 727,532 | 1.13× |
+| B | 4 | 44 | 677,228 | 672,838 | -2.46% | 5/15 | 11.157 | 0.892 | 361,088 | 954,428 | 1.42× |
+
+The median change over 180 pairs was −0.05%, with 86 wins. Four
+workers improved on CPUs 2–5 and lost 0.41–2.46% on CPUs 44–47.
+The same-cache placement still gave the highest median SQL rates.
+
+### Costs and focused controls
+
+Counting and tracing ran in separate processes. Each seed allocated
+1,744 times and made 24 munmap calls at one worker. Four workers used
+1,773 allocations and 91 or 89 system calls including thread startup.
+The standalone update loops made zero system calls.
+
+At 1,024 rows, 24 pairs split across CPUs 2 and 44 showed 10.18% lower
+time for fresh prepared projection and 9.42% lower time with reused
+buffers. Both won all 24 pairs. Prepared ordered first-row time rose
+2.04% (2/24 wins). The separate count and typed text controls rose
+5.21% and 4.16%. Single-statement text reply time rose 0.15%. Previous
+driver changes shifted projection time substantially. I16 remains
+open. These controls use the original projected sort keys.
+
+### Source-key correctness
+
+On the old release the direct regression could not prepare the
+statement. The unfiltered, joined and grouped paths rejected valid
+keys, and an invalid owner was accepted when its leaf matched an
+output alias. Reproduce the new cases with the two test targets.
+
+```sh
+cargo test --locked --lib --test hidden_order hidden_order
+```
+
+The nine checks cover the first-row shortcut after a key edit, all
+16 output slots in use, reply limits, aliases, ordinals, quoted names,
+qualification, grouping, windows, join pruning, DISTINCT, compound
+scope, constants and ties. Additional checks compare typed and text
+results in debug and release modes. The [Oracle SELECT reference](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/SELECT.html)
+defines a tie by the final sort key. The comparison distinguishes a
+missing value from text that happens to display as NULL.
+
+For the independent model, used seed 1352 to shuffle ten tables of 1
+to 512 rows. Included duplicate, negative, NULL and adjacent wide
+integer keys. Crossed filtered and unfiltered queries with both
+directions, both NULL placements, one or two keys and five fetch
+variants. Each binary matched 800 expected result sets and 15,339
+ordered labels. The two CLI transcripts matched byte for byte.
+A separate prior/current differential over 200 tables also matched
+3,100 modeled grid counts, including writes and rollback.
+
+### Warehouse variants with hidden keys
+
+Kept each original request and all writes, and removed the first
+output field from each ordered SELECT. These variants check correctness
+and reply size separately from the original C comparison. In the
+expected data, removed that field from each corresponding header,
+formatted data row and canonical read using the original field count.
+The expected initial and final states stayed unchanged.
+
+| Seed | SQL statements | Ordered SELECTs | Rows affected by the projection change | Original reply bytes | New reply bytes | Saved bytes |
+|---|---:|---:|---:|---:|---:|---:|
+| A | 4,851 | 251 | 406 | 186,687 | 176,732 | 9,955 |
+| B | 4,852 | 252 | 412 | 187,330 | 177,229 | 10,101 |
+
+Size includes the final CLI newline. Both variants passed strict
+preparation at one, two and four workers. The mapped service then
+delivered the same bytes, with a single eight-byte socket header per
+batch. After killing the primary, both ordinary and mapped reads
+verified all nine recovered tables. Compared the exported results with
+the independent reduced replies and the unchanged table snapshots.
+
+### Release controls
+
+All 264 debug and 264 release tests passed, plus the separate lifetime,
+NUMA placement and publication fault checks. The unchanged traces passed
+ordinary and mapped service replay, primary kill and recovery of all
+nine tables. The one-node Docker case retained committed data and
+discarded an open transaction. The two-node case used one container per
+virtual NUMA node, with successful promotion, rejoin, failback and cold
+restart. Host testing was limited to physical node 0. Guest resets
+covered open writes, staging and acknowledged commits on both new and
+reused slots. Five small analytical queries completed without engine
+errors with a sum of medians of 8.293 ms. This is a smoke check.
+
+For the timing control, repeated each seed and placement in all six
+orders of current SQL and two byte-identical copies of the prior SQL.
+Each order ran four times. Copy differences are the signed and absolute
+median paired rate differences. The new rate is compared with the mean
+of the two controls within the same triple.
+
+| Workers | First CPU | Triples | Copy difference | Absolute difference | Current change | Current wins |
+|---:|---|---:|---:|---:|---:|---:|
+| 1 | 2 | 48 | +0.29% | 0.95% | -0.39% | 17 |
+| 1 | 44 | 48 | +0.12% | 0.52% | +0.01% | 25 |
+| 1 | Both | 96 | +0.15% | 0.68% | -0.16% | 42 |
+| 4 | 2 | 48 | +0.00% | 4.15% | -1.03% | 20 |
+| 4 | 44 | 48 | -0.52% | 3.35% | +1.70% | 29 |
+| 4 | Both | 96 | -0.38% | 3.61% | +0.09% | 49 |
+
+All 576 control runs passed. Current versus the mean control changed
+−0.16% on one worker and +0.09% on four. The four-worker direction
+by placement reversed compared with the main comparison. These data
+support no overall speedup or slowdown.
+
+### In-place client recheck
+
+Used the existing two-connection [Rust client test](#in-place-rust-client-2026-12-28)
+on CPUs 2–3 and 44–45. The 3,020-byte result was inline. All 96
+eligible mapped pairs beat the reusable socket client.
+
+| Bytes | Socket µs | Shared session µs | Paired time change | Shared wins |
+|---:|---:|---:|---:|---:|
+| 3,020 | 24.94 | 25.28 | +2.47% | 5/32 |
+| 96,052 | 49.60 | 34.17 | -31.22% | 32/32 |
+| 384,149 | 124.88 | 57.92 | -53.71% | 32/32 |
+| 1,536,533 | 421.38 | 145.47 | -65.57% | 32/32 |

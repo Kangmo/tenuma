@@ -640,3 +640,28 @@ strings and use the current unmetered cost runner for borrowed output.
   22/64 wins. These inserts bypass the changed builder. Isolate
   append, allocation and reply costs before modifying that path.
   Root cause open. Resolved no.
+
+### I11 and I18 — M39ac2s resolution
+
+- Reproduced the filtered and unfiltered cases, both with and without
+  FETCH FIRST. Both binders saw output labels only. The parser dropped
+  owners. Keep the owner through binding, use physical offsets in the
+  native position sorter, and retain general sort keys through fetch
+  without exposing them to the caller. Resolved yes for source columns.
+  The separate I6 limitation for arbitrary expressions remains.
+- Additional regression cases. A bare right SELECT consumed compound
+  ordering, literal text could become a column, and SQL NULL tied with
+  the string 'NULL'. Scope the clause at the set boundary, exclude
+  literals and reuse the sort comparator for ties. Resolved yes.
+
+### I30 — Oracle cursor declaration order, observed during M39ac2s
+
+- Reproduce with DECLARE CURSOR q IS SELECT 1 FROM dual; x NUMBER;
+  BEGIN OPEN q; FETCH q INTO x; CLOSE q; END; and the equivalent using
+  an ordered table. OPEN fails with ORA-01001 on the prior and new
+  release. The reversed declaration q CURSOR IS works.
+- The declaration parser consumes a name before checking CURSOR.
+  Existing cursor tests use the reversed spelling, bypassing the defect.
+  Parse the standard prefix first, preserve existing programs, and
+  check native cursor lifetime, attributes, nested shadowing and
+  compound ordering. Resolved no.

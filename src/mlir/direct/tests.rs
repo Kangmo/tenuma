@@ -419,3 +419,35 @@ fn single_reply_matches_owned_rows_across_count_boundaries() {
         );
     }
 }
+
+#[test]
+fn hidden_order_keys_follow_live_rows_without_widening_the_reply() {
+    let mut store = jobs();
+    let first = "select id from jobs where zone=1 and done is null
+                 order by priority fetch first 1 rows only";
+    let (rows, visits) = prepared(&mut store, &[first]);
+    assert_eq!(rows, ["1 rows selected.\nID\n4.000000000000000\n"]);
+    assert_eq!(visits, 5);
+    let (rows, _) = prepared(
+        &mut store,
+        &[
+            "update jobs set priority=0 where zone=1 and id=61",
+            first,
+            "select id from jobs order by priority, id desc fetch first 1 rows only",
+        ],
+    );
+    assert_eq!(rows[1], "1 rows selected.\nID\n61.000000000000000\n");
+    assert_eq!(rows[2], rows[1]);
+    store.reply_limit = Some(rows[1].len());
+    assert_eq!(run_sql_with(first, &mut store), rows[1]);
+    let wide = format!(
+        "select {} from jobs where zone=1 order by priority fetch first 1 rows only",
+        ["id"; super::MAX_COLUMNS].join(",")
+    );
+    store.reply_limit = None;
+    let (rows, _) = prepared(&mut store, &[&wide]);
+    assert_eq!(
+        rows[0].lines().nth(1).unwrap(),
+        ["ID"; super::MAX_COLUMNS].join(" | ")
+    );
+}

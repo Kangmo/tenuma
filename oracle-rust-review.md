@@ -2315,3 +2315,25 @@ probe path or primary lookup, then the native predicate checks surviving
 rows. No new correctness or memory-safety defect identified. Capture
 85 shows the measured binary, canonical fixture, grid check, client
 timings and recovery evidence. I16 and HISTORY timing remain open.
+
+### M39ac2s — ordering input columns, 2026-12-28
+
+Desk-checked the parser, bindings and generated execution sites before
+each build. Alias resolution precedes ORDER BY in SELECT. The later
+key parser retains qualified and quoted column names, and a visible
+ordinal can never enter the appended portion of a materialized row.
+ColumnRef verifies ownership and quoted spelling. The strict binder
+maps a projected ordinal or alias through its visible slots only once.
+Other keys map directly to table offsets. No index from SQL addresses
+the fixed-width output array without a width check. The grouped probe
+cache still keys its proof on the live column and direction.
+
+The materialized path retains join columns, reuses selected source
+expressions and rejects ungrouped or DISTINCT-only additions. Both
+ordinary and window queries apply sort and fetch before truncation.
+The set parser leaves the trailing clause at the outer scope, while
+parentheses retain independent nested sorts. Substitution copies the
+compound limit, offset, percentage and tie flag. The public row helper
+still tolerates unknown keys. Native SQL rejects them. Sort and fetch
+share a NULL-aware comparison. The borrowed cutoff is dropped before
+truncation. No new unsafe operation or raw pointer is required.

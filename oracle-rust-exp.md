@@ -1090,3 +1090,23 @@ suppressed and prove rejection with an actual 64 KiB slot.
   construction was even across 96 pairs. Repeated construction on the
   same allocations excludes much of the first visit to the rows.
   Report both measurements separately from end-to-end throughput.
+
+### M39ac2s, 2026-12-28
+
+- A legal input sort key failed with ORA-00904, while an invalid
+  qualifier could bind to a same-named output alias. The parser
+  reduced identifiers to display names too early. Preserve their
+  SQL spelling and resolve the visible and source namespaces before
+  choosing physical positions. A quoted numeric name is not an ordinal.
+- A trailing compound order affected only the last input because its
+  parser consumed the outer clause. Stop at the set boundary unless the
+  operand has its own parentheses. Resolve set keys on the left labels.
+- A string constant named after a column caused a sort by that column.
+  Elide literal keys, retaining the presence of ORDER BY for WITH TIES.
+  An empty key list after constant elimination makes every key equal.
+- A SQL NULL tied with literal text 'NULL' during FETCH. The sort applied
+  explicit NULL ordering but the cutoff used a text fallback. Use the
+  same comparison for both, including all remaining keys after two NULLs.
+- A scratch driver named random.py shadowed the standard random module.
+  Renaming the probe before running the independent model restored its
+  deterministic seed. Keep driver names separate from their imports.

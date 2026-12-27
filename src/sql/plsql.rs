@@ -998,12 +998,15 @@ fn substitute_vars_in_statement(statement: &Statement, env: &PlEnv) -> Statement
                 model_rules: model_rules.clone(),
             }
         }
-        Statement::Compound { op, all, left, right, order, limit } => Statement::Compound {
+        Statement::Compound { op, all, left, right, order, limit, offset, fetch_with_ties, fetch_percent } => Statement::Compound {
             op: op.clone(),
             all: *all,
             left: Box::new(substitute_vars_in_statement(left, env)),
             right: Box::new(substitute_vars_in_statement(right, env)),
             order: order.clone(),
+            offset: *offset,
+            fetch_with_ties: *fetch_with_ties,
+            fetch_percent: *fetch_percent,
             limit: *limit,
         },
         Statement::Insert(table, cols, rows) => Statement::Insert(

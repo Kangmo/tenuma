@@ -370,7 +370,8 @@ pub enum Statement {
     /// Compound query: `left <op> [ALL] right` (UNION / INTERSECT / MINUS / EXCEPT).
     Compound { op: String, all: bool, left: Box<Statement>, right: Box<Statement>,
                /// Compound-level ORDER BY / LIMIT (after all set operations).
-               order: Vec<(String, bool, bool)>, limit: Option<i64> },
+               order: Vec<(String, bool, bool)>, limit: Option<i64>, offset: Option<i64>,
+               fetch_with_ties: bool, fetch_percent: bool },
     /// Syntax recognized but not executable in this clone; carries the user-facing message.
     Error(String),
     Update(String, Vec<(String, Expr)>, Option<Expr>),

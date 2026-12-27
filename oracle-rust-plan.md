@@ -1951,3 +1951,55 @@ results and times query receipt through consumption and ACK.
   Bind unprojected ORDER BY source keys under I11/I18 with the same
   validation as projected keys. Physical multi-socket testing, resource
   bounds and production qualification remain open.
+
+### M39ac2s — Sort by source columns absent from SELECT
+
+- EXISTS / HAVE. Reproduced I11 and I18 in the live release. A projected
+  sort key works. Both binders reject the same key when omitted.
+  The parser also strips table qualifiers before binding.
+- COMPOSITION / GAP. Preserve column identity in ORDER BY. Resolve
+  one-based ordinals and aliases against visible columns, then bind
+  source names against the correct owner. Keep compound results scoped
+  to output labels. Reject bad qualifiers, ambiguous sources, invalid
+  positions, new DISTINCT keys and ungrouped source keys.
+- COMPOSITION / GAP. Store physical sort offsets in the resident plan.
+  The existing native position sorter, first-hit proof and reply loop
+  must use separate sort and projection offsets. Include unfiltered
+  ordered reads. Check edits invalidate proofs and hidden keys do not
+  use output width or reply bytes.
+- COMPOSITION / GAP. For the general and window pipelines retain needed
+  source columns across join pruning and build each missing projection
+  once. Share sort and fetch lowering. Remove internal keys after
+  OFFSET, FETCH and ties and before returning typed or formatted results.
+- COMPOSITION / GAP. Test first against the release and automate the
+  regressions. Verify all SQL result paths, current warehouse traces,
+  Clang comparison, mapped replies, transaction rollback and crash gates.
+
+#### M39ac2s scope checks
+
+- COMPOSITION / GAP. Live SQL and two failing tests showed a trailing
+  compound ORDER BY could expose the right input's hidden keys. A
+  literal text key was also mistaken for a column. Keep parenthesized
+  sorts local, bind trailing keys only against the combined labels,
+  share offset and tie handling, and exclude constant text from
+  source binding. Check both SQL and procedural statement substitution.
+- COMPOSITION / GAP. A live result exposed different NULL handling
+  between ordering and FETCH WITH TIES. Share the comparison so the
+  string 'NULL' cannot extend a group of missing values or vice versa.
+
+#### Gap Registry after M39ac2s
+
+- EXISTS / HAVE. Retain identifier spelling and visible width.
+  Alias and ordinal resolution, ambiguous input errors, quoted numeric
+  names and set scope verified. I11 and I18 are resolved for columns.
+- COMPOSITION / HAVE. Bind resident keys as physical positions and
+  general keys as temporary columns. Share comparison across sorting
+  and fetch. Direct, grouped, window, join and compound tests passed.
+- EXISTS / PARTIAL. Arbitrary unselected expressions and window frames
+  remain under I6. Rust applications constructing Statement::Compound
+  directly must supply the new offset, fetch_with_ties and fetch_percent
+  fields. Existing SQL text and persistent storage need no migration.
+- COMPOSITION / GAP. Fix explicit cursor declaration order under I30.
+  Keep I16 open for projection timing, including the ordered scan
+  control. Address resource budgets, remaining PL/SQL features and
+  physical multi-socket qualification before production sign-off.

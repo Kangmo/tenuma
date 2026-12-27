@@ -33,11 +33,15 @@ fn lower<'b>(
         right,
         order,
         limit,
+        offset,
+        fetch_with_ties,
+        fetch_percent,
     } = stmt
     {
         lower(left, inputs, code, done);
         lower(right, inputs, code, done);
         let (op, all, order, limit) = (op.clone(), *all, order.clone(), *limit);
+        let (offset, ties, percent) = (*offset, *fetch_with_ties, *fetch_percent);
         code.call(done, move |f: &mut Frame| {
             let (rc, rr) = f.stack.pop().unwrap();
             let (lc, lr) = f.stack.pop().unwrap();
@@ -46,8 +50,20 @@ fn lower<'b>(
                     "ORA-01789: Query has wrong number of result columns",
                 ));
             }
+            let keys =
+                ordering::outputs(&order, &lc).map_err(|e| PlException::from_ora_message(&e))?;
             let mut rows = sqlmod::combine_sets(&op, all, lr, rr);
-            sqlmod::sort_and_limit_rows(&lc, &mut rows, &order, limit);
+            pipeline::sort_result(&mut rows, &keys);
+            if limit.is_some() || offset.is_some() {
+                pipeline::fetch_rows(
+                    &mut rows,
+                    &keys,
+                    limit.unwrap_or(i64::MAX),
+                    offset.unwrap_or(0),
+                    ties,
+                    percent,
+                );
+            }
             f.stack.push((lc, rows));
             Ok(true)
         });

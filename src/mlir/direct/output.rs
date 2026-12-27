@@ -12,10 +12,16 @@ pub(super) struct Projection<'a> {
     pub slots: [usize; MAX_COLUMNS],
 }
 
-impl OrderSource<usize> for Projection<'_> {
+impl Projection<'_> {
+    pub fn field<'a>(&'a self, row: &'a usize, column: usize) -> Cow<'a, Value> {
+        self.table.field(row, self.slots[column])
+    }
+}
+
+impl OrderSource<usize> for Table {
     fn field<'a>(&'a self, row: &'a usize, column: usize) -> Cow<'a, Value> {
-        let cells = &self.table.rows[*row];
-        let value = cells.get(self.slots[column]).unwrap_or(&Value::Null);
+        let cells = &self.rows[*row];
+        let value = cells.get(column).unwrap_or(&Value::Null);
         // Unadorned columns have NumType::Float in the numeric JIT.
         // Ordering and projection must see exactly the same conversion.
         match value {

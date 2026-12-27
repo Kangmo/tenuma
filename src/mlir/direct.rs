@@ -11,11 +11,12 @@ use std::sync::OnceLock;
 mod output;
 #[cfg(test)]
 mod tests;
-use super::pipeline::OrderSource;
+use super::ordering::Slot;
 use output::{Output, Projection};
 
 const MAX_COLUMNS: usize = 16;
 enum Predicate {
+    All,
     Scalar(PreparedExpr),
     Bound(super::filter::Filter),
 }
@@ -37,7 +38,7 @@ impl OrderingPlan {
         let (true, [(key, ascending, _)]) = (self.first_only, self.keys.as_slice()) else {
             return false;
         };
-        let column = source.slots[*key];
+        let column = *key;
         group.ordered_by(column, *ascending, |positions| {
             let mut previous = if *ascending {
                 f64::NEG_INFINITY
@@ -99,6 +100,7 @@ impl Frame<'_, '_> {
         let mut ctx = RowCtx::new(&table.cols, &table.rows[index], &[]);
         ctx.rownum = index as i64 + 1;
         let matched = match &mut self.predicate {
+            Predicate::All => true,
             Predicate::Scalar(p) => p.matches(&ctx),
             Predicate::Bound(p) => p.matches(ctx.vals),
         };
@@ -204,7 +206,7 @@ fn project_ordered(code: &mut Emitter<Direct>, done: crate::jit_emitter::Label, 
             frame.selected,
             &order.keys,
             order.first_only,
-            &frame.projection,
+            frame.projection.table,
         );
         frame.output.start(frame.columns, frame.selected.len())?;
         Ok(true)
@@ -266,7 +268,7 @@ impl<'a> Plan<'a> {
             joins,
             cols,
             select_exprs: expressions,
-            where_expr: Some(condition),
+            where_expr,
             group_by,
             having,
             order,
@@ -291,7 +293,8 @@ impl<'a> Plan<'a> {
         let [name] = tables.as_slice() else {
             return None;
         };
-        if !joins.is_empty()
+        if (where_expr.is_none() && order.is_empty())
+            || !joins.is_empty()
             || !derived.is_empty()
             || !group_by.is_empty()
             || !grouping_sets.is_empty()
@@ -341,28 +344,42 @@ impl<'a> Plan<'a> {
             None
         } else {
             Some(Box::new(OrderingPlan {
-                keys: resolve_order(order, cols).ok()?,
+                keys: ordering::resolve(
+                    order,
+                    cols,
+                    &table.cols,
+                    std::iter::repeat(name.as_str()),
+                    |key, _| {
+                        Ok(match key {
+                            Slot::Output(index) => slots[index],
+                            Slot::Source(index) => index,
+                        })
+                    },
+                )
+                .ok()?,
                 first_only: limit.is_some(),
             }))
         };
-        let predicate = if crate::codegen::codegen_type(condition).is_some() {
-            Predicate::Scalar(prepare(condition))
-        } else if ordering.is_some() {
-            // Preserve the native comparison and NULL semantics of resident::scan.
-            Predicate::Bound(super::filter::Filter::bind_with(
-                condition, &schema, false, filters,
-            )?)
-        } else {
-            return None;
+        let predicate = match where_expr {
+            None => Predicate::All,
+            Some(condition) if crate::codegen::codegen_type(condition).is_some() => {
+                Predicate::Scalar(prepare(condition))
+            }
+            Some(condition) if ordering.is_some() => Predicate::Bound(
+                super::filter::Filter::bind_with(condition, &schema, false, filters)?,
+            ),
+            Some(_) => return None,
         };
         Some(Self {
             name,
             columns: cols,
-            probe: crate::store::Probe::bind(table, condition),
+            probe: where_expr
+                .as_ref()
+                .and_then(|condition| crate::store::Probe::bind(table, condition)),
             slots,
             width,
             packed: if count {
-                Filter::bind(condition, &schema)
+                Filter::bind(where_expr.as_ref()?, &schema)
             } else {
                 None
             },
