@@ -54,3 +54,4 @@
 - M39l reviewed direct string output, numerical exactness and capacity bounds. Both seeds matched every byte of the previous replies and restored tables.
 - 3e3b131 post-commit. Indexed format_result and followed execute_select, Worker::compile, exec_stmt and Value::write_text. Confirmed empty, UTF-8, fixed decimal and NULL behavior in capture 31. No formatting overflow or recursion identified.
 - M39m reviewed candidate validation across all callers and index proof lifetime through staging, publication, import, rollback and restart. Cold validation may construct one extra index per eligible key.
+- fe587bf post-commit. Indexed unique_keys, validate_with_keys and distinct_numeric_column. Manually checked iterator and index calls where the graph inferred unrelated same-name methods. Verified update-only proof, full insert checks, rollback and stale handles. Capture 32 confirms generation 3 recovery. No additional defects identified.
