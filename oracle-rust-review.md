@@ -2385,3 +2385,14 @@ keyword after ident. The existing state, persisted routine and
 machine-code operations are unchanged. For the kill regression the
 primary guard waits for the child, then the next process reopens the
 same isolated directory. Each read compares all three rows.
+
+### 75d8f00 post-commit review, 2026-12-28
+
+Inspected capture 88 and 31 graph roots. Confirmed parse_pl_block,
+declaration dispatch and peek_at directly. Out-of-range lookahead
+returns EOF. Checked the procedural emitter calls and the machine-code
+entry, cursor substitution, nested binding restoration and cleanup.
+The procedure still stores the existing Cursor declaration. The
+process test uses the existing isolated directory, waited child exit,
+reconnection deadline, full result strings and generation checks.
+No new buffer access or defect found. I32, I33 and I34 remain open.
