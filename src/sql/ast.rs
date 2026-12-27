@@ -213,6 +213,11 @@ pub enum Statement {
     InsertReturning(String, Vec<String>, Vec<Vec<Expr>>, Vec<Expr>),
     /// `INSERT INTO t [(cols)] SELECT ...` — rows come from a query.
     InsertSelect(String, Vec<String>, Box<Statement>),
+    /// `INSERT ALL | INSERT FIRST` — one shared SELECT feeds every
+    /// `INTO table [(cols)] [WHEN cond THEN] VALUES (...)` branch.
+    /// `first` selects INSERT FIRST semantics (first matching branch
+    /// only); INSERT ALL applies every matching branch.
+    InsertMulti { first: bool, branches: Vec<InsertMultiBranch>, query: Box<Statement> },
     /// `MERGE INTO target [alias] USING source [alias] ON cond` with optional
     /// `WHEN MATCHED THEN UPDATE SET ... [DELETE WHERE ...]` and
     /// `WHEN NOT MATCHED THEN INSERT [(cols)] VALUES (...)`.
@@ -257,6 +262,12 @@ pub enum Statement {
     Error(String),
     Update(String, Vec<(String, Expr)>, Option<Expr>),
     Delete(String, Option<Expr>),
+    /// `UPDATE target SET ... FROM from_tables [joins] WHERE cond` —
+    /// assignments and the condition see the combined target+FROM row.
+    UpdateFrom { table: String, assigns: Vec<(String, Expr)>, from_tables: Vec<String>, joins: Vec<JoinSpec>, cond: Option<Expr> },
+    /// `DELETE FROM target USING from_tables [joins] WHERE cond` — a target
+    /// row is deleted when some FROM combination satisfies the condition.
+    DeleteUsing { table: String, from_tables: Vec<String>, joins: Vec<JoinSpec>, cond: Option<Expr> },
     Commit,
     Rollback,
     Describe(String),
@@ -276,4 +287,13 @@ pub enum Statement {
 pub enum MergeSource {
     Table(String),
     Query(Box<Statement>),
+}
+
+/// One `INTO ... [WHEN cond THEN] VALUES (...)` branch of INSERT ALL/FIRST.
+#[derive(Debug, Clone)]
+pub struct InsertMultiBranch {
+    pub table: String,
+    pub cols: Vec<String>,
+    pub when: Option<Expr>,
+    pub values: Vec<Vec<Expr>>,
 }

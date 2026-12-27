@@ -215,7 +215,11 @@ impl Parser {
                     }
                 }
                 Statement::Empty }
-            "INSERT" => { self.next(); self.eat_kw("INTO"); let table = self.ident();
+            "INSERT" => { self.next();
+                if self.is_kw("ALL") || self.is_kw("FIRST") {
+                    return self.parse_insert_multi();
+                }
+                self.eat_kw("INTO"); let table = self.ident();
                 let mut cols = Vec::new();
                 if self.eat_punct('(') {
                     if !self.at_punct(')') { loop { cols.push(self.ident()); if !self.eat_punct(',') { break; } } }
@@ -241,9 +245,23 @@ impl Parser {
             "UPDATE" => { self.next(); let table = self.ident(); self.eat_kw("SET");
                 let mut assigns = Vec::new();
                 loop { let c = self.ident(); self.eat_op("="); let e = self.condition(); assigns.push((c, e)); if !self.eat_punct(',') { break; } }
-                let cond = self.opt_where();
-                Statement::Update(table, assigns, cond) }
-            "DELETE" => { self.next(); self.eat_kw("FROM"); let table = self.ident(); let cond = self.opt_where(); Statement::Delete(table, cond) }
+                if self.eat_kw("FROM") {
+                    let (from_tables, joins) = self.parse_from_sources();
+                    let cond = self.opt_where();
+                    Statement::UpdateFrom { table, assigns, from_tables, joins, cond }
+                } else {
+                    let cond = self.opt_where();
+                    Statement::Update(table, assigns, cond)
+                } }
+            "DELETE" => { self.next(); self.eat_kw("FROM"); let table = self.ident();
+                if self.eat_kw("USING") {
+                    let (from_tables, joins) = self.parse_from_sources();
+                    let cond = self.opt_where();
+                    Statement::DeleteUsing { table, from_tables, joins, cond }
+                } else {
+                    let cond = self.opt_where();
+                    Statement::Delete(table, cond)
+                } }
             "COMMIT" => { self.next(); Statement::Commit }
             "SAVEPOINT" => { self.next(); Statement::Savepoint(self.ident()) }
             "ROLLBACK" => { self.next();
@@ -501,6 +519,97 @@ impl Parser {
             if !self.eat_punct(',') { break; }
         }
         rows
+    }
+
+    /// `INSERT ALL|FIRST INTO ... [WHEN cond THEN] VALUES (...) [INTO ...]* SELECT ...`
+    /// Each branch is evaluated against every row of the shared query; FIRST
+    /// stops at the first matching branch for a given query row.
+    fn parse_insert_multi(&mut self) -> Statement {
+        let first = if self.eat_kw("FIRST") { true } else { self.eat_kw("ALL"); false };
+        let mut branches = Vec::new();
+        loop {
+            let when = if self.eat_kw("WHEN") {
+                let cond = self.condition();
+                self.eat_kw("THEN");
+                Some(cond)
+            } else { None };
+            self.eat_kw("INTO");
+            let table = self.ident();
+            let mut cols = Vec::new();
+            if self.eat_punct('(') {
+                if !self.at_punct(')') { loop { cols.push(self.ident()); if !self.eat_punct(',') { break; } } }
+                self.eat_punct(')');
+            }
+            self.eat_kw("VALUES");
+            let values = self.values_list();
+            branches.push(crate::sql::ast::InsertMultiBranch { table, cols, when, values });
+            if !self.is_kw("INTO") && !self.is_kw("WHEN") { break; }
+        }
+        let query = if self.eat_kw("WITH") { self.parse_with() } else { self.parse_select_query() };
+        Statement::InsertMulti { first, branches, query: Box::new(query) }
+    }
+
+    /// FROM-clause sources for UPDATE ... FROM / DELETE ... USING:
+    /// a table plus comma / JOIN sources (plain tables only; derived tables
+    /// are rejected with ORA-00942 at execution time via the alias name).
+    /// Returns the table names and join specs, registering aliases.
+    fn parse_from_sources(&mut self) -> (Vec<String>, Vec<JoinSpec>) {
+        let mut tables = Vec::new();
+        let mut joins: Vec<JoinSpec> = Vec::new();
+        let (t0, a0, d0) = self.parse_table_source();
+        if d0.is_some() {
+            self.err.get_or_insert_with(|| "ORA-00942: derived tables are not supported in UPDATE FROM / DELETE USING".to_string());
+        }
+        if !t0.is_empty() {
+            if let Some(a) = a0 { self.aliases.push((a, t0.clone())); }
+            tables.push(t0);
+        }
+        loop {
+            if self.eat_punct(',') {
+                let (t, a, _d) = self.parse_table_source();
+                if t.is_empty() { break; }
+                if let Some(al) = a { self.aliases.push((al, t.clone())); }
+                tables.push(t.clone());
+                joins.push(JoinSpec { kind: "CROSS".into(), lhs_table: String::new(), lhs_col: String::new(), rhs_table: t, rhs_col: String::new(), on_expr: None });
+                continue;
+            }
+            let kind = if self.eat_kw("CROSS") { self.eat_kw("JOIN"); "CROSS".to_string() }
+                else if self.is_kw("INNER") || self.is_kw("LEFT") || self.is_kw("RIGHT") || self.is_kw("FULL") {
+                    let k = self.ident(); self.eat_kw("OUTER"); self.eat_kw("JOIN"); k
+                }
+                else if self.eat_kw("JOIN") { "INNER".to_string() }
+                else { break };
+            let (rt, a, _d) = self.parse_table_source();
+            if let Some(al) = a { self.aliases.push((al, rt.clone())); }
+            tables.push(rt.clone());
+            let mut lhs_col = String::new(); let mut rhs_col = String::new();
+            let mut on_expr = None;
+            if self.eat_kw("ON") {
+                on_expr = Some(self.condition());
+            } else if self.eat_kw("USING") {
+                self.eat_punct('(');
+                let mut using_cols = Vec::new();
+                if !self.at_punct(')') {
+                    loop { using_cols.push(self.ident()); if !self.eat_punct(',') { break; } }
+                }
+                self.eat_punct(')');
+                if using_cols.len() == 1 {
+                    lhs_col = using_cols[0].clone(); rhs_col = using_cols[0].clone();
+                } else if using_cols.len() > 1 {
+                    let left_owner = tables.get(tables.len() - 2).cloned().unwrap_or_default();
+                    let mut exprs: Vec<Expr> = using_cols.iter().map(|c| Expr::Bin {
+                        op: "=".into(),
+                        left: Box::new(Expr::Col(format!("{}.{}", left_owner, c))),
+                        right: Box::new(Expr::Col(format!("{}.{}", rt, c))),
+                    }).collect();
+                    let mut combined = exprs.remove(0);
+                    for next in exprs { combined = Expr::Bin { op: "and".into(), left: Box::new(combined), right: Box::new(next) }; }
+                    on_expr = Some(combined);
+                }
+            }
+            joins.push(JoinSpec { kind, lhs_table: String::new(), lhs_col, rhs_table: rt, rhs_col, on_expr });
+        }
+        (tables, joins)
     }
 
     /// One SELECT plus any chained set operators (UNION/INTERSECT/MINUS/EXCEPT).

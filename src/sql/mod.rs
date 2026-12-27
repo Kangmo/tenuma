@@ -1115,6 +1115,156 @@ fn insert_values(store: &mut Store, table: &str, cols: &[String], rows: &[Vec<Ex
     Ok(new_rows)
 }
 
+
+/// Build one full target row from VALUES expressions evaluated against
+/// `ctx` (the query row for INSERT ALL/FIRST), applying column defaults
+/// for columns the VALUES list did not supply.
+fn build_insert_row(target: &Table, cols: &[String], row_exprs: &[Expr], ctx: &RowCtx) -> Vec<Value> {
+    let mut full = vec![Value::Null; target.cols.len()];
+    let mut supplied = vec![false; target.cols.len()];
+    if cols.is_empty() {
+        for (i, e) in row_exprs.iter().enumerate() {
+            if i < target.cols.len() { full[i] = eval(e, ctx); supplied[i] = true; }
+        }
+    } else {
+        for (ci, cn) in cols.iter().enumerate() {
+            if let Some(idx) = col_index(target, cn) {
+                full[idx] = row_exprs.get(ci).map(|e| eval(e, ctx)).unwrap_or(Value::Null);
+                supplied[idx] = true;
+            }
+        }
+    }
+    apply_defaults(target, &mut full, &supplied);
+    full
+}
+
+/// `INSERT ALL|FIRST INTO ... VALUES (...) ... SELECT ...` — run the shared
+/// query once; each query row feeds every branch whose WHEN condition holds
+/// (FIRST stops after the first matching branch). Rows are validated
+/// against the live table plus rows already staged for that table, then
+/// appended per table in a single write.
+fn exec_insert_multi(first: bool, branches: &[crate::sql::ast::InsertMultiBranch], query: &Statement, store: &mut Store) -> String {
+    let (query_cols, query_rows) = match mlir::select_rows(store, query) {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    let query_defs: Vec<Column> = query_cols.iter().map(|c| Column { name: c.clone(), ty: ColTy::Text, len: 0, ..Default::default() }).collect();
+    let query_tables: Vec<String> = vec![String::new(); query_cols.len()];
+    let mut pending: Vec<(String, Vec<Vec<Value>>)> = Vec::new();
+    let mut total = 0usize;
+    for query_row in &query_rows {
+        let ctx = RowCtx::new(&query_defs, query_row, &query_tables);
+        for branch in branches {
+            let matched = match &branch.when {
+                Some(cond) => truthy(eval(cond, &ctx)),
+                None => true,
+            };
+            if !matched { continue; }
+            let target = match store.db.table(&branch.table) {
+                Some(t) => t.clone(),
+                None => return format!("ORA-00942: table or view does not exist ({})", branch.table),
+            };
+            for row_exprs in &branch.values {
+                let full = build_insert_row(&target, &branch.cols, row_exprs, &ctx);
+                let mut existing: Vec<Vec<Value>> = target.rows.clone();
+                if let Some((_, staged)) = pending.iter().find(|(name, _)| name.eq_ignore_ascii_case(&branch.table)) {
+                    existing.extend(staged.iter().cloned());
+                }
+                if let Err(e) = validate_candidate(store, &target, &full, &existing, None) { return e; }
+                match pending.iter_mut().find(|(name, _)| name.eq_ignore_ascii_case(&branch.table)) {
+                    Some((_, staged)) => staged.push(full),
+                    None => pending.push((branch.table.clone(), vec![full])),
+                }
+                total += 1;
+            }
+            if first { break; }
+        }
+    }
+    store.begin();
+    for (name, staged) in &pending {
+        if let Some(tb) = store.db.table_mut(name) { tb.rows.extend(staged.iter().cloned()); }
+    }
+    let _ = store.commit();
+    format!("{} row{} inserted", total, if total == 1 { "" } else { "s" })
+}
+
+/// `UPDATE target SET ... FROM sources WHERE cond` — each target row is
+/// updated at most once, by the first FROM combination whose condition
+/// holds against the combined target+FROM row. Assignments see that
+/// combined row, so they may reference FROM columns.
+fn exec_update_from(table: &str, assigns: &[(String, Expr)], from_tables: &[String], joins: &[crate::sql::ast::JoinSpec], cond: &Option<Expr>, store: &mut Store) -> String {
+    let target = match store.db.table(table) {
+        Some(t) => t.clone(),
+        None => return format!("ORA-00942: table or view does not exist ({})", table),
+    };
+    let (from_rows, from_cols, from_tabs) = match mlir::build_base(store, from_tables, joins) {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    let mut combined_cols: Vec<Column> = target.cols.clone();
+    combined_cols.extend(from_cols.iter().cloned());
+    let mut combined_tabs: Vec<String> = vec![table.to_string(); target.cols.len()];
+    combined_tabs.extend(from_tabs.iter().cloned());
+    let mut rows = target.rows.clone();
+    let mut updated = 0usize;
+    for ri in 0..rows.len() {
+        for from_row in &from_rows {
+            let mut combined: Vec<Value> = rows[ri].clone();
+            combined.extend(from_row.iter().cloned());
+            let ctx = RowCtx::new(&combined_cols, &combined, &combined_tabs);
+            if !matches!(cond, Some(c) if truthy(eval(c, &ctx))) { continue; }
+            let mut candidate = rows[ri].clone();
+            for (colname, e) in assigns {
+                if let Some(idx) = col_index(&target, colname) {
+                    candidate[idx] = eval(e, &ctx);
+                }
+            }
+            if let Err(e) = validate_candidate(store, &target, &candidate, &rows, Some(ri)) { return e; }
+            rows[ri] = candidate;
+            updated += 1;
+            break;
+        }
+    }
+    store.begin();
+    if let Some(tb) = store.db.table_mut(table) { tb.rows = rows; }
+    let _ = store.commit();
+    format!("{} row{} updated", updated, if updated == 1 { "" } else { "s" })
+}
+
+/// `DELETE FROM target USING sources WHERE cond` — a target row is
+/// deleted when some FROM combination satisfies the condition against
+/// the combined target+FROM row.
+fn exec_delete_using(table: &str, from_tables: &[String], joins: &[crate::sql::ast::JoinSpec], cond: &Option<Expr>, store: &mut Store) -> String {
+    let target = match store.db.table(table) {
+        Some(t) => t.clone(),
+        None => return format!("ORA-00942: table or view does not exist ({})", table),
+    };
+    let (from_rows, from_cols, from_tabs) = match mlir::build_base(store, from_tables, joins) {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    let mut combined_cols: Vec<Column> = target.cols.clone();
+    combined_cols.extend(from_cols.iter().cloned());
+    let mut combined_tabs: Vec<String> = vec![table.to_string(); target.cols.len()];
+    combined_tabs.extend(from_tabs.iter().cloned());
+    let mut kept: Vec<Vec<Value>> = Vec::new();
+    let mut deleted = 0usize;
+    for target_row in &target.rows {
+        let mut drop_row = false;
+        for from_row in &from_rows {
+            let mut combined: Vec<Value> = target_row.clone();
+            combined.extend(from_row.iter().cloned());
+            let ctx = RowCtx::new(&combined_cols, &combined, &combined_tabs);
+            if matches!(cond, Some(c) if truthy(eval(c, &ctx))) { drop_row = true; break; }
+        }
+        if drop_row { deleted += 1; } else { kept.push(target_row.clone()); }
+    }
+    store.begin();
+    if let Some(tb) = store.db.table_mut(table) { tb.rows = kept; }
+    let _ = store.commit();
+    format!("{} row{} deleted", deleted, if deleted == 1 { "" } else { "s" })
+}
+
 pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
     match stmt {
         Statement::CreateDatabase(name) => { store.mutate(|db| { db.tables.retain(|t| t.name != *name); }); let _ = store.commit(); "Database created".to_string() }
@@ -1249,6 +1399,9 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
             mlir::format_result(&cols, &rows)
         }
         Statement::InsertSelect(table, cols, query) => exec_insert_select(table, cols, query, store),
+        Statement::InsertMulti { first, branches, query } => exec_insert_multi(*first, branches, query, store),
+        Statement::UpdateFrom { table, assigns, from_tables, joins, cond } => exec_update_from(table, assigns, from_tables, joins, cond, store),
+        Statement::DeleteUsing { table, from_tables, joins, cond } => exec_delete_using(table, from_tables, joins, cond, store),
         Statement::Merge { .. } => exec_merge(stmt, store),
         Statement::Select { .. } => mlir::execute_select(store, stmt),
         Statement::Compound { op, all, left, right, order, limit } => {
@@ -2292,4 +2445,63 @@ mod tests {
         assert!(out.contains("BONUS"), "alter add: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
+    #[test]
+    fn m17_insert_all_and_first() {
+        let root = "work/test-m17-insert-multi";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        crate::sql::run_sql_with("CREATE TABLE src (id NUMBER, amt NUMBER)", &mut st);
+        crate::sql::run_sql_with("INSERT INTO src VALUES (1, 150)", &mut st);
+        crate::sql::run_sql_with("INSERT INTO src VALUES (2, 50)", &mut st);
+        crate::sql::run_sql_with("INSERT INTO src VALUES (3, 250)", &mut st);
+        crate::sql::run_sql_with("CREATE TABLE big (id NUMBER, amt NUMBER)", &mut st);
+        crate::sql::run_sql_with("CREATE TABLE small (id NUMBER, amt NUMBER)", &mut st);
+        // ALL: every matching branch fires per query row (amt>100 -> big, amt<200 -> small)
+        let out = crate::sql::run_sql_with(
+            "INSERT ALL WHEN amt > 100 THEN INTO big (id, amt) VALUES (id, amt) WHEN amt < 200 THEN INTO small (id, amt) VALUES (id, amt) SELECT id, amt FROM src", &mut st);
+        assert_eq!(out, "4 rows inserted", "insert all: {}", out);
+        let out = crate::sql::run_sql_with("SELECT id, amt FROM big ORDER BY id", &mut st);
+        assert!(out.contains("2 rows selected"), "big rows: {}", out);
+        assert!(out.contains("150.000000") && out.contains("250.000000"), "big content: {}", out);
+        let out = crate::sql::run_sql_with("SELECT id, amt FROM small ORDER BY id", &mut st);
+        assert!(out.contains("2 rows selected"), "small rows: {}", out);
+        assert!(out.contains("150.000000") && out.contains("50.000000"), "small content: {}", out);
+        // FIRST: only the first matching branch fires per row.
+        crate::sql::run_sql_with("CREATE TABLE first_big (id NUMBER)", &mut st);
+        crate::sql::run_sql_with("CREATE TABLE first_rest (id NUMBER)", &mut st);
+        let out = crate::sql::run_sql_with(
+            "INSERT FIRST WHEN amt > 100 THEN INTO first_big (id) VALUES (id) INTO first_rest (id) VALUES (id) SELECT id, amt FROM src", &mut st);
+        assert_eq!(out, "3 rows inserted", "insert first: {}", out);
+        let out = crate::sql::run_sql_with("SELECT id FROM first_big ORDER BY id", &mut st);
+        assert!(out.contains("2 rows selected") && out.contains("1.000000") && out.contains("3.000000"), "first_big: {}", out);
+        let out = crate::sql::run_sql_with("SELECT id FROM first_rest", &mut st);
+        assert!(out.contains("rows selected") && out.contains("2.000000"), "first_rest: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn m17_update_from_and_delete_using() {
+        let root = "work/test-m17-dml-from";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        crate::sql::run_sql_with("CREATE TABLE bonus (dept VARCHAR2(10), raise NUMBER)", &mut st);
+        crate::sql::run_sql_with("INSERT INTO bonus VALUES ('eng', 10)", &mut st);
+        crate::sql::run_sql_with("INSERT INTO bonus VALUES ('ops', 5)", &mut st);
+        // UPDATE ... FROM: salary rises by the dept raise, exactly once per row.
+        let out = crate::sql::run_sql_with(
+            "UPDATE emp SET sal = sal + raise FROM bonus WHERE emp.dept = bonus.dept", &mut st);
+        assert_eq!(out, "4 rows updated", "update from: {}", out);
+        let out = crate::sql::run_sql_with("SELECT id, sal FROM emp ORDER BY id", &mut st);
+        assert!(out.contains("110") && out.contains("210") && out.contains("305"), "raised salaries: {}", out);
+        // DELETE ... USING: remove ops rows via a driving table.
+        crate::sql::run_sql_with("CREATE TABLE purge (dept VARCHAR2(10))", &mut st);
+        crate::sql::run_sql_with("INSERT INTO purge VALUES ('ops')", &mut st);
+        let out = crate::sql::run_sql_with("DELETE FROM emp USING purge WHERE emp.dept = purge.dept", &mut st);
+        assert_eq!(out, "2 rows deleted", "delete using: {}", out);
+        let out = crate::sql::run_sql_with("SELECT id FROM emp ORDER BY id", &mut st);
+        assert!(out.contains("1") && out.contains("2") && !out.contains("3"), "remaining: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
 }

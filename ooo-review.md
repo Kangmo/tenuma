@@ -514,3 +514,28 @@ Mental trace:
   following statements never fall through into body blocks.
 - Tests: 6 `m16_*` (searched middle/ELSE, simple match/ELSE, CASE in
   LOOP with EXIT WHEN, VARCHAR2 fallback). 47/47 green.
+
+## M17a — INSERT ALL/FIRST, UPDATE ... FROM, DELETE ... USING (2026-12-27)
+
+- `src/sql/ast.rs`: `Statement::InsertMulti { first, branches, query }`
+  with `InsertMultiBranch { table, cols, when, values }`;
+  `Statement::UpdateFrom { table, assigns, from_tables, joins, cond }`;
+  `Statement::DeleteUsing { table, from_tables, joins, cond }`.
+- `src/sql/parser.rs`: `parse_insert_multi` parses `WHEN cond THEN INTO`
+  branches (plus unconditional `INTO` branches) followed by a shared
+  `SELECT`/`WITH` query; `parse_from_sources` parses comma and
+  `JOIN ... ON/USING` (single- and multi-column USING) source lists for
+  UPDATE FROM / DELETE USING, registering aliases. `INSERT` dispatches
+  to `parse_insert_multi` on `ALL`/`FIRST`.
+- `src/mlir.rs`: `build_base` is now `pub(crate)` so DML can reuse the
+  join engine for FROM source rows.
+- `src/sql/mod.rs`: `exec_insert_multi` runs the query once, evaluates
+  each branch's WHEN and VALUES against the query row, validates via
+  `validate_candidate` against the table plus staged rows, and appends
+  per table in one write (FIRST breaks after the first matching
+  branch). `exec_update_from` updates each target row at most once via
+  the first matching FROM combination, with assignments evaluated on
+  the combined target+FROM row. `exec_delete_using` drops a target row
+  when any combination matches.
+- Tests: `m17_insert_all_and_first`, `m17_update_from_and_delete_using`.
+  49/49 green.

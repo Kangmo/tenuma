@@ -200,7 +200,7 @@ fn resolve_col(col_defs: &[Column], tabs: &[String], want_table: &str, want_col:
 
 /// Scan the primary table (or DUAL) and apply each join spec in order,
 /// producing combined rows plus qualified column defs.
-fn build_base(store: &Store, tables: &[String], joins: &[JoinSpec]) -> Result<(Vec<Vec<Value>>, Vec<Column>, Vec<String>), String> {
+pub(crate) fn build_base(store: &Store, tables: &[String], joins: &[JoinSpec]) -> Result<(Vec<Vec<Value>>, Vec<Column>, Vec<String>), String> {
     let primary = tables.first().cloned().unwrap_or_else(|| "DUAL".to_string());
     let (mut rows, mut col_defs, mut tabs): (Vec<Vec<Value>>, Vec<Column>, Vec<String>) =
         if primary.eq_ignore_ascii_case("DUAL") && joins.is_empty() {
