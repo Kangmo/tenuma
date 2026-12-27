@@ -171,9 +171,16 @@ impl Parser {
                     }
                     Statement::CreateSequence(name, start, increment)
                 }
+                else if self.eat_kw("SYNONYM") {
+                    let name = self.ident();
+                    self.eat_kw("FOR");
+                    Statement::CreateSynonym(name, self.ident())
+                }
+                else if self.eat_kw("TYPE") { self.parse_create_type() }
                 else if self.eat_kw("OR") {
                     self.eat_kw("REPLACE");
-                    if self.is_kw("PROCEDURE") || self.is_kw("FUNCTION") {
+                    if self.is_kw("TYPE") { self.next(); self.parse_create_type() }
+                    else if self.is_kw("PROCEDURE") || self.is_kw("FUNCTION") {
                         crate::sql::plsql::parse_create_routine(self)
                     } else { Statement::Empty }
                 }
@@ -183,6 +190,8 @@ impl Parser {
                 else { Statement::Empty } }
             "DROP" => { self.next();
                 if self.eat_kw("DATABASE") { let name = self.ident(); Statement::DropDatabase(name) }
+                else if self.eat_kw("SYNONYM") { Statement::DropSynonym(self.ident()) }
+                else if self.eat_kw("TYPE") { Statement::DropType(self.ident()) }
                 else if self.eat_kw("VIEW") { Statement::DropView(self.ident()) }
                 else if self.eat_kw("PROCEDURE") || self.eat_kw("FUNCTION") { Statement::DropRoutine(self.ident()) }
                 else if self.eat_kw("TABLE") {
@@ -212,6 +221,16 @@ impl Parser {
                         let c = self.ident(); let ty = self.column_type();
                         self.skip_parens();
                         return Statement::ModifyColumn(t, c, ty);
+                    }
+                    if self.eat_kw("RENAME") {
+                        if self.is_kw("TO") {
+                            self.next();
+                            return Statement::RenameTable(t, self.ident());
+                        }
+                        self.eat_kw("COLUMN");
+                        let old_name = self.ident();
+                        self.eat_kw("TO");
+                        return Statement::RenameColumn(t, old_name, self.ident());
                     }
                 }
                 Statement::Empty }
@@ -504,6 +523,23 @@ impl Parser {
         // Optional `USING BTREE` / `USING HASH` trailer.
         if self.eat_kw("USING") { self.ident(); }
         Statement::CreateIndex { name, table, cols, unique }
+    }
+
+    /// `TYPE name AS OBJECT (...)` / `TYPE name AS TABLE OF type (...)` —
+    /// the attribute list is skipped; the type is registered by name/kind.
+    fn parse_create_type(&mut self) -> Statement {
+        let name = self.ident();
+        self.eat_kw("AS");
+        let kind = if self.eat_kw("OBJECT") {
+            self.skip_parens();
+            "OBJECT"
+        } else if self.eat_kw("TABLE") {
+            self.eat_kw("OF");
+            self.ident(); // element type name
+            if self.at_punct('(') { self.skip_parens(); }
+            "TABLE OF"
+        } else { "OBJECT" };
+        Statement::CreateType(name, kind.to_string())
     }
 
     fn values_list(&mut self) -> Vec<Vec<Expr>> {

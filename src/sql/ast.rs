@@ -227,6 +227,18 @@ pub enum Statement {
     CreateTableAs(String, Box<Statement>),
     /// `CREATE SEQUENCE name [START WITH n] [INCREMENT BY n]` — session-scoped.
     CreateSequence(String, i64, i64),
+    /// `CREATE SYNONYM name FOR target`.
+    CreateSynonym(String, String),
+    /// `DROP SYNONYM name`.
+    DropSynonym(String),
+    /// `CREATE [OR REPLACE] TYPE name AS OBJECT|TABLE OF ...` (registered only).
+    CreateType(String, String),
+    /// `DROP TYPE name`.
+    DropType(String),
+    /// `ALTER TABLE old RENAME TO new`.
+    RenameTable(String, String),
+    /// `ALTER TABLE t RENAME [COLUMN] old TO new`.
+    RenameColumn(String, String, String),
     /// Standalone `VALUES (expr, ...) [, ...]` query.
     Values(Vec<Vec<Expr>>),
     /// Privileged / session statements with no engine state: GRANT, REVOKE,

@@ -1472,6 +1472,51 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
             out
         }
         Statement::NoOp(message) => message.clone(),
+        Statement::CreateSynonym(name, target) => {
+            if store.db.table(target).is_none() { return format!("ORA-00942: table or view does not exist ({})", target); }
+            store.db.synonyms.retain(|(alias, _)| !alias.eq_ignore_ascii_case(name));
+            store.db.synonyms.push((name.clone(), target.clone()));
+            format!("Synonym {} created", name)
+        }
+        Statement::DropSynonym(name) => {
+            let before = store.db.synonyms.len();
+            store.db.synonyms.retain(|(alias, _)| !alias.eq_ignore_ascii_case(name));
+            if store.db.synonyms.len() < before { "Synonym dropped".to_string() } else { "ORA-01927: synonym does not exist".to_string() }
+        }
+        Statement::CreateType(name, kind) => {
+            store.db.types.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+            store.db.types.push((name.clone(), kind.clone()));
+            format!("Type {} created", name)
+        }
+        Statement::DropType(name) => {
+            let before = store.db.types.len();
+            store.db.types.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+            if store.db.types.len() < before { "Type dropped".to_string() } else { "ORA-04043: object does not exist".to_string() }
+        }
+        Statement::RenameTable(old_name, new_name) => {
+            let mut found = false;
+            store.mutate(|db| {
+                if let Some(table) = db.tables.iter_mut().find(|t| t.name.eq_ignore_ascii_case(old_name)) {
+                    table.name = new_name.clone();
+                    found = true;
+                }
+            });
+            let _ = store.commit();
+            if found { format!("Table {} renamed to {}", old_name, new_name) } else { format!("ORA-00942: table or view does not exist ({})", old_name) }
+        }
+        Statement::RenameColumn(table_name, old_name, new_name) => {
+            let mut found = false;
+            store.mutate(|db| {
+                if let Some(table) = db.tables.iter_mut().find(|t| t.name.eq_ignore_ascii_case(table_name)) {
+                    if let Some(col) = table.cols.iter_mut().find(|c| c.name.eq_ignore_ascii_case(old_name)) {
+                        col.name = new_name.clone();
+                        found = true;
+                    }
+                }
+            });
+            let _ = store.commit();
+            if found { format!("Column {} renamed to {}", old_name, new_name) } else { format!("ORA-00904: invalid identifier: {}", old_name) }
+        }
         Statement::CreateSequence(name, start, increment) => {
             SEQUENCES.with(|seqs| { seqs.borrow_mut().insert(name.to_uppercase(), (*start, None, *increment)); });
             "Sequence created".to_string()
@@ -2707,6 +2752,41 @@ mod tests {
             "SELECT name, math, eng FROM scores UNPIVOT (score FOR subject IN (math, eng))", &mut st);
         assert!(out.contains("2 rows selected"), "unpivot: {}", out);
         assert!(out.contains("MATH") && out.contains("ENG") && out.contains("amy"), "unpivot content: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn m17_synonym_type_rename() {
+        let root = "work/test-m17-ddl";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        // Synonym resolves in SELECT and INSERT.
+        let out = crate::sql::run_sql_with("CREATE SYNONYM staff FOR emp", &mut st);
+        assert!(out.contains("created"), "create synonym: {}", out);
+        let out = crate::sql::run_sql_with("SELECT id, name FROM staff ORDER BY id", &mut st);
+        assert!(out.contains("alice") && out.contains("bob"), "select via synonym: {}", out);
+        crate::sql::run_sql_with("INSERT INTO staff VALUES (5, 'eve', 'ops', 400, DATE '2023-01-01')", &mut st);
+        let out = crate::sql::run_sql_with("SELECT COUNT(*) FROM emp", &mut st);
+        assert!(out.contains("5"), "insert via synonym: {}", out);
+        let out = crate::sql::run_sql_with("DROP SYNONYM staff", &mut st);
+        assert!(out.contains("dropped"), "drop synonym: {}", out);
+        // Object type registration.
+        let out = crate::sql::run_sql_with("CREATE TYPE person_t AS OBJECT (id NUMBER, name VARCHAR2(30))", &mut st);
+        assert!(out.contains("created"), "create type: {}", out);
+        let out = crate::sql::run_sql_with("CREATE OR REPLACE TYPE num_list AS TABLE OF NUMBER", &mut st);
+        assert!(out.contains("created"), "create table-of type: {}", out);
+        let out = crate::sql::run_sql_with("DROP TYPE person_t", &mut st);
+        assert!(out.contains("dropped"), "drop type: {}", out);
+        // ALTER TABLE RENAME TO and RENAME COLUMN.
+        let out = crate::sql::run_sql_with("ALTER TABLE emp RENAME TO employees", &mut st);
+        assert!(out.contains("renamed"), "rename table: {}", out);
+        let out = crate::sql::run_sql_with("SELECT COUNT(*) FROM employees", &mut st);
+        assert!(out.contains("5"), "renamed table usable: {}", out);
+        let out = crate::sql::run_sql_with("ALTER TABLE employees RENAME COLUMN sal TO salary", &mut st);
+        assert!(out.contains("renamed"), "rename column: {}", out);
+        let out = crate::sql::run_sql_with("SELECT id, salary FROM employees ORDER BY id", &mut st);
+        assert!(out.contains("salary") || out.contains("SALARY"), "renamed column: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -10,11 +10,32 @@ pub struct Db {
     pub views: Vec<(String, crate::sql::ast::Statement)>,
     /// Session-scoped PL/SQL routines (name, definition). Not persisted.
     pub routines: Vec<crate::sql::plsql::PlRoutine>,
+    /// Session-scoped synonyms: alias -> target table name.
+    pub synonyms: Vec<(String, String)>,
+    /// Session-scoped object type registrations: name -> kind (OBJECT / TABLE OF).
+    pub types: Vec<(String, String)>,
 }
 
 impl Db {
-    pub fn table(&self, name: &str) -> Option<&Table> { self.tables.iter().find(|t| t.name == name) }
-    pub fn table_mut(&mut self, name: &str) -> Option<&mut Table> { self.tables.iter_mut().find(|t| t.name == name) }
+    /// Follow synonym chains (with a cycle guard) to the real table name.
+    fn resolve_name(&self, name: &str) -> String {
+        let mut current = name.to_string();
+        for _ in 0..16 {
+            match self.synonyms.iter().find(|(alias, _)| alias.eq_ignore_ascii_case(&current)) {
+                Some((_, target)) => current = target.clone(),
+                None => break,
+            }
+        }
+        current
+    }
+    pub fn table(&self, name: &str) -> Option<&Table> {
+        let resolved = self.resolve_name(name);
+        self.tables.iter().find(|t| t.name.eq_ignore_ascii_case(&resolved))
+    }
+    pub fn table_mut(&mut self, name: &str) -> Option<&mut Table> {
+        let resolved = self.resolve_name(name);
+        self.tables.iter_mut().find(|t| t.name.eq_ignore_ascii_case(&resolved))
+    }
     pub fn add_table(&mut self, t: Table) { self.tables.push(t); }
     pub fn remove_table(&mut self, name: &str) -> bool {
         let before = self.tables.len();
@@ -195,7 +216,7 @@ fn parse_db(txt: &str) -> std::io::Result<Db> {
         let val = &txt[start..i];
         if let Ok(t) = decode_table(val) { tables.push(t); }
     }
-    Ok(Db { tables, views: Vec::new(), routines: Vec::new() })
+    Ok(Db { tables, views: Vec::new(), routines: Vec::new(), synonyms: Vec::new(), types: Vec::new() })
 }
 
 fn parse_json_string(b: &[u8], i: &mut usize) -> Option<String> {
@@ -344,7 +365,7 @@ mod store_tests {
     use super::*;
     #[test]
     fn encode_parse_roundtrip() {
-        let db = Db { tables: vec![Table { name: "items".into(),
+        let db = Db { synonyms: Vec::new(), types: Vec::new(), tables: vec![Table { name: "items".into(),
             cols: vec![Column { name: "id".into(), ty: ColTy::Int, len: 0, ..Default::default() }, Column { name: "label".into(), ty: ColTy::Text, len: 0, ..Default::default() }],
             rows: vec![vec![Value::Int(2), Value::Text("BETA".into())]], ..Default::default() }],
             views: Vec::new(), routines: Vec::new() };

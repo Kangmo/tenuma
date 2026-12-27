@@ -586,3 +586,17 @@ Mental trace:
   unless INCLUDE NULLS).
 - Tests: `m17_connect_by_hierarchy`, `m17_pivot_unpivot`.
   53/53 green.
+
+## M17d — SYNONYM, TYPE, ALTER TABLE RENAME (2026-12-27)
+
+- `src/store.rs`: `Db` gains `synonyms` (alias -> target) and
+  `types` (name -> kind). `table()`/`table_mut()` resolve synonym
+  chains (cycle-guarded) and compare case-insensitively, so every
+  existing lookup — SELECT, INSERT, UPDATE, DDL — honours synonyms.
+- `src/sql/parser.rs`: `CREATE SYNONYM ... FOR ...`, `DROP SYNONYM`,
+  `CREATE [OR REPLACE] TYPE ... AS OBJECT|TABLE OF ...` (attribute
+  list skipped via `skip_parens`), `ALTER TABLE ... RENAME TO ...`
+  and `RENAME [COLUMN] old TO new`.
+- `src/sql/mod.rs`: exec arms register/drop synonyms and types in the
+  session `Db`, and rename tables/columns in place.
+- Tests: `m17_synonym_type_rename`. 54/54 green.
