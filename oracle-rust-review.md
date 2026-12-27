@@ -1603,3 +1603,11 @@ UPDATE statements plus snapshot checks per binary. The previous
 release and both new builds agreed byte for byte, including sparse
 wide integer collisions, signed values, mixed text, NULL and UTF-8.
 The standalone transaction issue is independent and recorded as I20.
+
+M39ac2c post-commit ae166a2. Reindexed src and tests and checked 25
+entry points. The graph attached Vec::push to an emitter method and
+omitted some probe callers. Checked the actual Vec, direct and generic
+plans and mutation code manually. The lookup floor gates creation and
+reuse. The single-key caller cannot acquire a grid for uniqueness.
+The release regression and live duplicate append/rollback matched.
+No new defect in this change. I20 is independent.
