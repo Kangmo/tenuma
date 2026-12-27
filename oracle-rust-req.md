@@ -118,3 +118,7 @@ reverse engineer it; build an Oracle DBMS server binary from scratch in Rust.
 
 ## 2026-12-27 owner priority — single-node crash recovery
 - Kill the only database process with committed and unfinished work. Verify a cold restart preserves the committed state and rolls back unfinished changes with no standby.
+
+## 2026-12-27 owner priorities — M32 and M33
+- Compare throughput with leading in-memory vendors and identify differences in scale, workload, durability and units.
+- Generate native machine code for PL/SQL, including nonnumeric blocks and stored routines. Remove procedural tree execution and fallback on failure. Continue tracking Oracle feature gaps.

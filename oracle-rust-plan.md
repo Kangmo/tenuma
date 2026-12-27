@@ -160,3 +160,10 @@ M30 refinement from profile and code review. A text BETWEEN scan requested 42092
 | Component | Supply | Design and gate |
 |---|---|---|
 | COMPOSITION | HAVE | Exercise member 0 alone with the existing one-node Docker CPU and memory controls, local disk mount, SQL socket and SIGKILL. Verify committed state, private insert/update/delete and rollback, process death, exact recovery and continued writes after cold startup. Keep the two-node test. |
+
+### M32 and M33
+| Component | Supply | Design and gate |
+|---|---|---|
+| COMPOSITION | PARTIAL | M32. Pair primary vendor disclosures with executable local controls. Repeat the same seeded drivers pinned to one CPU with an in-memory SQLite adapter. Check final table contents and query results before reporting rates. |
+| NEW | GAP | M33. Preserve numeric codegen. Compile all other PL/SQL statements and expressions into x86-64 call sites and branch edges using the existing W^X publisher. Test native execution after return, exceptions, lazy evaluation, SQL and stored calls. See plsql-plan.md. |
+- M32 COMPOSITION / HAVE. Verified both local controls. No identical-scale commercial installation is available.

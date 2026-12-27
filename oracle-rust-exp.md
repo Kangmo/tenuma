@@ -279,3 +279,6 @@ interaction the client expects. Live `oracle -srvr` capture is a dead end
 
 ## 2026-12-27 M31
 - Interactive terminal echoed SQL without replies. The read-only observer saw generation 1 and ps showed both timeout and its SQL client stopped in a different terminal process group. Use timeout --foreground for a TTY. The automated check uses a FIFO and waits for the writer's exact private results before sending SIGKILL.
+
+## M32
+The same-DDL SQLite rate was lower, but the local engine builds automatic lookups. Adding explicit SQLite secondary indexes reversed the result. Report both controls and distinguish vendor metrics.

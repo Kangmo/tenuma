@@ -18,3 +18,4 @@ The CLI has usage and startup, a local SQL session (line input, results/errors, 
 - [x] TC-14 Docker HA pair on distinct nodes, live SQL, SIGKILL, restart and cold recovery.
 - [x] TC-15 Resident SQL allocation scaling, projection and streaming aggregate equivalence, large IN with NULL and mixed types, join payloads and indexed reads and writes through rollback, DDL and direct mutations.
 - [x] TC-16 Single Docker member, SIGKILL during uncommitted insert, update and delete. Verify exact cold recovery and persistence of a subsequent commit.
+- [x] M32. Compare all nine final tables and five warm query results for the local controls. Repeat for five rounds and check every operation succeeded.
