@@ -1363,3 +1363,10 @@ on both seeds, including a separate single-CPU oversubscription run.
   are unchanged. The new regression test checks both coordinate orders
   on incomplete rows and independently enumerates expected positions
   across the tail and lookahead boundary.
+- After 20c2ace, traced 15 entry points and checked the compiler output.
+  The graph attributes unrelated map, slot, next and get calls to grid
+  construction. Verified the actual slice lookups in source and both
+  bounds branches around the single hint in the release replay. A
+  skipped hint falls through to normal row conversion. The existing
+  direct and grouped checks consume only validated coordinates. No
+  additional defect found.
