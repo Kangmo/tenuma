@@ -3728,3 +3728,23 @@ copies finalized bytes into the mapping, and stdout still consumes
 them. Read counts can vary with scheduling. The test sums successful
 transfers and checks byte totals independently of syscall count.
 Traces do not contribute to any throughput measurement.
+
+### Reversed durable run order
+
+Repeated the same independent commits with B before A on release
+84f44f4. The table reports mixed requests/s. All six runs again
+recovered generation 402 and all nine tables with zero conflicts.
+
+| Seed | One client | Two clients | Four clients |
+|---|---:|---:|---:|
+| B | 33.58 | 33.94 | 46.23 |
+| A | 46.53 | 45.47 | 41.66 |
+
+The slower result moved to B at one and two clients. B at four
+clients recovered to 46.23 requests/s. These observations do not establish
+a repeatable four-client penalty on this seed alone. They do not
+isolate the cause of the variation. See I27.
+
+The separate stock analytical harness completed Q1, Q5, Q6, Q12 and
+Q22 without engine errors. It used its own text execution path and
+was excluded from the prepared SQL and C comparison.

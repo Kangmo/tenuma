@@ -1909,3 +1909,14 @@ The recovered ordinary and mapped queries must both leave generation
 3 unchanged. Without the flag no tracer is invoked. Only the child
 started by the existing durable script is killed. No service protocol
 or mapping lifetime changed.
+
+Post-commit fb0329b. Traced 19 Rust entry points with the server
+handlers under ha.mod. Read both harness files, followed the actual
+commands to connect_session and matched send_mapped to Slot::send.
+The graph linked take and flush to unrelated methods. The client
+uses Read::take and StdoutLock::flush, and acknowledges only after
+the CLI write succeeds. Verified the trace parser counts the
+one-byte handshake separately and the eight-byte header once even
+if split. Capture 74 shows the final process checks on both seeds.
+No new protocol defect found. The test requires Linux strace with
+descriptor decoding and a regular file for client output.

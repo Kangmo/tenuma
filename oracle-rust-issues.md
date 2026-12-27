@@ -442,3 +442,8 @@ strings and use the current unmetered cost runner for borrowed output.
 - Repeat with the order reversed and trace snapshot, durable flush
   and admission time separately before changing writer scheduling.
 - Resolved no. All recovered states and acknowledged replies matched.
+- Reversed the seed order on 84f44f4. B reached 33.58, 33.94 and
+  46.23 requests/s at one, two and four clients. A reached 46.53,
+  45.47 and 41.66. The slowdown did not stay with four clients or
+  with the last run. Root cause remains open. The recovery assertions
+  passed throughout.
