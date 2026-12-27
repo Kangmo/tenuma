@@ -1404,3 +1404,18 @@ numeric and typed entry points against the frame bounds. The cost script
 failed on all five old cases and passed on the new report. A new
 performance issue remains in the per-row predicate path, tracked under
 I16 with the old and new disassembly and controlled retest plan.
+
+### 246af59 post-commit review
+
+Reindexed src. Traced 27 entry points after resolving the three inline
+test names in the graph. The index assigns a spurious Buckets.len to
+the binding path and Table.default to the expression fixture. Checked
+those as Vec::len and Column::default in source. Reviewed both callers
+of the numeric helper and the generated and typed kernel lifetimes.
+The shared frame is shortened before its pointer crosses the ABI. Every
+numeric variable is filled or exits before the call. The typed exit
+sees only initialized literals. Draining and taking owned literals
+leave binder scratch reusable or empty. Where graph edges stop at
+typed aliases or native callbacks, followed Program::with_inputs,
+Worker::compile, Plan::run and Update::execute directly. No further
+correctness defect found. I15–I17 retain the timing observations.
