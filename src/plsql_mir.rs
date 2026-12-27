@@ -197,6 +197,9 @@ impl Builder {
             }
             PlStmt::Null => Ok(()),
             PlStmt::If { branches, else_body } => self.lower_if(branches, else_body),
+            PlStmt::Case { selector, branches, else_body } => {
+                self.lower_case(selector, branches, else_body)
+            }
             PlStmt::While { condition, body } => {
                 if !self.check_expr(condition, false) {
                     return Err(());
@@ -209,12 +212,15 @@ impl Builder {
                 let body_block = self.new_block();
                 let end_block = self.new_block();
                 self.patch_jump_if_false(jump, end_block);
+                // Jump explicitly: the body block is not guaranteed
+                // to be the next block in layout order.
+                self.emit(MirInstr::Jump(body_block));
                 self.current = body_block;
                 self.loop_ends.push(end_block);
                 self.lower_statements(body)?;
                 self.loop_ends.pop();
                 self.emit(MirInstr::Jump(header));
-                self.current = end_block;
+                self.finish_loop_end(end_block);
                 Ok(())
             }
             PlStmt::Loop { body } => {
@@ -227,7 +233,7 @@ impl Builder {
                 self.lower_statements(body)?;
                 self.loop_ends.pop();
                 self.emit(MirInstr::Jump(body_block));
-                self.current = end_block;
+                self.finish_loop_end(end_block);
                 Ok(())
             }
             PlStmt::For {
@@ -275,6 +281,9 @@ impl Builder {
                 let body_block = self.new_block();
                 let end_block = self.new_block();
                 self.patch_jump_if_false(jump, end_block);
+                // Jump explicitly: the body block is not guaranteed
+                // to be the next block in layout order.
+                self.emit(MirInstr::Jump(body_block));
                 self.current = body_block;
                 self.loop_ends.push(end_block);
                 let scope_depth = self.scope.len();
@@ -288,7 +297,7 @@ impl Builder {
                     reverse: *reverse,
                 });
                 self.emit(MirInstr::Jump(header));
-                self.current = end_block;
+                self.finish_loop_end(end_block);
                 Ok(())
             }
             PlStmt::Exit { condition } => {
@@ -323,6 +332,18 @@ impl Builder {
         }
     }
 
+    /// End a loop whose `end_block` was allocated before the body
+    /// was lowered. That block sits in the middle of the layout, so
+    /// following statements must not be emitted into it (they would
+    /// fall through into body blocks). Turn it into a trampoline to a
+    /// fresh continuation block and continue lowering there; header
+    /// exits and `EXIT` fixups still target `end_block`.
+    fn finish_loop_end(&mut self, end_block: usize) {
+        let continuation_block = self.new_block();
+        self.blocks[end_block].push(MirInstr::Jump(continuation_block));
+        self.current = continuation_block;
+    }
+
     fn lower_if(
         &mut self,
         branches: &[(Expr, Vec<PlStmt>)],
@@ -334,11 +355,14 @@ impl Builder {
                 return Err(());
             }
             let jump = self.emit_jump_if_false(condition.clone());
-            // The true block must be the next block in layout order so
-            // the JumpIfFalse fall-through reaches it.
+            // Jump explicitly to the true block: it is not
+            // guaranteed to be the next block in layout order (an
+            // enclosing loop pre-allocates its end block before the
+            // body is lowered, so fall-through would land there).
             let true_block = self.new_block();
             let false_block = self.new_block();
             self.patch_jump_if_false(jump, false_block);
+            self.emit(MirInstr::Jump(true_block));
             self.current = true_block;
             self.lower_statements(body)?;
             merge_fixups.push(self.emit_jump());
@@ -353,6 +377,36 @@ impl Builder {
         }
         self.current = merge_block;
         Ok(())
+    }
+
+    fn lower_case(
+        &mut self,
+        selector: &Option<Expr>,
+        branches: &[(Expr, Vec<PlStmt>)],
+        else_body: &Option<Vec<PlStmt>>,
+    ) -> Result<(), ()> {
+        let Some(selector_expression) = selector else {
+            return self.lower_if(branches, else_body);
+        };
+        // Simple CASE reuses the IF chain: each WHEN value becomes an
+        // `=` test against the selector. `lower_if` runs `check_expr`
+        // on every synthesized condition, so a non-numeric selector or
+        // WHEN value rejects the whole block and the caller falls back
+        // to the interpreter instead of miscompiling. The compiled
+        // subset is side-effect free, so re-testing the selector per
+        // branch is equivalent to evaluating it once.
+        let equality_branches: Vec<(Expr, Vec<PlStmt>)> = branches
+            .iter()
+            .map(|(when_expression, body)| {
+                let equality_condition = Expr::Bin {
+                    op: "=".to_string(),
+                    left: Box::new(selector_expression.clone()),
+                    right: Box::new(when_expression.clone()),
+                };
+                (equality_condition, body.clone())
+            })
+            .collect();
+        self.lower_if(&equality_branches, else_body)
     }
 }
 

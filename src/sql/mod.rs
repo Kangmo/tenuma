@@ -2027,6 +2027,77 @@ mod tests {
     }
 
     #[test]
+    fn m16_searched_case_picks_middle_branch() {
+        let root = "work/test-m16-searched-middle";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        let out = run_sql_with("DECLARE v_value NUMBER := 5; v_result NUMBER := 0; BEGIN CASE WHEN v_value > 10 THEN v_result := 100; WHEN v_value > 3 THEN v_result := 200; ELSE v_result := 300; END CASE; DBMS_OUTPUT.PUT_LINE(v_result); END;", &mut st);
+        assert_eq!(out, "200", "searched CASE middle branch: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn m16_searched_case_else_branch() {
+        let root = "work/test-m16-searched-else";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        let out = run_sql_with("DECLARE v_value NUMBER := 1; v_result NUMBER := 0; BEGIN CASE WHEN v_value > 10 THEN v_result := 100; WHEN v_value > 3 THEN v_result := 200; ELSE v_result := 300; END CASE; DBMS_OUTPUT.PUT_LINE(v_result); END;", &mut st);
+        assert_eq!(out, "300", "searched CASE ELSE branch: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn m16_simple_case_picks_matching_branch() {
+        let root = "work/test-m16-simple-match";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        let out = run_sql_with("DECLARE v_level NUMBER := 2; v_result NUMBER := 0; BEGIN CASE v_level WHEN 1 THEN v_result := 10; WHEN 2 THEN v_result := 20; WHEN 3 THEN v_result := 30; ELSE v_result := 99; END CASE; DBMS_OUTPUT.PUT_LINE(v_result); END;", &mut st);
+        assert_eq!(out, "20", "simple CASE matching branch: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn m16_simple_case_else_branch() {
+        let root = "work/test-m16-simple-else";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        let out = run_sql_with("DECLARE v_level NUMBER := 9; v_result NUMBER := 0; BEGIN CASE v_level WHEN 1 THEN v_result := 10; WHEN 2 THEN v_result := 20; WHEN 3 THEN v_result := 30; ELSE v_result := 99; END CASE; DBMS_OUTPUT.PUT_LINE(v_result); END;", &mut st);
+        assert_eq!(out, "99", "simple CASE ELSE branch: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn m16_case_inside_loop_with_exit_when() {
+        let root = "work/test-m16-case-in-loop";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        // Iteration 1 takes ELSE (+1), iteration 2 takes the second
+        // WHEN (+20), iteration 3 takes the first WHEN (+30), then
+        // EXIT WHEN ends the loop: 1 + 20 + 30 = 51.
+        let out = run_sql_with("DECLARE v_n NUMBER := 0; v_total NUMBER := 0; BEGIN LOOP v_n := v_n + 1; CASE WHEN v_n = 2 THEN v_total := v_total + 20; WHEN v_n = 3 THEN v_total := v_total + 30; ELSE v_total := v_total + 1; END CASE; EXIT WHEN v_n >= 3; END LOOP; DBMS_OUTPUT.PUT_LINE(v_total); END;", &mut st);
+        assert_eq!(out, "51", "CASE inside LOOP with EXIT WHEN: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn m16_case_with_varchar2_falls_back_to_interpreter() {
+        let root = "work/test-m16-case-varchar2";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        // VARCHAR2 declarations are outside the numeric compiled
+        // subset, so the whole block runs through the interpreter.
+        let out = run_sql_with("DECLARE v_label VARCHAR2(20) := 'x'; v_pick VARCHAR2(20); BEGIN CASE v_label WHEN 'x' THEN v_pick := 'picked-x'; ELSE v_pick := 'other'; END CASE; DBMS_OUTPUT.PUT_LINE(v_pick); END;", &mut st);
+        assert!(out.contains("picked-x"), "VARCHAR2 CASE fallback: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn surface_conditions() {
         let root = "work/test-surface-cond";
         let _ = std::fs::remove_dir_all(root);

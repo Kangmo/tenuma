@@ -52,6 +52,7 @@ pub enum PlStmt {
     Sql(Statement),
     SelectInto { query: Box<Statement>, targets: Vec<String> },
     If { branches: Vec<(Expr, Vec<PlStmt>)>, else_body: Option<Vec<PlStmt>> },
+    Case { selector: Option<Expr>, branches: Vec<(Expr, Vec<PlStmt>)>, else_body: Option<Vec<PlStmt>> },
     Loop { body: Vec<PlStmt> },
     While { condition: Expr, body: Vec<PlStmt> },
     For { variable: String, low: Expr, high: Expr, reverse: bool, body: Vec<PlStmt> },
@@ -276,6 +277,7 @@ fn parse_pl_statement(parser: &mut Parser) -> Option<PlStmt> {
         return Some(PlStmt::Block(Box::new(parse_pl_block(parser))));
     }
     if parser.is_kw("IF") { return Some(parse_if(parser)); }
+    if parser.is_kw("CASE") { return Some(parse_case_statement(parser)); }
     if parser.is_kw("LOOP") {
         parser.next();
         let body = parse_pl_statements(parser, &["END"]);
@@ -395,6 +397,31 @@ fn parse_if(parser: &mut Parser) -> PlStmt {
     parser.eat_kw("IF");
     parser.eat_punct(';');
     PlStmt::If { branches, else_body }
+}
+
+fn parse_case_statement(parser: &mut Parser) -> PlStmt {
+    parser.next(); // CASE
+    let selector = if parser.is_kw("WHEN") {
+        None
+    } else {
+        Some(parser.condition())
+    };
+    let mut branches = Vec::new();
+    while parser.eat_kw("WHEN") {
+        let when_expression = parser.condition();
+        parser.eat_kw("THEN");
+        let body = parse_pl_statements(parser, &["WHEN", "ELSE", "END"]);
+        branches.push((when_expression, body));
+    }
+    let else_body = if parser.eat_kw("ELSE") {
+        Some(parse_pl_statements(parser, &["END"]))
+    } else {
+        None
+    };
+    parser.eat_kw("END");
+    parser.eat_kw("CASE");
+    parser.eat_punct(';');
+    PlStmt::Case { selector, branches, else_body }
 }
 
 fn parse_for_loop(parser: &mut Parser) -> PlStmt {
@@ -699,6 +726,33 @@ impl<'store> PlExecutor<'store> {
                 for (condition, body) in branches {
                     if truthy(self.eval_pl(condition, env)?) {
                         return self.exec_statements(body, env);
+                    }
+                }
+                match else_body {
+                    Some(body) => self.exec_statements(body, env),
+                    None => Ok(PlFlow::Normal),
+                }
+            }
+            PlStmt::Case { selector, branches, else_body } => {
+                match selector {
+                    None => {
+                        for (condition, body) in branches {
+                            if truthy(self.eval_pl(condition, env)?) {
+                                return self.exec_statements(body, env);
+                            }
+                        }
+                    }
+                    Some(selector_expression) => {
+                        let selector_value = self.eval_pl(selector_expression, env)?;
+                        for (when_expression, body) in branches {
+                            let when_value = self.eval_pl(when_expression, env)?;
+                            if !selector_value.is_null()
+                                && !when_value.is_null()
+                                && cmp_val(&selector_value, &when_value) == std::cmp::Ordering::Equal
+                            {
+                                return self.exec_statements(body, env);
+                            }
+                        }
                     }
                 }
                 match else_body {

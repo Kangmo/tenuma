@@ -488,3 +488,29 @@ Mental trace:
   `m15_if_elsif_else_selection`, `m15_for_reverse_loop`, `m15_exit_when`,
   `m15_mixed_block_falls_back` (numeric loop + SELECT INTO runs the
   interpreter). 41/41 green.
+
+## M16 — PL/SQL CASE statement (searched + simple), MLIR + x86-64
+
+- `src/sql/plsql.rs`: new `PlStmt::Case { selector, branches, else_body }`,
+  parsed by `parse_case_statement` (no selector when the next token is
+  WHEN, else `parser.condition()` as selector). Interpreter arm evaluates
+  the selector once for simple CASE and compares with `cmp_val`, never
+  matching NULL; searched CASE uses `truthy` per branch, mirroring `If`.
+  Both return the chosen body's `PlFlow`, so `EXIT`/`RETURN` propagate.
+- `src/plsql_mir.rs`: `lower_case` reuses `lower_if`. Searched CASE
+  passes branches through; simple CASE synthesizes `selector = when`
+  conditions. `lower_if`'s `check_expr` rejects non-numeric selectors
+  or WHEN values, so the whole block falls back to the interpreter.
+  No new `MirInstr` — CASE compiles through the existing basic-block
+  MIR and `plsql_codegen` x86-64 emission.
+- Latent M15 bug fixed (found by `m16_case_inside_loop_with_exit_when`,
+  which hung): `lower_if` assumed the true block was the next block in
+  layout order, but loops pre-allocate their end block before lowering
+  the body, so a true condition fell through into the loop-end block
+  and looped without hitting the iteration guard. `lower_if`, `WHILE`
+  and `FOR` now emit an explicit `Jump` to the true/body block, and
+  loops finish via `finish_loop_end`: the pre-allocated end block
+  becomes a trampoline `Jump` to a fresh continuation block, so
+  following statements never fall through into body blocks.
+- Tests: 6 `m16_*` (searched middle/ELSE, simple match/ELSE, CASE in
+  LOOP with EXIT WHEN, VARCHAR2 fallback). 47/47 green.
