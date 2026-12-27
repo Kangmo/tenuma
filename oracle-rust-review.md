@@ -1295,3 +1295,10 @@ process killed with an open transaction in the Docker harness.
   memory. Flush the locked output before raw writes and before ACK.
   Closing a socket drops only this mapping and its private transaction.
   A peer retaining a descriptor or a mapping can prolong its lifetime.
+- After 4110426, traced both CLI modes to connect_session, including the
+  missed Slot::receive call in wire::receive. Rechecked the server's
+  separate error and success paths against timed-out and killed clients.
+  The descriptor transport does not decide transaction outcome. A
+  retained mapping remains visible only to a peer that already owns it
+  or receives it from that peer. The trusted-local-client assumption
+  and lack of a global limit on such retained mappings remain material.
