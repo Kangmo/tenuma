@@ -788,3 +788,21 @@ the already lexed keywords before dispatch and open a real snapshot.
 A second start must preserve the first transaction. Check old savepoints,
 real PL/SQL, EOF and SIGKILL in addition to looking at the first reply.
 The legacy JSON writer still has no power-loss protection.
+
+### M39ac2d. A first-match optimization can still reread the entire group
+
+ORDER BY with FETCH FIRST evaluated only 2,920 or 3,029 order
+candidates in the two traces. It still submitted more than 22,000
+positions for monotonicity checks. The proof was local to one
+statement. Keep only successful proofs on the existing versioned
+index, identified by a group's first position, physical column and
+direction. Discard proofs when keys, order values, membership or the
+table version change. An update to another column can change which
+row passes WHERE. Always run the native predicate, even with a valid
+order proof. Count the two types of visits independently.
+
+An apparent 11–13% full-scan loss compared two releases across an
+intervening transaction fix. Rebuilding the immediate predecessor
+and rotating all three showed the drop already present there. Match
+the saved binaries and include intermediate releases before assigning
+a cause. Identical instruction counts alone cannot explain the timing.

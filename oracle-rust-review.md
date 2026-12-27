@@ -1648,3 +1648,32 @@ gate, explicit transaction lifetime, token reuse and native block
 dispatch. The local shell and library use the same Store and neither
 retains an uncommitted table after a process restart. The test cleanup
 is confined to the disposable process directory. No new defect found.
+
+### M39ac2d pre-build and regression review
+
+The prepared and direct SQL paths bind a projection and an optional
+ordered result. Plan::run borrows the active table Arc and probe group
+for a single execution. The lookup returns a scan on an unsupported
+index and a distinct empty candidate list on a proven miss. The new
+ProbeGroup pairs the borrow with that index's proof vector. The
+original probe interface consumes only the candidate positions.
+Grid and primary buckets still return stable table order.
+
+The generated single-key FETCH FIRST loop stops on the first passing
+row only after a complete numeric proof or a cache hit. No row values,
+candidate addresses or winning positions are retained as query results.
+The first source position identifies one disjoint, nonempty bucket
+until membership changes. A sort direction or physical column change
+cannot reuse a different proof. Unknown, unordered, NULL and wide
+values fail the original narrow numeric guard and never populate the
+cache. Proofs stop growing at 32. The short-group guard precedes the
+first position access. No new raw pointers or memory fences.
+
+Traced detach and refresh through payload and key changes. A changed
+grid axis or primary key discards the index. A row replacement drops
+all order proofs. A cell replacement drops proofs using that column,
+including equal-looking rounded keys. Appending clears all before any
+promotion. Cached entries cannot survive an unrelated Arc version.
+The exact first-match tests verify tied order, two interleaved groups,
+payload changes in both directions, sort changes and append. The store
+test bounds proof growth and checks manual replacement and rollback.

@@ -1263,3 +1263,51 @@ I20 gate review
 - EXISTS / GAP beyond I20. Legacy JSON persistence still has no
   power-loss protocol. Use the HA store for replicated commits. The
   separate M40l shared-snapshot and M40d2 memory limits remain open.
+
+### M39ac2d. Prepared ORDERS and STOCK
+
+- EXISTS / PARTIAL. Recheck the two heavy four-worker groups after
+  I20. Use the C latest and pending order lookups and direct stock
+  updates as controls. Time index construction by key, first-row
+  ordering checks, native candidate evaluation, setup, undo and cleanup.
+- COMPOSITION / GAP. Use evidence to choose a reusable operation. Match
+  SQL ordering, ties, rollback and index invalidation. Charge all live
+  data access to execution. Preserve generated residuals and fallbacks.
+- EXISTS / GAP. Require a live reproduction, a failing regression,
+  matched probes, checked releases at both placements and the full
+  transaction, shared reply, container and power-loss gates.
+
+M39ac2d design after live trace. The 200 ordered reads submitted
+22,036 or 22,018 positions to ordering checks and evaluated 2,920 or
+3,029 native residuals. On CPUs 44–47 the ordering checks took 61 µs
+per trace, excluding the three index builds. Retain successful numeric
+monotonicity checks on the existing versioned index. The first source
+position uniquely identifies a nonempty bucket inside one unchanged
+index because each row has at most one key. Include the physical sort
+column and direction. Never cache a winning row or predicate result.
+Cache only groups at least as large as the single-key index floor and
+bound the number of proofs per index. Release on eviction, replacement
+of indexed keys, append, row replacement or edit of the sort column.
+Retain through unrelated payload updates. Preserve ties and all checks
+for NULL, wide integers, nonnumeric values, short or malformed rows,
+alternate sort orders and full scans. Benchmark before retention.
+
+M39ac2d review and remaining gaps
+
+- EXISTS / HAVE. Counted ORDERS candidates, order checks, residuals,
+  index builds by column and STOCK setup, mutation and binding cleanup
+  on both seed traces. Kept data-dependent work inside execution.
+- COMPOSITION / HAVE. Positive order proofs are bounded to 32 per
+  versioned index. Passing tests cover ties, changing residuals, order
+  direction and column, invalidation on membership and row changes,
+  the size bound and rollback. The two release placements still differ.
+- M39ac2e EXISTS / GAP. The STOCK worker now takes about as long as
+  ORDERS, CUSTOMER and HISTORY together on CPUs 44–47. Trace schema-only
+  work in UPDATE setup and per-row validation. Compare binding constraint
+  metadata once with scanning it during every row mutation. Keep
+  data-dependent keys, checks and errors live at execution and test
+  mixed and constrained tables as well as the warehouse data.
+- M40l, M40d2, full Oracle coverage and physical dual-node validation
+  remain open. The volatile benchmark does not prove durable throughput.
+- M39ac2f EXISTS / GAP. I21 needs separate cold and warm probes and
+  repeated width-two streaming controls across binary layouts.

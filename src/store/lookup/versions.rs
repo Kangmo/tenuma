@@ -105,3 +105,42 @@ fn cached_probes_create_tokens_only_for_new_versions() {
     assert!(!store.distinct_numeric_column("t", 17));
     assert_eq!(PROBE_TOKENS.with(|n| n.get()), 3, "failed build");
 }
+
+#[test]
+fn group_order_proofs_are_bounded_and_version_local() {
+    let mut store = fixture();
+    let rows = &mut store.db.table_mut("t").unwrap().rows;
+    rows.clear();
+    // Exceed the per-index proof cap with individually sorted groups.
+    const GROUPS: i64 = 40;
+    for group in 0..GROUPS {
+        for value in 0..MIN_ROWS as i64 {
+            rows.push(vec![Value::Int(group), Value::Int(value)]);
+        }
+    }
+    let first =
+        |group| format!("select v from t where id={group} order by v fetch first 1 rows only");
+    let zero = "1 rows selected.\nV\n0.000000000000000\n";
+    for group in 0..GROUPS {
+        assert_eq!(run_sql_with(&first(group), &mut store), zero);
+    }
+    assert_eq!(store.lookups.0.len(), 1);
+    assert_eq!(store.lookups.0[0].ordered.len(), 32);
+
+    store.begin();
+    let last = MIN_ROWS - 1;
+    store.replace_rows(
+        "t",
+        &mut vec![Replacement::Row(last, vec![Value::Int(0), Value::Int(-1)])],
+    );
+    assert!(store.lookups.0[0].ordered.is_empty());
+    let negative = "1 rows selected.\nV\n-1.000000000000000\n";
+    assert_eq!(run_sql_with(&first(0), &mut store), negative);
+    assert!(store.lookups.0[0].ordered.is_empty());
+    store.rollback().unwrap();
+    assert_eq!(run_sql_with(&first(0), &mut store), zero);
+    assert_eq!(store.lookups.0[0].ordered.len(), 1);
+    // An external edit bypasses detach. The Weak version must still expire.
+    store.db.table_mut("t").unwrap().rows[last][1] = Value::Int(-1);
+    assert_eq!(run_sql_with(&first(0), &mut store), negative);
+}

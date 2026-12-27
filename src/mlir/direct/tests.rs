@@ -5,6 +5,7 @@ use crate::sql::{
 use crate::store::Store;
 
 thread_local! {
+    pub(super) static ORDER_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static STREAM_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -310,4 +311,71 @@ fn small_paired_probes_check_residuals_and_follow_live_rows() {
     assert_eq!(prepared(&mut store, &[hit]), (vec![reply(4, 4)], 1));
     let single = "select id,priority from jobs where id=4";
     assert_eq!(prepared(&mut store, &[single]), (vec![reply(4, 4)], 8));
+}
+
+#[test]
+fn reuse_group_order_without_reusing_the_winning_row() {
+    let mut store = jobs();
+    let second = "select id,priority from jobs where zone=2 and done is null
+                  order by priority desc fetch first 1 rows only";
+    ORDER_VISITS.set(0);
+    let (rows, visits) = prepared(
+        &mut store,
+        &[
+            FIRST,
+            second,
+            "update jobs set done=1 where zone=1 and id=4",
+            FIRST,
+            second,
+            "update jobs set done=null where zone=1 and id=0",
+            FIRST,
+        ],
+    );
+    assert_eq!(
+        rows,
+        [
+            reply(4, 2),
+            reply(4, 38),
+            "1 row updated".into(),
+            reply(5, 2),
+            reply(4, 38),
+            "1 row updated".into(),
+            reply(0, 0)
+        ]
+    );
+    assert_eq!(visits, 5 + 5 + 6 + 5 + 1);
+    assert_eq!(ORDER_VISITS.get(), 2 * 64);
+}
+
+#[test]
+fn group_order_is_scoped_to_key_direction_and_live_values() {
+    let mut store = jobs();
+    let reverse = "select id,priority from jobs where zone=1 and done is null
+                   order by priority desc fetch first 1 rows only";
+    let other = "select id,priority from jobs where zone=2 and done is null
+                 order by priority asc fetch first 1 rows only";
+    let by_id = "select id,priority from jobs where zone=1 and done is null
+                 order by id asc fetch first 1 rows only";
+    let (rows, _) = prepared(
+        &mut store,
+        &[
+            FIRST,
+            reverse,
+            other,
+            "update jobs set priority=-1 where zone=1 and id=60",
+            by_id,
+            FIRST,
+            "update jobs set priority=30 where zone=1 and id=60",
+            FIRST,
+            "insert into jobs values(1,64,-2,null)",
+            FIRST,
+        ],
+    );
+    assert_eq!(rows[0], reply(4, 2));
+    assert_eq!(rows[1], reply(62, 31));
+    assert_eq!(rows[2], reply(62, 9));
+    assert_eq!(rows[4], reply(4, 2));
+    assert_eq!(rows[5], reply(60, -1));
+    assert_eq!(rows[7], reply(4, 2));
+    assert_eq!(rows[9], reply(64, -2));
 }

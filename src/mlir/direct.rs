@@ -29,30 +29,36 @@ impl OrderingPlan {
     // An equality probe supplies table positions in stable source order.
     // Prove monotonicity on the live version, including unmatched rows.
     // A rounded key cannot prove the order of distinct wide integers.
-    fn first_in_order(&self, source: &Projection<'_>, hits: Option<&[usize]>) -> bool {
-        let (true, [(key, ascending, _)], Some(positions)) =
-            (self.first_only, self.keys.as_slice(), hits)
-        else {
+    fn first_in_order(
+        &self,
+        source: &Projection<'_>,
+        group: &mut crate::store::ProbeGroup<'_>,
+    ) -> bool {
+        let (true, [(key, ascending, _)]) = (self.first_only, self.keys.as_slice()) else {
             return false;
         };
         let column = source.slots[*key];
-        let mut previous = if *ascending {
-            f64::NEG_INFINITY
-        } else {
-            f64::INFINITY
-        };
-        for &position in positions {
-            let row = &source.table.rows[position];
-            let Some(bits) = row.get(column).and_then(Value::narrow_key) else {
-                return false;
+        group.ordered_by(column, *ascending, |positions| {
+            let mut previous = if *ascending {
+                f64::NEG_INFINITY
+            } else {
+                f64::INFINITY
             };
-            let next = f64::from_bits(bits);
-            if (*ascending && next < previous) || (!*ascending && next > previous) {
-                return false;
+            for &position in positions {
+                #[cfg(test)]
+                tests::ORDER_VISITS.with(|n| n.set(n.get() + 1));
+                let row = &source.table.rows[position];
+                let Some(bits) = row.get(column).and_then(Value::narrow_key) else {
+                    return false;
+                };
+                let next = f64::from_bits(bits);
+                if (*ascending && next < previous) || (!*ascending && next > previous) {
+                    return false;
+                }
+                previous = next;
             }
-            previous = next;
-        }
-        true
+            true
+        })
     }
 }
 
@@ -427,11 +433,13 @@ impl<'a> Plan<'a> {
             .db
             .version(name)
             .ok_or("ORA-00942: bound table missing")?;
-        let hits = store.lookups.probe(table, probe.as_ref());
+        let mut group = store.lookups.probe_group(table, probe.as_ref());
         let projection = Projection { table, slots };
         let first_in_order = ordering
             .as_ref()
-            .is_some_and(|order| order.first_in_order(&projection, hits));
+            .zip(group.as_mut())
+            .is_some_and(|(order, group)| order.first_in_order(&projection, group));
+        let hits = group.map(crate::store::ProbeGroup::into_positions);
         let positions = crate::store::positions(table.rows.len(), hits);
         let mut frame = Frame {
             projection,

@@ -38,6 +38,54 @@ struct Index {
     version: Weak<Table>,
     column: usize,
     buckets: Buckets,
+    ordered: Vec<OrderedGroup>,
+}
+
+// The buckets of one index are disjoint and nonempty buckets have
+// distinct first positions. Their identities last only until a rebuild.
+#[derive(PartialEq)]
+struct OrderedGroup {
+    first_row: usize,
+    column: usize,
+    ascending: bool,
+}
+
+pub(crate) struct ProbeGroup<'a> {
+    positions: &'a [usize],
+    ordered: &'a mut Vec<OrderedGroup>,
+}
+
+impl<'a> ProbeGroup<'a> {
+    pub(crate) fn into_positions(self) -> &'a [usize] {
+        self.positions
+    }
+
+    // Memoize positive proofs only for long runs. Bound linear search and
+    // metadata to 32 entries (768 bytes per index on x86-64).
+    pub(crate) fn ordered_by(
+        &mut self,
+        column: usize,
+        ascending: bool,
+        verify: impl FnOnce(&[usize]) -> bool,
+    ) -> bool {
+        const MAX_PROOFS: usize = 32;
+        if self.positions.len() < MIN_ROWS {
+            return verify(self.positions);
+        }
+        let proof = OrderedGroup {
+            first_row: self.positions[0],
+            column,
+            ascending,
+        };
+        if self.ordered.contains(&proof) {
+            return true;
+        }
+        let valid = verify(self.positions);
+        if valid && self.ordered.len() < MAX_PROOFS {
+            self.ordered.push(proof);
+        }
+        valid
+    }
 }
 
 impl Index {
@@ -62,6 +110,7 @@ impl Index {
     }
 
     fn append(&mut self, table: &Table, start: usize) -> Option<()> {
+        self.ordered.clear();
         // Appended coordinates may exceed either bound. Promote once to
         // primary buckets and let the native residual check both columns.
         if self.grid.take().is_some() {
@@ -72,12 +121,18 @@ impl Index {
         }
     }
 
-    fn positions(&mut self, probe: &Probe) -> Option<&[usize]> {
-        if let Some(grid) = &self.grid {
-            let slot = grid.offset(probe.first.key, probe.second?.key)?;
-            self.buckets.get_offset(slot)
+    fn group(&mut self, probe: &Probe) -> ProbeGroup<'_> {
+        let hits = if let Some(grid) = &self.grid {
+            probe
+                .second
+                .and_then(|other| grid.offset(probe.first.key, other.key))
+                .and_then(|slot| self.buckets.get_offset(slot))
         } else {
             self.buckets.get(probe.first.key)
+        };
+        ProbeGroup {
+            positions: hits.unwrap_or_default(),
+            ordered: &mut self.ordered,
         }
     }
 }
@@ -174,6 +229,13 @@ impl Lookups {
             {
                 return false;
             }
+            // Unrelated payload changes still require a fresh residual,
+            // but cannot change the ordering of an existing bucket.
+            index.ordered.retain(|proof| {
+                changes.iter().all(|change| {
+                    matches!(change, Replacement::Cell { column, .. } if *column != proof.column)
+                })
+            });
             index.version = Weak::new();
             index.packed = None;
             detached = true;
@@ -197,10 +259,19 @@ impl Lookups {
     /// None requires a scan. An empty slice is a proven index miss.
     /// A borrow prevents eviction or mutation until the last position is read.
     pub(crate) fn probe(&mut self, table: &Arc<Table>, probe: Option<&Probe>) -> Option<&[usize]> {
+        self.probe_group(table, probe)
+            .map(ProbeGroup::into_positions)
+    }
+
+    pub(crate) fn probe_group(
+        &mut self,
+        table: &Arc<Table>,
+        probe: Option<&Probe>,
+    ) -> Option<ProbeGroup<'_>> {
         let probe = probe?;
         let second = probe.second.map(|term| term.column);
         let index = self.lookup_index(table, probe.first.column, second)?;
-        Some(index.positions(probe).unwrap_or_default())
+        Some(index.group(probe))
     }
 
     fn lookup_index(
@@ -252,6 +323,7 @@ impl Lookups {
                 grid,
                 version: Arc::downgrade(table),
                 packed: None,
+                ordered: Vec::new(),
                 column,
                 buckets,
             };

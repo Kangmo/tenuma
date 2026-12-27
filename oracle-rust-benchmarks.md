@@ -3105,3 +3105,111 @@ sensitivity visible. Independent durable runs with one, two and four
 clients reached 46.31, 46.27 and 45.41 requests/s for A and 45.84,
 45.61 and 45.85 for B. All 2,400 commits and 1,200 reads completed
 without retries. Every case recovered all nine tables at generation 402.
+
+## Reusing verified order within an index, 2026-12-27
+
+The C reference checks the order layout and keeps a latest-order
+position and a pending-order queue. Prepared SQL must also support
+ties, arbitrary key layouts, nullable sort values and a predicate
+that changes between statements. It previously proved sorted order
+again for every eligible first-row query. Now the versioned index
+remembers which groups have passed the numeric ordering check. The
+native filter always checks the live rows. The optimization stores
+no copy of a result row and no previously selected winner.
+
+### Measured worker costs
+
+Timed a separate diagnostic build before and after the change on A
+and B. For each build, seed and CPU mask, ran 11 fresh processes
+timing table groups and 11 more with nested timers and counts. Every
+run checked the initial image, reads, replies and final tables.
+The detailed timers add overhead. Times in the table are medians in
+µs. The ordering interval includes proof lookup and the original
+monotonicity check when needed. The three index builds are separate.
+
+| Seed | CPUs | ORDERS elapsed before → after | Ordering before → after | Prior index builds | Prior native ordered work |
+|---|---|---:|---:|---:|---:|
+| A | 2–5 | 629.0 → 615.5 | 74.3 → 18.6 | 192.0 | 145.2 |
+| A | 44–47 | 607.5 → 574.7 | 61.2 → 18.3 | 176.6 | 110.6 |
+| B | 2–5 | 783.6 → 603.6 | 73.1 → 18.9 | 207.3 | 148.1 |
+| B | 44–47 | 608.9 → 568.5 | 61.3 → 18.3 | 179.4 | 114.5 |
+
+Positions submitted to the monotonicity check dropped from 22,036
+to 2,265 on A and 22,018 to 2,264 on B. This counts the full input
+length even when a check exits early. Native predicates still visited
+2,920 and 3,029 candidates. In a separate exact counter test, five
+reads of two sorted 64-row groups examined 128 sort values instead
+of 320. A payload edit changed the winning row while retaining the
+proof. Changing priority or appending a better value changed the winner
+and forced fresh verification.
+
+On CPUs 44–47 the original ORDERS index builds for order ID, district
+and customer took 62, 34 and 79 µs on A and 65, 34 and 80 µs on B.
+The 2,100-statement STOCK worker required 908 and 902 µs before and
+940 and 928 µs after. It does not request ordering. Its diagnostic
+changes were mixed across CPU masks. On A its initial 1,000 updates
+spent 102 µs in setup, 103 µs staging values, 50 µs in required-field
+validation and 119 µs dropping bound expressions. These totals include
+timer cost. On CPUs 2–5 the time spent descheduled varied, including
+a STOCK median of 1,326 µs elapsed versus 1,149 µs CPU before the
+change. Use the paired uninstrumented release results for throughput.
+
+### Prepared execution against hand-coded C
+
+Both seeds use the previous release's exact workload, results and
+Clang C executables. The driver runs 600 mixed requests per process
+with 4,851 or 4,852 SQL statements. Preparation includes parsing,
+binding and native compilation. Execution includes worker startup,
+lazy indexes, undo, reply production and binding destruction. Indexed
+C prepares its initial indexes and schedule outside execution and
+produces typed results without SQL formatting or transactional undo.
+Clang uses -O3, native CPU tuning, full LTO and profile feedback.
+
+Rotated the previous and current release and both C modes for 15
+rounds per seed, worker count and placement. Checked 720 fresh
+processes. Rates are medians in volatile requests/s. Paired changes
+and wins compare the two SQL releases within each round. Four workers
+on CPUs 2–5 span two L3 domains. CPUs 44–47 share one.
+
+| Seed | Workers | CPU | Previous SQL | Current SQL | Paired change | Wins | Prepare ms | Execute ms | C scan | C indexed | Indexed / SQL |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 213,806 | 215,779 | +1.46% | 10/15 | 23.629 | 2.781 | 214,874 | 1,143,288 | 5.30× |
+| A | 1 | 44 | 214,946 | 219,235 | +1.82% | 15/15 | 23.067 | 2.737 | 225,072 | 1,190,918 | 5.43× |
+| A | 2 | 2 | 306,716 | 312,983 | +1.63% | 11/15 | 17.304 | 1.917 | 322,473 | 993,603 | 3.17× |
+| A | 2 | 44 | 308,496 | 319,502 | +3.18% | 15/15 | 16.643 | 1.878 | 290,037 | 1,020,578 | 3.19× |
+| A | 4 | 2 | 502,821 | 506,950 | +0.91% | 8/15 | 12.724 | 1.184 | 270,265 | 724,387 | 1.43× |
+| A | 4 | 44 | 531,243 | 553,638 | +4.36% | 14/15 | 11.745 | 1.084 | 322,897 | 980,475 | 1.77× |
+| B | 1 | 2 | 213,208 | 216,166 | +0.73% | 10/15 | 23.418 | 2.776 | 231,055 | 1,164,065 | 5.39× |
+| B | 1 | 44 | 215,744 | 219,014 | +1.46% | 15/15 | 23.103 | 2.740 | 220,767 | 1,185,541 | 5.41× |
+| B | 2 | 2 | 308,020 | 317,700 | +3.97% | 13/15 | 17.031 | 1.889 | 326,871 | 1,028,498 | 3.24× |
+| B | 2 | 44 | 310,238 | 320,430 | +3.04% | 15/15 | 16.621 | 1.872 | 317,594 | 1,047,367 | 3.27× |
+| B | 4 | 2 | 488,829 | 486,395 | +1.42% | 9/15 | 13.513 | 1.234 | 267,336 | 710,473 | 1.46× |
+| B | 4 | 44 | 527,447 | 549,810 | +4.01% | 15/15 | 11.801 | 1.091 | 367,482 | 925,457 | 1.68× |
+
+Prepared SQL won 150 of 180 pairs. Median paired throughput rose
+2.29%. On CPUs 44–47 four workers improved 4.36% and 4.01%. Indexed
+C remained 1.77 and 1.68 times as fast. On CPUs 2–5 SQL won just 8
+and 9 of 15 pairs. Seed B had a lower separate median despite a
+positive paired median. No reliable four-worker win on that mask.
+
+Across the 4,851 and 4,852 statement traces, the execution meter counted
+1,856 allocations, 50 reallocations and 24 munmap calls with one worker.
+Four workers used 1,885 allocations and 50 reallocations, with 98 and
+96 total calls including thread setup. The proof list cost one allocation
+and two growths per batch. No code publication or per-row syscall appeared.
+
+The separate durable run committed 400 transactions and checked 200
+reads per seed and concurrency (1, 2, 4 clients). All six runs had zero
+conflicts. All nine tables matched after promotion and restart at
+generation 402. Four-client A/B throughput was 46.00/44.03 requests/s
+and p99 was 158.4/162.8 ms. These figures include durable publication.
+
+A separate row control used all six permutations of ae166a2, 10d1975
+and the new release five times per CPU, with 16 prepared statements
+on 1,024 rows. The rebuilt 10d1975 server and replay matched the saved
+binaries byte for byte. Against 10d1975 on CPUs 2/44, median paired
+throughput changed +5.08/+5.07% for two-column projection and
++1.30/+2.29% for reuse. Reuse was still down 10.68/12.58% from ae166a2.
+Counts on groups of four changed −2.39/−5.72% against 10d1975.
+The group sample on CPU 44 took 25.6 µs versus 24.2 µs. These small
+controls include index construction. See I21 for open follow-up.

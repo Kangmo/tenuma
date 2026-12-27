@@ -333,3 +333,18 @@ strings and use the current unmetered cost runner for borrowed output.
 - Resolved yes. Standalone and HA recognize complete starts using
   lexed tokens. Four regression tests passed. The forced-exit check
   reopened only the committed row. The earlier binary reopened both.
+
+### I21 — Isolate prepared row timing differences observed in M39ac2d
+
+- Reproduce with the unmetered costs.sh rows binary, 1,024 rows,
+  16 statements, CPUs 2 and 44. Rotate all six execution orders of
+  ae166a2, 10d1975 and M39ac2d five times. Check prepared_reuse,
+  prepared_project and prepared_groups.
+- Root cause open. The full-scan drop first appears in 10d1975.
+  There is no equality probe. The two-column native leaf has the
+  same 376 instructions after normalizing addresses across all three
+  builds. Four-match counts include index construction and are
+  2–6% slower in M39ac2d than in 10d1975 in this sweep.
+- Next isolate layout sensitivity, cold build cost and warm probes
+  using repeated in-process controls and full mixed-trace validation.
+- Resolved no. The positive mixed result does not settle either case.
