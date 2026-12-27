@@ -1854,3 +1854,45 @@ on both seeds. It measured 44.79, 44.19 and 44.65 requests/s on A and
 40.35, 29.73 and 31.52 on B. Four clients encountered 820 and 890
 serialization conflicts respectively. Durable writer scaling remains
 open. These rates are unrelated to volatile prepared SQL execution.
+
+## Warehouse payment synchronization, 2026-12-27
+
+M39ab3c keeps each district on its assigned C worker and sums the
+warehouse increments in private signed 64-bit cents. Workers publish one
+subtotal each at the existing payment barrier. Worker zero reduces them
+during the timed interval. No subsequent fixture request reads this
+column. This optimization depends on the fixture's dependency proof.
+A general SQL transaction can observe intermediate values.
+
+The old application made 100 mutex calls and 242–386 scheduler yields in
+each of 14 instrumented runs. The retained code made zero mutex calls.
+A separate candidate paused up to 32 times before yielding on a pending
+order. It won just 69 of 180 pairs against the subtotal-only code, with
+a loss on all four four-worker medians. It was dropped. The retained
+subtotal change won 133 of 180 pairs against the original reference.
+
+The table uses 15 alternating samples per worker count and placement.
+The CPU column is the first CPU of a consecutive mask. Workers starting
+at 44 share a last-level cache. Each C version used Clang 21, native
+O3, full LTO and profile feedback. Both seeds reuse the frozen inputs.
+Each run checks all reads and the final database. Timers include worker
+creation, the barriers, arithmetic and join. SQL uses 4110426, with
+preparation reported separately and complete replies checked after
+execution. These are mixed resident requests/s. The two change columns
+use medians of paired throughput changes, so they need not match the
+ratios of independent medians.
+
+| Seed | Workers | CPU | Prior indexed C | Retained indexed C | Paired C change | Extra pause vs retained | SQL prepare ms | SQL execute ms | Prepared SQL |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 1,178,402 | 1,202,058 | +2.17% | -1.15% | 23.972 | 3.618 | 165,843 |
+| A | 1 | 44 | 1,171,465 | 1,185,049 | +0.96% | -0.43% | 23.857 | 3.593 | 166,972 |
+| A | 2 | 2 | 1,010,225 | 1,036,450 | +1.82% | +0.58% | 17.457 | 2.382 | 251,877 |
+| A | 2 | 44 | 1,009,270 | 1,015,914 | +1.93% | +1.16% | 17.281 | 2.367 | 253,453 |
+| A | 4 | 2 | 736,981 | 730,927 | +1.15% | -1.67% | 13.168 | 1.488 | 403,331 |
+| A | 4 | 44 | 924,152 | 958,897 | +4.91% | -3.81% | 12.374 | 1.462 | 410,376 |
+| B | 1 | 2 | 1,172,358 | 1,203,534 | +2.90% | -0.53% | 24.226 | 3.631 | 165,236 |
+| B | 1 | 44 | 1,173,578 | 1,180,961 | +0.94% | -0.93% | 24.205 | 3.605 | 166,414 |
+| B | 2 | 2 | 1,021,931 | 1,035,341 | +0.69% | -0.69% | 17.747 | 2.419 | 247,991 |
+| B | 2 | 44 | 1,025,220 | 1,067,357 | +1.57% | -0.82% | 17.428 | 2.397 | 250,279 |
+| B | 4 | 2 | 710,065 | 718,880 | +1.27% | -2.22% | 13.326 | 1.512 | 396,744 |
+| B | 4 | 44 | 920,430 | 937,960 | +2.76% | -0.96% | 12.576 | 1.446 | 414,822 |

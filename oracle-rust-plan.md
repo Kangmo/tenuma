@@ -885,3 +885,29 @@ local clients remain a deployment prerequisite. Keep the default stream
 for pipes. Other open items include M39ab3 cache and synchronization,
 M39ab2b sparse typed intermediates, M39ac cold indexes, M40d2 memory
 accounting and the PL/SQL gap registry.
+
+#### M39ab3c — Remove the per-payment C lock
+
+- EXISTS / GAP. The hand-written C reference uses 100 warehouse mutex
+  pairs for 100 independent payments. Check actual attempts, system calls
+  and worker boundaries on both verified traces. Replace the shared update
+  with a signed 64-bit subtotal per worker and one reduction after the
+  existing payment barrier. No later operation observes this column.
+  Retain per-customer, district and history changes and all ordering.
+- COMPOSITION / GAP. Validate all worker counts through 16 including
+  empty district assignments. Check reference symbols and all outputs,
+  perturb payment amounts, exercise sanitizers and both profiling seeds.
+  Alternate old and optimized indexed C at 1, 2 and 4 workers. Compare
+  with execution of the current already-prepared SQL on identical inputs.
+  Keep the worker launch, barriers, reduction and join inside the timer.
+
+The wrapper diagnostic reported 100 application mutex entries and
+242–386 yields per four-worker replay. Keep acquire/release on every
+dependency. On x86 use a small bounded pause loop before yielding, and
+verify progress with all workers sharing one CPU as well as distinct
+cores. Compare a mutex-only change separately to isolate the wait policy.
+
+M39ab3c COMPOSITION / HAVE for the C payment reduction. Dropped the
+pause-loop experiment after lower four-worker throughput. Retain
+acquire/release on the order chain. M39ab3a GAP for unnecessary SQL
+index version traffic and the lifetime of worker-private indexes.

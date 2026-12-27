@@ -14,7 +14,8 @@ enum { TOTAL_ORDERS = BASE_ORDERS + NEW_ORDERS, MAX_ORDER_ID = ORDERS_PER_DISTRI
 static bool indexed;
 static int workers;
 static pthread_barrier_t gate;
-static pthread_mutex_t warehouse_lock = PTHREAD_MUTEX_INITIALIZER;
+// One writer per slot. The payment barrier publishes these subtotals.
+static int64_t warehouse_payments[MAX_WORKERS];
 static int latest[DISTRICTS][CUSTOMERS], pending[DISTRICTS][MAX_ORDER_ID];
 static int head[DISTRICTS], tail[DISTRICTS];
 
@@ -107,9 +108,6 @@ static void payment(int i) {
     customer[16].number -= r->amount;
     customer[17].number += r->amount;
     customer[18].number += SCALE;
-    pthread_mutex_lock(&warehouse_lock);
-    row(WAREHOUSE, 0)[8].number += r->amount;
-    pthread_mutex_unlock(&warehouse_lock);
     lookup(DISTRICT, r->district, 0)[9].number += r->amount;
     Cell d = integer(r->district), one = integer(1);
     Cell history[] = {integer(r->customer), d, one, d, one, string(r->date),
@@ -217,9 +215,20 @@ static void *execute(void *argument) {
         atomic_store_explicit(&completed[i + 1], true, memory_order_release);
     }
     pthread_barrier_wait(&gate);
-    for (int i = PAYMENT; i < STATUS; ++i)
-        if (requests[i].district % workers == worker) payment(i);
+    int64_t subtotal = 0;
+    for (int i = PAYMENT; i < STATUS; ++i) {
+        if (requests[i].district % workers != worker) continue;
+        payment(i);
+        subtotal += requests[i].amount;
+    }
+    warehouse_payments[worker] = subtotal;
     pthread_barrier_wait(&gate);
+    // No subsequent request reads W_YTD. Finish the reduction before
+    // the status barrier, inside both execution intervals.
+    if (worker == 0) {
+        for (int i = 0; i < workers; ++i)
+            row(WAREHOUSE, 0)[8].number += warehouse_payments[i];
+    }
     for (int i = STATUS + worker; i < DELIVERY; i += workers) order_status(i);
     pthread_barrier_wait(&gate);
     for (int i = DELIVERY; i < LEVEL; ++i)

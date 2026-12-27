@@ -1302,3 +1302,16 @@ process killed with an open transaction in the Docker harness.
   retained mapping remains visible only to a peer that already owns it
   or receives it from that peer. The trusted-local-client assumption
   and lack of a global limit on such retained mappings remain material.
+
+## M39ab3c — Warehouse payment synchronization
+
+Checked input bounds, scheduler, indexed and scan lookup, payment,
+history placement, status, delivery, stock level, result serialization
+and all six barrier waits. Payment amounts are at most 500,000 cents
+and the initial cell magnitude is bounded by one billion. No signed
+overflow is possible with 100 requests. Every worker writes one
+subtotal, including zero if idle. Only worker zero accesses the final
+cell after the barrier. The main thread joins before output. No later
+operation reads that cell. Kept order-chain acquire/release unchanged.
+The worker check fails on the old binary. Every count through 16 passed
+on both seeds, including a separate single-CPU oversubscription run.

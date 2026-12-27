@@ -629,3 +629,14 @@ already splices socket data to a pipe, while a shared mapping requires
 write and ACK. Regular files used many reads and writes on the ordinary
 path and benefited from the mapping. Keep negotiation opt-in and test
 the actual destination. Never substitute a null sink for a consumer.
+
+The warehouse check read sSeoul as the ninth field because awk splits
+spaces within street addresses by default. Cents are the final field.
+Use that field for the initial and final row and sum bounded payment
+amounts independently from the request records.
+
+A short pause before sched_yield reduced the median observed yields
+only from 276 to 269.5 versus the subtotal-only build and lost all four
+four-worker throughput comparisons. Keep the simpler wait. Separately
+verify the count of locks and complete results. A syscall count by
+itself is not a throughput result.
