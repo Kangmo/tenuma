@@ -1639,3 +1639,12 @@ SIGKILL after an acknowledged private insert retained only committed
 data at restart in the tested JSON directory. The independent HA gate
 passed publication faults, mapped and stream recovery, Docker failover
 and six guest boots. No changes to table or wire formats.
+
+I20 post-commit 10d1975. Reindexed source and tests. Reviewed 34
+graph entry points and checked the snapshot clone and Vec::clear
+directly because try_begin had no resolved outgoing edges. Only the
+two session paths call starts_transaction. Rechecked the HA aborted
+gate, explicit transaction lifetime, token reuse and native block
+dispatch. The local shell and library use the same Store and neither
+retains an uncommitted table after a process restart. The test cleanup
+is confined to the disposable process directory. No new defect found.
