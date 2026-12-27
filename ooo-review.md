@@ -539,3 +539,28 @@ Mental trace:
   when any combination matches.
 - Tests: `m17_insert_all_and_first`, `m17_update_from_and_delete_using`.
   49/49 green.
+
+## M17b — GROUPING SETS / ROLLUP / CUBE, FETCH FIRST PERCENT, SAMPLE (2026-12-27)
+
+- `src/sql/ast.rs`: `Statement::Select` gains `grouping_sets`
+  (expanded key lists), `fetch_percent`, and `sample`
+  `(percent, seed)`; all construction sites updated.
+- `src/sql/parser.rs`: `parse_grouping_construct` expands
+  `GROUPING SETS (...)` verbatim, `ROLLUP` into prefix sets, and
+  `CUBE` into all subsets (largest first), handling composite
+  parenthesized elements. `FETCH FIRST n PERCENT` sets
+  `fetch_percent`; `SAMPLE [BLOCK] n [SEED (k)]` / `TABLESAMPLE`
+  parse after the first FROM source (`SAMPLE`/`SEED`/`BLOCK` added
+  to STOP_KWS so they are not swallowed as aliases). `GROUPING`
+  added to KNOWN_FUNCTIONS.
+- `src/mlir.rs`: GroupBy op gains `group_sets`; with sets present it
+  runs one grouping pass per set and evaluates expressions with
+  `eval_group_expr_masked`. Fetch op gains `fetch_percent` (limit
+  becomes a rounded percentage of the row count). `select_rows`
+  applies deterministic LCG sampling after `build_base`, before
+  WHERE, when `sample` is set.
+- `src/sql/mod.rs`: `eval_group_expr_masked` / `truthy_group_expr_masked`
+  — aggregates fold per group, `GROUPING(x)` is 1 when `x` is
+  outside the active set, bare columns outside the set yield NULL.
+- Tests: `m17_grouping_sets_rollup_cube`, `m17_fetch_percent_and_sample`.
+  51/51 green.

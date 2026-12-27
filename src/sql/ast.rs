@@ -249,6 +249,13 @@ pub enum Statement {
         /// `FETCH FIRST n ROWS WITH TIES` (extend past the limit while the
         /// ORDER BY keys tie with the last kept row).
         fetch_with_ties: bool,
+        /// Expanded GROUPING SETS / ROLLUP / CUBE: one key list per grouping
+        /// set. Empty means a single implicit set equal to `group_by`.
+        grouping_sets: Vec<Vec<Expr>>,
+        /// `FETCH FIRST n PERCENT` (limit is a percentage of the row count).
+        fetch_percent: bool,
+        /// `SAMPLE n [SEED (k)]`: deterministic seeded row sampling, percent.
+        sample: Option<(i64, Option<i64>)>,
         /// Derived tables / CTEs materialized before this query runs:
         /// (name, defining query). Includes FROM `(SELECT ...) alias` and
         /// `WITH name AS (...)`.

@@ -35,10 +35,14 @@ pub struct Op {
     pub tables: Vec<String>,
     /// Fetch (OFFSET/FETCH FIRST/LIMIT): (limit, offset, with_ties).
     pub fetch: Option<(i64, i64, bool)>,
+    /// `FETCH FIRST n PERCENT`: interpret fetch.0 as a percentage.
+    pub fetch_percent: bool,
+    /// Expanded GROUPING SETS / ROLLUP / CUBE key lists (empty = group_keys).
+    pub group_sets: Vec<Vec<Expr>>,
 }
 
 fn new_op(kind: OpKind) -> Op {
-    Op { kind, table: String::new(), cols: vec![], condition: None, exprs: vec![], group_keys: vec![], rows: vec![], order: vec![], col_defs: vec![], tables: vec![], fetch: None }
+    Op { kind, table: String::new(), cols: vec![], condition: None, exprs: vec![], group_keys: vec![], rows: vec![], order: vec![], col_defs: vec![], tables: vec![], fetch: None, fetch_percent: false, group_sets: vec![] }
 }
 
 pub struct RunResult { pub rows: Vec<Vec<Value>> }
@@ -105,6 +109,37 @@ pub fn execute_ops(store: &mut Store, ops: &mut Vec<Op>) -> RunResult {
                 }).collect();
             }
             OpKind::GroupBy => {
+                if !op.group_sets.is_empty() {
+                    // One pass per grouping set; columns outside the active
+                    // set evaluate to NULL and GROUPING() reports 1 for them.
+                    let mut out = Vec::new();
+                    for active_set in &op.group_sets {
+                        let mut groups: Vec<Vec<Vec<Value>>> = Vec::new();
+                        let mut seen_keys: Vec<Vec<Value>> = Vec::new();
+                        for r in &current {
+                            let key: Vec<Value> = active_set.iter()
+                                .map(|k| sqlmod::eval(k, &sqlmod::RowCtx::new(&col_defs, r, &tables)))
+                                .collect();
+                            match seen_keys.iter().position(|gk| gk.len() == key.len() && gk.iter().zip(key.iter()).all(|(a, b)| a.to_text() == b.to_text())) {
+                                Some(pi) => groups[pi].push(r.clone()),
+                                None => { seen_keys.push(key); groups.push(vec![r.clone()]); }
+                            }
+                        }
+                        if active_set.is_empty() && groups.is_empty() { groups.push(Vec::new()); }
+                        for grows in &groups {
+                            if let Some(h) = &op.condition {
+                                if !sqlmod::truthy_group_expr_masked(h, grows, &col_defs, &tables, active_set) { continue; }
+                            }
+                            out.push(op.exprs.iter()
+                                .map(|e| sqlmod::eval_group_expr_masked(e, grows, &col_defs, &tables, active_set))
+                                .collect());
+                        }
+                    }
+                    current = out;
+                    col_defs = vec![];
+                    tables = vec![];
+                    continue;
+                }
                 let mut groups: Vec<(Vec<Value>, Vec<Vec<Value>>)> = Vec::new();
                 for r in &current {
                     let key: Vec<Value> = op.group_keys.iter()
@@ -163,6 +198,9 @@ pub fn execute_ops(store: &mut Store, ops: &mut Vec<Op>) -> RunResult {
             OpKind::Fetch => {
                 if let Some((limit, offset, with_ties)) = op.fetch {
                     if offset > 0 { let skip = offset as usize; current.drain(..skip.min(current.len())); }
+                    let limit = if op.fetch_percent && limit >= 0 {
+                        ((limit as f64 * current.len() as f64) / 100.0).round() as i64
+                    } else { limit };
                     if limit >= 0 {
                         if with_ties && !op.order.is_empty() && current.len() > limit as usize {
                             let cutoff = current[limit as usize - 1].clone();
@@ -575,7 +613,7 @@ fn substitute_windows(expr: &Expr, idx: usize, values: &std::collections::HashMa
 
 pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, Vec<Vec<Value>>), String> {
     match stmt {
-        Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived, offset, fetch_with_ties } => {
+        Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived, offset, fetch_with_ties, grouping_sets, fetch_percent, sample } => {
             let _ = for_update; // parsed; row locking is out of scope for the clone
             // Materialize derived tables / CTEs in definition order, then run
             // the query; materialized tables are removed on every exit path.
@@ -607,18 +645,33 @@ pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, 
                     Some(w) => Some(resolve_subqueries(w, store)?),
                     None => None,
                 };
-                let (rows, col_defs, tabs) = build_base(store, tables, joins)?;
+                let (mut rows, col_defs, tabs) = build_base(store, tables, joins)?;
+                if let Some((percent, seed)) = sample {
+                    // Deterministic LCG sampling (before WHERE, like Oracle).
+                    let mut state: u64 = seed.unwrap_or(1) as u64 | 1;
+                    let threshold = ((*percent).clamp(0, 100) as f64 / 100.0 * 10_000.0) as u64;
+                    rows.retain(|_| {
+                        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                        (state >> 33) % 10_000 < threshold
+                    });
+                }
                 let (out_cols, proj_raw) = expand_select(cols, select_exprs, &col_defs, &tabs)?;
                 let mut proj = Vec::with_capacity(proj_raw.len());
                 for e in proj_raw { proj.push(resolve_subqueries(&e, store)?); }
                 let mut resolved_group_by = Vec::with_capacity(group_by.len());
                 for g in group_by { resolved_group_by.push(resolve_subqueries(g, store)?); }
                 let group_by = resolved_group_by;
+                let mut resolved_grouping_sets: Vec<Vec<Expr>> = Vec::with_capacity(grouping_sets.len());
+                for set in grouping_sets {
+                    let mut resolved_set = Vec::with_capacity(set.len());
+                    for g in set { resolved_set.push(resolve_subqueries(g, store)?); }
+                    resolved_grouping_sets.push(resolved_set);
+                }
                 let having = match having {
                     Some(h) => Some(resolve_subqueries(h, store)?),
                     None => None,
                 };
-                let need_group = !group_by.is_empty() || having.is_some() || proj.iter().any(sqlmod::has_agg);
+                let need_group = !group_by.is_empty() || !grouping_sets.is_empty() || having.is_some() || proj.iter().any(sqlmod::has_agg);
                 if !need_group && proj.iter().any(contains_window) {
                     // Window functions need the whole post-WHERE row set:
                     // run Scan+Filter, compute window values, then project.
@@ -658,6 +711,7 @@ pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, 
                     }
                     if limit.is_some() || offset.is_some() {
                         let mut fetch = new_op(OpKind::Fetch);
+                        fetch.fetch_percent = *fetch_percent;
                         fetch.fetch = Some((limit.unwrap_or(i64::MAX), offset.unwrap_or(0), *fetch_with_ties));
                         fetch.order = order_idx;
                         post.push(fetch);
@@ -679,6 +733,7 @@ pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, 
             if need_group {
                 let mut g = new_op(OpKind::GroupBy);
                 g.group_keys = group_by.clone();
+                g.group_sets = resolved_grouping_sets.clone();
                 g.exprs = proj.clone();
                 g.condition = having.clone();
                 g.cols = out_cols.clone();
@@ -699,6 +754,7 @@ pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, 
             }
             if limit.is_some() || offset.is_some() {
                 let mut fetch = new_op(OpKind::Fetch);
+                fetch.fetch_percent = *fetch_percent;
                 fetch.fetch = Some((limit.unwrap_or(i64::MAX), offset.unwrap_or(0), *fetch_with_ties));
                 fetch.order = order_idx;
                 ops.push(fetch);

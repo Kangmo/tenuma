@@ -27,7 +27,7 @@ const KNOWN_FUNCTIONS: &[&str] = &[
     "CURRENT_TIMESTAMP", "DECODE", "FLOOR", "GREATEST", "INITCAP", "INSTR",
     "LEAST", "LENGTH", "LOWER", "LPAD", "MAX", "MIN", "MOD", "NULLIF", "NVL",
     "NVL2", "POWER", "RANK", "REPLACE", "ROUND", "ROW_NUMBER", "RPAD", "SQRT", "STDDEV", "SUBSTR", "SUM", "VARIANCE",
-    "ADD_MONTHS", "CURRVAL", "EXTRACT", "LISTAGG", "MEDIAN", "MONTHS_BETWEEN", "NEXTVAL", "REGEXP_COUNT", "REGEXP_LIKE", "REGEXP_REPLACE", "REGEXP_SUBSTR", "TRANSLATE", "UID", "USER",
+    "ADD_MONTHS", "CURRVAL", "GROUPING", "EXTRACT", "LISTAGG", "MEDIAN", "MONTHS_BETWEEN", "NEXTVAL", "REGEXP_COUNT", "REGEXP_LIKE", "REGEXP_REPLACE", "REGEXP_SUBSTR", "TRANSLATE", "UID", "USER",
     "SYSDATE", "SYSTIMESTAMP", "TO_CHAR", "TO_DATE", "TO_NUMBER", "TRIM",
     "TRUNC", "UPPER",
 ];
@@ -40,7 +40,7 @@ const STOP_KWS: &[&str] = &[
     "SET","VALUES","INTO","AS","SELECT","INSERT","UPDATE","DELETE","CREATE","DROP","ALTER",
     "COMMIT","ROLLBACK","DESCRIBE","DESC","SHOW","TABLE","INDEX","DATABASE","ADD","COLUMN",
     "PRIMARY","UNIQUE","REFERENCES","CHECK","DEFAULT","CONSTRAINT","OUTER","NEXT","ROW","ROWS",
-    "ONLY","BY","ALL","DISTINCT","OFFSET",
+    "ONLY","BY","ALL","DISTINCT","OFFSET","SAMPLE","TABLESAMPLE","SEED","BLOCK",
 ];
 
 pub struct Parser {
@@ -704,9 +704,9 @@ impl Parser {
             if !self.eat_punct(',') { break; }
         }
         match self.parse_select_query() {
-            Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived: mut inner_derived, offset, fetch_with_ties } => {
+            Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived: mut inner_derived, offset, fetch_with_ties, grouping_sets, fetch_percent, sample } => {
                 inner_derived.append(&mut derived);
-                Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived: inner_derived, offset, fetch_with_ties }
+                Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived: inner_derived, offset, fetch_with_ties, grouping_sets, fetch_percent, sample }
             }
             other => other,
         }
@@ -714,6 +714,71 @@ impl Parser {
 
     fn parse_select(&mut self) -> Statement {
         self.parse_select_with_into().0
+    }
+
+    /// One grouping element: a parenthesized composite `(e, e, ...)` or a
+    /// single expression.
+    fn parse_grouping_element(&mut self) -> Vec<Expr> {
+        if self.at_punct('(') {
+            self.next();
+            let mut elements = Vec::new();
+            if !self.at_punct(')') {
+                loop { elements.push(self.condition()); if !self.eat_punct(',') { break; } }
+            }
+            self.eat_punct(')');
+            elements
+        } else {
+            vec![self.condition()]
+        }
+    }
+
+    /// Expand `GROUPING SETS (...)`, `ROLLUP (...)` and `CUBE (...)` into
+    /// the explicit list of grouping sets (each a list of key expressions).
+    fn parse_grouping_construct(&mut self) -> Vec<Vec<Expr>> {
+        if self.eat_kw("GROUPING") {
+            self.eat_kw("SETS");
+            self.eat_punct('(');
+            let mut sets = Vec::new();
+            if !self.at_punct(')') {
+                loop {
+                    if self.at_punct('(') { sets.push(self.parse_grouping_element()); }
+                    else { sets.push(vec![self.condition()]); }
+                    if !self.eat_punct(',') { break; }
+                }
+            }
+            self.eat_punct(')');
+            return sets;
+        }
+        let is_rollup = self.eat_kw("ROLLUP");
+        if !is_rollup { self.eat_kw("CUBE"); }
+        self.eat_punct('(');
+        let mut elements: Vec<Vec<Expr>> = Vec::new();
+        if !self.at_punct(')') {
+            loop {
+                elements.push(self.parse_grouping_element());
+                if !self.eat_punct(',') { break; }
+            }
+        }
+        self.eat_punct(')');
+        if is_rollup {
+            // Prefix sets: (a,b,c), (a,b), (a), ()
+            let mut sets = Vec::new();
+            for take in (0..=elements.len()).rev() {
+                sets.push(elements.iter().take(take).flat_map(|e| e.iter().cloned()).collect());
+            }
+            sets
+        } else {
+            // CUBE: every subset, largest first.
+            let mut sets: Vec<Vec<Expr>> = Vec::new();
+            for mask in (0..(1usize << elements.len())).rev() {
+                let mut set = Vec::new();
+                for (i, element) in elements.iter().enumerate() {
+                    if mask & (1usize << i) != 0 { set.extend(element.iter().cloned()); }
+                }
+                sets.push(set);
+            }
+            sets
+        }
     }
 
     /// Like `parse_select`, but also returns any `INTO` targets found
@@ -760,12 +825,25 @@ impl Parser {
             loop { targets.push(self.ident()); if !self.eat_punct(',') { break; } }
             Some(targets)
         } else { None };
+        let mut sample: Option<(i64, Option<i64>)> = None;
         if self.eat_kw("FROM") {
             let (t0, a0, d0) = self.parse_table_source();
             if let Some((alias, query)) = d0 { derived.push((alias.clone(), Box::new(query))); tables.push(alias); }
             else if !t0.is_empty() {
                 if let Some(a) = a0 { self.aliases.push((a, t0.clone())); }
                 tables.push(t0);
+            }
+            // `SAMPLE [BLOCK] n [SEED (k)]` / `TABLESAMPLE n` on the first source.
+            if self.eat_kw("SAMPLE") || self.eat_kw("TABLESAMPLE") {
+                self.eat_kw("BLOCK");
+                let pct = self.number();
+                let seed = if self.eat_kw("SEED") {
+                    self.eat_punct('(');
+                    let k = self.number();
+                    self.eat_punct(')');
+                    Some(k)
+                } else { None };
+                sample = Some((pct, seed));
             }
             loop {
                 if self.eat_punct(',') {
@@ -839,7 +917,15 @@ impl Parser {
         // ---- WHERE / GROUP BY / HAVING / ORDER BY / LIMIT / FETCH / FOR UPDATE ----
         let where_expr = self.opt_where();
         let mut group_by = Vec::new();
-        if self.eat_kw("GROUP") { self.eat_kw("BY"); loop { group_by.push(self.condition()); if !self.eat_punct(',') { break; } } }
+        let mut grouping_sets: Vec<Vec<Expr>> = Vec::new();
+        if self.eat_kw("GROUP") {
+            self.eat_kw("BY");
+            if self.is_kw("GROUPING") || self.is_kw("ROLLUP") || self.is_kw("CUBE") {
+                grouping_sets = self.parse_grouping_construct();
+            } else {
+                loop { group_by.push(self.condition()); if !self.eat_punct(',') { break; } }
+            }
+        }
         let having = if self.eat_kw("HAVING") { Some(self.condition()) } else { None };
         let order = self.parse_order_keys();
         let mut limit = None;
@@ -850,16 +936,18 @@ impl Parser {
             self.eat_kw("ROW"); self.eat_kw("ROWS");
         }
         if self.eat_kw("LIMIT") { limit = Some(self.number()); }
+        let mut fetch_percent = false;
         if self.eat_kw("FETCH") {
             self.eat_kw("FIRST"); self.eat_kw("NEXT");
             limit = Some(self.number());
+            if self.eat_kw("PERCENT") { fetch_percent = true; }
             self.eat_kw("ROW"); self.eat_kw("ROWS");
             if self.eat_kw("WITH") { self.eat_kw("TIES"); fetch_with_ties = true; }
             else { self.eat_kw("ONLY"); }
         }
         let for_update = if self.eat_kw("FOR") { self.eat_kw("UPDATE"); true } else { false };
 
-        (Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived, offset, fetch_with_ties }, into_targets)
+        (Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived, offset, fetch_with_ties, grouping_sets, fetch_percent, sample }, into_targets)
     }
 
     /// `CASE [base] WHEN v THEN r ... [ELSE r] END`.

@@ -702,6 +702,70 @@ pub fn eval_group_expr(e: &Expr, rows: &[Vec<Value>], cols: &[Column], tables: &
     }
 }
 
+/// Grouped evaluation under a grouping set: aggregates fold over the
+/// group, `GROUPING(x)` is 1 when `x` is outside the active set, and a
+/// bare column outside the active set yields NULL (the first row's
+/// value when it is a grouping key of this set).
+pub fn eval_group_expr_masked(e: &Expr, rows: &[Vec<Value>], cols: &[Column], tables: &[String], active_set: &[Expr]) -> Value {
+    match e {
+        Expr::Call { name, args, distinct } if name.eq_ignore_ascii_case("GROUPING") => {
+            let grouped = args.first().map(|arg| active_set.iter().any(|key| format!("{:?}", key) == format!("{:?}", arg))).unwrap_or(false);
+            Value::Int(if grouped { 0 } else { 1 })
+        }
+        Expr::Call { name, args, distinct } if is_agg(name) => eval_agg(name, args, *distinct, rows, cols, tables),
+        Expr::Bin { op, left, right } => {
+            let l = eval_group_expr_masked(left, rows, cols, tables, active_set);
+            let r = eval_group_expr_masked(right, rows, cols, tables, active_set);
+            eval_bin(op, l, r)
+        }
+        Expr::Un { op, inner } => {
+            let v = eval_group_expr_masked(inner, rows, cols, tables, active_set);
+            eval_un(op, v)
+        }
+        Expr::Col(name) => {
+            let active = active_set.iter().any(|key| matches!(key, Expr::Col(k) if k.eq_ignore_ascii_case(name)));
+            if active {
+                let first = rows.first().cloned().unwrap_or_default();
+                eval(e, &RowCtx::new(cols, &first, tables))
+            } else { Value::Null }
+        }
+        Expr::In { expr, list, negated } => {
+            let v = eval_group_expr_masked(expr, rows, cols, tables, active_set);
+            let values: Vec<Expr> = list.iter().map(|x| Expr::Lit(eval_group_expr_masked(x, rows, cols, tables, active_set))).collect();
+            eval(&Expr::In { expr: Box::new(Expr::Lit(v)), list: values, negated: *negated }, &RowCtx::new(cols, &[], tables))
+        }
+        Expr::Like { expr, pattern, escape, negated } => {
+            let v = eval_group_expr_masked(expr, rows, cols, tables, active_set);
+            let pat = eval_group_expr_masked(pattern, rows, cols, tables, active_set);
+            let esc = escape.as_ref().map(|x| Box::new(Expr::Lit(eval_group_expr_masked(x, rows, cols, tables, active_set))));
+            eval(&Expr::Like { expr: Box::new(Expr::Lit(v)), pattern: Box::new(Expr::Lit(pat)), escape: esc, negated: *negated }, &RowCtx::new(cols, &[], tables))
+        }
+        Expr::Between { expr, lo, hi, negated } => {
+            let v = eval_group_expr_masked(expr, rows, cols, tables, active_set);
+            let lo = eval_group_expr_masked(lo, rows, cols, tables, active_set);
+            let hi = eval_group_expr_masked(hi, rows, cols, tables, active_set);
+            eval(&Expr::Between { expr: Box::new(Expr::Lit(v)), lo: Box::new(Expr::Lit(lo)), hi: Box::new(Expr::Lit(hi)), negated: *negated }, &RowCtx::new(cols, &[], tables))
+        }
+        Expr::IsNull { expr, negated } => {
+            let v = eval_group_expr_masked(expr, rows, cols, tables, active_set);
+            Value::Bool(if *negated { !v.is_null() } else { v.is_null() })
+        }
+        Expr::DistinctFrom { left, right, negated } => {
+            let l = eval_group_expr_masked(left, rows, cols, tables, active_set);
+            let r = eval_group_expr_masked(right, rows, cols, tables, active_set);
+            eval(&Expr::DistinctFrom { left: Box::new(Expr::Lit(l)), right: Box::new(Expr::Lit(r)), negated: *negated }, &RowCtx::new(cols, &[], tables))
+        }
+        _ => {
+            let first = rows.first().cloned().unwrap_or_default();
+            eval(e, &RowCtx::new(cols, &first, tables))
+        }
+    }
+}
+
+pub fn truthy_group_expr_masked(e: &Expr, rows: &[Vec<Value>], cols: &[Column], tables: &[String], active_set: &[Expr]) -> bool {
+    truthy(eval_group_expr_masked(e, rows, cols, tables, active_set))
+}
+
 pub fn truthy_group_expr(e: &Expr, rows: &[Vec<Value>], cols: &[Column], tables: &[String]) -> bool {
     truthy(eval_group_expr(e, rows, cols, tables))
 }
@@ -1507,6 +1571,9 @@ mod tests {
             derived: vec![],
             offset: None,
             fetch_with_ties: false,
+            grouping_sets: vec![],
+            fetch_percent: false,
+            sample: None,
         }
     }
 
@@ -1541,6 +1608,9 @@ mod tests {
             derived: vec![],
             offset: None,
             fetch_with_ties: false,
+            grouping_sets: vec![],
+            fetch_percent: false,
+            sample: None,
         }, &mut st);
         assert!(out.contains("1 rows selected"), "got: {}", out);
         assert!(out.contains("2"), "got: {}", out);
@@ -1593,6 +1663,9 @@ mod tests {
             derived: vec![],
             offset: None,
             fetch_with_ties: false,
+            grouping_sets: vec![],
+            fetch_percent: false,
+            sample: None,
         }, &mut st);
         assert!(out.contains("1 rows selected.") && out.contains("x") && out.contains("1"), "got: {}", out);
         let _ = std::fs::remove_dir_all(root);
@@ -1633,6 +1706,9 @@ mod tests {
             derived: vec![],
             offset: None,
             fetch_with_ties: false,
+            grouping_sets: vec![],
+            fetch_percent: false,
+            sample: None,
         }, &mut st);
         assert!(out.contains("1 rows selected"), "got: {}", out);
         assert!(out.contains("Acme"), "join missing Acme got: {}", out);
@@ -2501,6 +2577,52 @@ mod tests {
         assert_eq!(out, "2 rows deleted", "delete using: {}", out);
         let out = crate::sql::run_sql_with("SELECT id FROM emp ORDER BY id", &mut st);
         assert!(out.contains("1") && out.contains("2") && !out.contains("3"), "remaining: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn m17_grouping_sets_rollup_cube() {
+        let root = "work/test-m17-grouping";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        seed_emp(&mut st);
+        // ROLLUP(dept): per-dept groups plus one grand total (dept NULL, GROUPING(dept)=1).
+        let out = crate::sql::run_sql_with(
+            "SELECT dept, COUNT(*), GROUPING(dept) FROM emp GROUP BY ROLLUP(dept) ORDER BY dept", &mut st);
+        assert!(out.contains("3 rows selected"), "rollup rows: {}", out);
+        assert!(out.contains("eng") && out.contains("ops"), "rollup depts: {}", out);
+        // GROUPING SETS: dept groups and the grand total only.
+        let out = crate::sql::run_sql_with(
+            "SELECT dept, SUM(sal) FROM emp GROUP BY GROUPING SETS ((dept), ())", &mut st);
+        assert!(out.contains("3 rows selected"), "grouping sets: {}", out);
+        // CUBE(dept, hired): (dept,hired)=4, (dept)=2, (hired)=4, ()=1 groups.
+        let out = crate::sql::run_sql_with(
+            "SELECT dept, hired, COUNT(*) FROM emp GROUP BY CUBE(dept, hired)", &mut st);
+        assert!(out.contains("11 rows selected"), "cube rows: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn m17_fetch_percent_and_sample() {
+        let root = "work/test-m17-fetch-sample";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        crate::sql::run_sql_with("CREATE TABLE nums (n NUMBER)", &mut st);
+        for i in 1..=10 {
+            crate::sql::run_sql_with(&format!("INSERT INTO nums VALUES ({})", i), &mut st);
+        }
+        // FETCH FIRST 25 PERCENT of 10 rows -> 3 rows (2.5 rounded).
+        let out = crate::sql::run_sql_with("SELECT n FROM nums ORDER BY n FETCH FIRST 25 PERCENT ROWS ONLY", &mut st);
+        assert!(out.contains("3 rows selected"), "fetch percent: {}", out);
+        // SAMPLE 100 keeps every row; SAMPLE 0 keeps none.
+        let out = crate::sql::run_sql_with("SELECT n FROM nums SAMPLE 100", &mut st);
+        assert!(out.contains("10 rows selected"), "sample 100: {}", out);
+        let out = crate::sql::run_sql_with("SELECT n FROM nums SAMPLE 0", &mut st);
+        assert!(out.contains("0 rows selected"), "sample 0: {}", out);
+        // Same seed gives the same sample twice.
+        let first = crate::sql::run_sql_with("SELECT n FROM nums SAMPLE 50 SEED (7) ORDER BY n", &mut st);
+        let second = crate::sql::run_sql_with("SELECT n FROM nums SAMPLE 50 SEED (7) ORDER BY n", &mut st);
+        assert_eq!(first, second, "seeded sample must be deterministic");
         let _ = std::fs::remove_dir_all(root);
     }
 
