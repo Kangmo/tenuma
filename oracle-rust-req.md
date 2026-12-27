@@ -128,3 +128,4 @@ reverse engineer it; build an Oracle DBMS server binary from scratch in Rust.
 - Compare execution of the current TPC-C workload against a hand-coded multithreaded C program on the same data. Optimize the C program, apply lessons from it to generated SQL execution and compare again. The owner explicitly requests C for this benchmark.
 - Continue Oracle compatibility work and make the product production ready. Keep the native-only execution contract and the existing durability and NUMA recovery checks.
 - The owner requires LLVM Clang with full compiler optimization for the hand-coded C program.
+- Target hand-written C throughput with SQL-generated assembly running on multiple threads, preserving the shared dataset and all results.

@@ -15,10 +15,13 @@ run_c() {
     cmp final.expected final.actual
 }
 run_sql() {
-    timeout 15 taskset -c "$one" "./${REPLAY:-replay}" "$1"
+    timeout 15 taskset -c "${2:-$one}" "./${REPLAY:-replay}" "$1"
 }
 for ((i=0; i<${ROUNDS:-11}; ++i)); do
     if ((i % 2)); then
+        run_sql batch-4 "$four"
+        run_sql batch-2 "$two"
+        run_sql batch-1
         run_sql parsed
         run_sql text
         for n in 4 2 1; do run_c indexed "$n"; run_c scan "$n"; done
@@ -26,5 +29,8 @@ for ((i=0; i<${ROUNDS:-11}; ++i)); do
         for n in 1 2 4; do run_c scan "$n"; run_c indexed "$n"; done
         run_sql text
         run_sql parsed
+        run_sql batch-1
+        run_sql batch-2 "$two"
+        run_sql batch-4 "$four"
     fi
 done

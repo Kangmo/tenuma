@@ -26,3 +26,5 @@
 - M39a reviewed specialized loop eligibility, projection width, slot rebinding, empty counts, mixed rows and native failure handling. The release and debug gates both passed, including 102 default tests and an additional release placement test.
 - 734978e post-commit. Indexed src and traced mlir.direct.scan through both code generation paths and the store. The cached site captures output width and projection positions only. No per-session pointer is retained.
 - M39b reviewed Clang profile flow and compiler logs. Timed and sanitizer binaries remain separate.
+- d757cdb post-commit. The same checked C source flows through both training modes and the profile-use link. Verified Clang 21's O3 znver2 full LTO invocation in compiler.log. The reviewed execution graph is unchanged from 5bf7712.
+- M39c reviewed local expression proof, native worker programs, snapshot publication and failure isolation. Rejected joins, subqueries, foreign keys, sequences and transaction control. A duplicate key discarded all worker writes.

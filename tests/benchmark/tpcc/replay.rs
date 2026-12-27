@@ -1,6 +1,6 @@
 mod canonical;
 use oracle_rust::{
-    sql::{exec_stmt, lexer::Lexer, parser::Parser, run_sql_with},
+    sql::{batch::Batch, exec_stmt, lexer::Lexer, parser::Parser, run_sql_with},
     store::Store,
 };
 use std::{fs, time::Instant};
@@ -30,18 +30,28 @@ fn main() {
     assert_eq!(sql.len(), 4851, "statement count mismatch");
     let mut outputs = Vec::with_capacity(sql.len());
     let prepare_start = Instant::now();
+    let workers = mode
+        .strip_prefix("batch-")
+        .map(|n| n.parse::<usize>().unwrap());
     let parsed = match mode.as_str() {
         "text" => None,
-        "parsed" => Some(
+        _ if mode == "parsed" || workers.is_some() => Some(
             sql.iter()
                 .map(|s| Parser::new(Lexer::new(s).tokens()).parse())
                 .collect::<Vec<_>>(),
         ),
         _ => panic!("expected text or parsed"),
     };
+    let batch = workers.map(|n| {
+        let plan = Batch::prepare(&mut store, parsed.as_ref().unwrap(), n).unwrap();
+        assert_eq!(plan.workers(), n);
+        plan
+    });
     let prepare = prepare_start.elapsed();
     let start = Instant::now();
-    if let Some(statements) = parsed.as_ref() {
+    if let Some(plan) = batch {
+        outputs = plan.execute().unwrap();
+    } else if let Some(statements) = parsed.as_ref() {
         for stmt in statements {
             outputs.push(exec_stmt(stmt, &mut store));
         }

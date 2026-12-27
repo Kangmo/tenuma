@@ -22,7 +22,7 @@ grep '600/600 succeeded' driver.log >/dev/null
 test "$(wc -l < requests)" = 600
 test "$(wc -l < reads.expected)" = 2551
 test "$(wc -l < workload.sql)" = 4851
-for mode in text parsed; do
+for mode in text parsed batch-1 batch-2 batch-4; do
     timeout 30 ./replay "$mode"
 done
 for file in reads.expected final.expected workload.sql; do

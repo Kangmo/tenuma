@@ -763,3 +763,6 @@ Traced exec_stmt → execute_select → select_rows → direct::scan → emitter
 
 ## M39b
 Verified profile generation, per-process output names, atomic training counters, llvm-profdata merge, Clang optimizer and LLVM plugin log. Timed executable excludes instrumentation. The same negative controls and ASan/UBSan runs passed.
+
+## M39c
+Checked the binding whitelist, disjoint source grouping, bounded scoped thread creation, executable lifetimes and ordered output slots. Workers compile one native chain each and invoke existing native statement sites. Shared Arcs are immutable. Writes target private table versions. All workers finish before any table is exposed and the outer transaction can still roll back. A batch is a closed SQL stream. Applications with results feeding later requests must form separate batches. Unproven dependencies fail before launch.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 # One log with an odd number of paired rounds.
-for name in c-scan-{1,2,4} c-indexed-{1,2,4} sql-text sql-parsed; do
+for name in c-scan-{1,2,4} c-indexed-{1,2,4} sql-text sql-parsed sql-batch-{1,2,4}; do
     printf '%-14s' "$name"
     for field in prepare_ns elapsed_ns ops_s; do
         awk -v mode="$name" -v field="$field" '$1==mode {for(i=2;i<=NF;i++){

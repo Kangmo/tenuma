@@ -216,3 +216,20 @@ the commands. Address and undefined-behavior instrumentation ran separately.
 The one-worker indexed loop took 0.412 ms after 0.028 ms of preparation.
 Pre-parsed SQL took 27.424 ms after 19.467 ms of parsing. Every repetition
 passed the same output checks. SQL and C both ran with CPU affinity.
+
+### Atomic parallel SQL batches
+
+The Rust library exposes `sql::batch::Batch::prepare(&mut store, &statements, workers)`
+and `execute()`. This is an opt-in plan for a closed sequence of independent
+single-table statements. It operates on one resident store and commits no
+outer transaction. It rejects unproven dependencies before launching. Each
+worker runs native SQL in order for its tables. Private table versions are
+published together after success. No database is replicated per worker.
+
+The first 11 paired runs gave 13,325 / 21,076 / 25,071 operations/s for
+1 / 2 / 4 SQL workers. Indexed Clang achieved 1,341,937 / 1,204,401 / 936,907
+in those rounds. Timing includes scoped SQL thread startup, result strings
+and atomic publication. The C worker timer excludes thread creation. SQL
+receives a recorded statement sequence. The direct C implementation derives
+its own order IDs and line amounts during execution. This measures execution
+of known SQL, without application round trips or dynamic SQL construction.

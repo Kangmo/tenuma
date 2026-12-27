@@ -1,0 +1,76 @@
+use oracle_rust::{
+    sql::{ast::Statement, batch::Batch, lexer::Lexer, parser::Parser, run_sql_with},
+    store::Store,
+};
+
+fn parse(sql: &str) -> Statement {
+    Parser::new(Lexer::new(sql).tokens()).parse()
+}
+
+fn database() -> Store {
+    let mut store = Store::memory();
+    for name in ["a", "b", "c", "d"] {
+        for sql in [
+            format!("create table {name}(id int primary key, v int)"),
+            format!("insert into {name} values (1,20)"),
+        ] {
+            assert!(!run_sql_with(&sql, &mut store).contains("ORA-"));
+        }
+    }
+    store
+}
+
+#[test]
+fn concurrent_workers_keep_statement_order_and_snapshot_boundaries() {
+    let sql = [
+        "update a set v=v+1 where id=1",
+        "insert into b values(2,17)",
+        "select v from a where id=1",
+        "select count(*) from b where v>0",
+        "update c set v=v-3 where id=1",
+        "select v from c where id=1",
+        "select v from d where id=1",
+        "update a set v=v+2 where id=1",
+        "select v from a where id=1",
+    ];
+    let statements = sql.map(parse);
+    let mut reference = database();
+    let expected = sql.map(|s| run_sql_with(s, &mut reference));
+    for workers in [1, 2, 4] {
+        let mut store = database();
+        store.begin();
+        let plan = Batch::prepare(&mut store, &statements, workers).unwrap();
+        assert_eq!(plan.workers(), workers);
+        assert_eq!(plan.execute().unwrap(), expected);
+        assert!(run_sql_with("select v from a", &mut store).contains("23."));
+        store.rollback().unwrap();
+        assert!(run_sql_with("select v from a", &mut store).contains("20."));
+    }
+}
+
+#[test]
+fn abort_discards_every_workers_changes_and_nonlocal_work_is_rejected() {
+    let mut store = database();
+    let statements = ["insert into a values(2,10)", "insert into b values(1,5)"].map(parse);
+    let err = Batch::prepare(&mut store, &statements, 2)
+        .unwrap()
+        .execute()
+        .unwrap_err();
+    assert!(err.contains("ORA-00001"), "{err}");
+    assert!(run_sql_with("select * from a", &mut store).starts_with("1 rows"));
+    for nonlocal in [
+        "commit",
+        "select s.nextval from a",
+        "select * from a join b on a.id=b.id",
+        "select v from a where id in (select id from b)",
+        "update b set v=(select v from a)",
+    ] {
+        assert!(
+            Batch::prepare(&mut store, &[parse(nonlocal)], 2).is_err(),
+            "{nonlocal}"
+        );
+    }
+    assert!(Batch::prepare(&mut store, &statements, 0).is_err());
+    run_sql_with("create table child(id int references a(id))", &mut store);
+    assert!(Batch::prepare(&mut store, &statements, 2).is_err());
+}

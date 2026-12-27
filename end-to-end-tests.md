@@ -28,3 +28,4 @@ The CLI has usage and startup, a local SQL session (line input, results/errors, 
 - [x] M38. Compare C scans and indexed access in one and multiple threads on a shared dataset. Check each read and final table, plus invalid input and sanitizer runs.
 - [x] M39a. Native resident projections and counts. Verify NULLs, independent parameters, schema rebinds, general native fallback, result equivalence and allocation reduction.
 - [x] M39b. Require a Clang optimization record. Train, verify and measure the same C reference under LLVM full LTO and PGO.
+- [x] M39c. Shared native SQL batches with 1/2/4 workers. Reject nonlocal statements, roll back on worker failure, retain table order, compare every output against the original driver.
