@@ -1780,3 +1780,10 @@ image. A missing stored cell exits without publishing the staged copy.
 Explicit inserts write within a vector sized from that same schema.
 Existing source matching, row constraints, statement finish and HA
 generation changes are unchanged. The independent SELECT issue is I23.
+
+Post-commit fdad8f6. Reindexed both trees and traced 35 entries.
+Verified the missing execution edge through the statement macro,
+the PL/SQL substitution route and the rollback-only HA response.
+Iterator collect and map edges attributed to template collection and
+shared mappings were Rust library methods. No additional I22 defect
+found. Capture 69 shows the live CLI, HA, test and recovery controls.
