@@ -1,9 +1,11 @@
 //! Atomic native batches for independent single-table statements.
 //! The exclusive borrow spans binding and publication. Each worker gets
 //! disjoint tables from the same version, with copy-on-write isolation.
+use super::mutation::Update;
 use super::{ast::Expr, exec_stmt, plsql::PlException, Statement, Store};
 use crate::jit_emitter::{operations, Context, Emitter, MachineCode};
-use std::thread;
+use crate::mlir::direct::Plan;
+use std::{collections::VecDeque, thread};
 
 const MAX_WORKERS: usize = 64;
 const NOT_LOCAL: &str = "ORA-02070: batch requires independent resident table operations";
@@ -73,6 +75,7 @@ struct Program;
 struct Frame<'a, 'b> {
     store: &'a mut Store,
     sql: &'b [Statement],
+    bindings: Bindings<'b>,
     replies: Vec<(usize, String)>,
     error: Option<String>,
 }
@@ -84,31 +87,75 @@ impl Context for Program {
 }
 operations!(Program, Frame);
 
-struct Worker {
+impl Frame<'_, '_> {
+    fn reply(&mut self, index: usize, output: String) -> crate::jit_emitter::Eval {
+        if output.starts_with("ORA-") {
+            self.error = Some(output);
+            return Ok(false);
+        }
+        self.replies.push((index, output));
+        Ok(true)
+    }
+}
+
+#[derive(Default)]
+struct Bindings<'a> {
+    reads: VecDeque<Plan<'a>>,
+    writes: VecDeque<Update<'a>>,
+}
+
+struct Worker<'a> {
+    bindings: Bindings<'a>,
     tables: Vec<usize>,
     code: MachineCode<Program>,
     count: usize,
 }
 
-impl Worker {
-    fn compile(groups: Vec<(usize, Vec<usize>)>) -> Result<Self, String> {
+impl<'a> Worker<'a> {
+    fn compile(
+        store: &Store,
+        sql: &'a [Statement],
+        groups: Vec<(usize, Vec<usize>)>,
+    ) -> Result<Self, String> {
         let mut emitter = Emitter::<Program>::new();
         let done = emitter.label();
+        let mut bindings = Bindings::default();
         let mut count = 0;
         let mut tables = Vec::new();
         for (table, indices) in groups {
             tables.push(table);
             count += indices.len();
             for index in indices {
-                emitter.call(done, move |frame: &mut Frame| {
-                    let output = exec_stmt(&frame.sql[index], frame.store);
-                    if output.starts_with("ORA-") {
-                        frame.error = Some(output);
-                        return Ok(false);
-                    }
-                    frame.replies.push((index, output));
-                    Ok(true)
-                });
+                let stmt = &sql[index];
+                if let Some(plan) = Plan::bind(stmt, store) {
+                    bindings.reads.push_back(plan);
+                    emitter.call(done, move |frame: &mut Frame| {
+                        let plan = frame.bindings.reads.pop_front().unwrap();
+                        let columns = plan.columns;
+                        let output = match plan.execute(frame.store) {
+                            Ok(rows) => crate::mlir::format_result(columns, &rows),
+                            Err(error) => error,
+                        };
+                        frame.reply(index, output)
+                    });
+                } else if let Statement::Update(name, set, condition) = stmt {
+                    bindings.writes.push_back(Update::bind(
+                        &store.db.tables[table],
+                        name,
+                        set,
+                        condition.as_ref(),
+                    ));
+                    emitter.call(done, move |frame: &mut Frame| {
+                        let update = frame.bindings.writes.pop_front().unwrap();
+                        let output = update.execute(frame.store);
+                        frame.reply(index, output)
+                    });
+                } else {
+                    emitter.call(done, move |frame: &mut Frame| {
+                        let output = exec_stmt(&frame.sql[index], frame.store);
+                        frame.reply(index, output)
+                    });
+                }
                 emitter.if_false(done);
             }
         }
@@ -116,12 +163,13 @@ impl Worker {
         let code = emitter.finish().map_err(|e| e.to_ora_string())?;
         Ok(Self {
             tables,
+            bindings,
             code,
             count,
         })
     }
 
-    fn run(&self, source: &Store, sql: &[Statement]) -> Result<Completed, String> {
+    fn run(&mut self, source: &Store, sql: &'a [Statement]) -> Result<Completed, String> {
         let mut workspace = Store::memory();
         workspace
             .db
@@ -129,6 +177,7 @@ impl Worker {
             .extend(self.tables.iter().map(|&i| source.db.tables[i].clone()));
         let mut frame = Frame {
             store: &mut workspace,
+            bindings: std::mem::take(&mut self.bindings),
             sql,
             replies: Vec::with_capacity(self.count),
             error: None,
@@ -158,7 +207,7 @@ struct Completed {
 pub struct Batch<'a> {
     store: &'a mut Store,
     sql: &'a [Statement],
-    workers: Vec<Worker>,
+    workers: Vec<Worker<'a>>,
 }
 
 impl<'a> Batch<'a> {
@@ -215,7 +264,7 @@ impl<'a> Batch<'a> {
         }
         let workers = lanes
             .into_iter()
-            .map(|(_, groups)| Worker::compile(groups))
+            .map(|(_, groups)| Worker::compile(store, sql, groups))
             .collect::<Result<_, _>>()?;
         Ok(Self {
             store,
@@ -228,21 +277,30 @@ impl<'a> Batch<'a> {
         self.workers.len()
     }
 
+    /// Number of direct projection/count and UPDATE sites bound before execution.
+    pub fn prebound_statements(&self) -> usize {
+        self.workers
+            .iter()
+            .map(|w| w.bindings.reads.len() + w.bindings.writes.len())
+            .sum()
+    }
+
     /// Publish only after every worker has succeeded. On error, dropping
     /// the private table versions leaves the caller's snapshot untouched.
-    pub fn execute(self) -> Result<Vec<String>, String> {
+    pub fn execute(mut self) -> Result<Vec<String>, String> {
         let source = &*self.store;
         let sql = self.sql;
         let completed = thread::scope(|scope| {
             let mut jobs = Vec::new();
-            for worker in self.workers.iter().skip(1) {
+            let (first, rest) = self.workers.split_first_mut().unwrap();
+            for worker in rest {
                 jobs.push(
                     thread::Builder::new()
                         .spawn_scoped(scope, move || worker.run(source, sql))
                         .map_err(|e| e.to_string())?,
                 );
             }
-            let mut outputs = vec![self.workers[0].run(source, sql)?];
+            let mut outputs = vec![first.run(source, sql)?];
             for job in jobs {
                 outputs.push(job.join().map_err(|_| "ORA-00600: batch worker failed")??);
             }

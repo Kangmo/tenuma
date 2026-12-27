@@ -158,28 +158,64 @@ pub(super) fn update(
     assignments: &[(String, Expr)],
     condition: Option<&Expr>,
 ) -> String {
-    let hits = store.candidates(name, condition);
     let Some(target) = store.db.table(name) else {
         return format!("ORA-00942: table or view does not exist ({name})");
     };
-    let mut positions = crate::store::positions(target.rows.len(), hits.as_deref());
-    let mut frame = Frame::new(store, target, &mut positions);
-    frame.predicate = condition.map(PreparedExpr::new);
-    frame.assignments = assignments
-        .iter()
-        .filter_map(|(name, expr)| Some((col_index(target, name)?, PreparedExpr::new(expr))))
-        .collect();
-    if let Err(e) = frame.execute(Kind::Update) {
-        return e;
+    Update::bind(target, name, assignments, condition).execute(store)
+}
+
+pub(super) struct Update<'a> {
+    name: &'a str,
+    condition: Option<&'a Expr>,
+    predicate: Option<PreparedExpr>,
+    assignments: Vec<(usize, PreparedExpr)>,
+}
+
+impl<'a> Update<'a> {
+    pub(super) fn bind(
+        target: &Table,
+        name: &'a str,
+        assignments: &[(String, Expr)],
+        condition: Option<&'a Expr>,
+    ) -> Self {
+        let assignments = assignments
+            .iter()
+            .filter_map(|(name, expr)| Some((col_index(target, name)?, PreparedExpr::new(expr))))
+            .collect();
+        Self {
+            name,
+            condition,
+            predicate: condition.map(PreparedExpr::new),
+            assignments,
+        }
     }
-    let count = frame.changed.len();
-    if count > 0 {
-        store.replace_rows(name, frame.changed);
+    pub(super) fn execute(self, store: &mut Store) -> String {
+        let Self {
+            name,
+            condition,
+            predicate,
+            assignments,
+        } = self;
+        let hits = store.candidates(name, condition);
+        let Some(target) = store.db.table(name) else {
+            return format!("ORA-00942: table or view does not exist ({name})");
+        };
+        let mut positions = crate::store::positions(target.rows.len(), hits.as_deref());
+        let mut frame = Frame::new(store, target, &mut positions);
+        frame.predicate = predicate;
+        frame.assignments = assignments;
+        if let Err(e) = frame.execute(Kind::Update) {
+            return e;
+        }
+        let count = frame.changed.len();
+        if count > 0 {
+            store.replace_rows(name, frame.changed);
+        }
+        if let Err(e) = store.finish_statement() {
+            return storage_error(e);
+        }
+        format!("{count} row{} updated", if count == 1 { "" } else { "s" })
     }
-    if let Err(e) = store.finish_statement() {
-        return storage_error(e);
-    }
-    format!("{count} row{} updated", if count == 1 { "" } else { "s" })
 }
 
 pub(super) fn delete(store: &mut Store, name: &str, condition: Option<&Expr>) -> String {

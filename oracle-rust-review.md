@@ -766,3 +766,6 @@ Verified profile generation, per-process output names, atomic training counters,
 
 ## M39c
 Checked the binding whitelist, disjoint source grouping, bounded scoped thread creation, executable lifetimes and ordered output slots. Workers compile one native chain each and invoke existing native statement sites. Shared Arcs are immutable. Writes target private table versions. All workers finish before any table is exposed and the outer transaction can still roll back. A batch is a closed SQL stream. Applications with results feeding later requests must form separate batches. Unproven dependencies fail before launch.
+
+## M39d
+Moved the one-statement projection and update binders into shared Plan and Update code. Read slots are valid for the lifetime of the exclusive store borrow. No DDL is allowed between binding and use. Emission appends one binding per specialized call. The generated call removes exactly one binding from its typed queue. Control exits immediately on any error. Index lookup and mutation validation still use the current table at execution time. Checked paths through select_rows, mutation::update, Worker::compile, Worker::run, native leaf errors and result assembly.

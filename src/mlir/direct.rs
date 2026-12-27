@@ -78,67 +78,142 @@ fn compile(width: usize) -> Result<MachineCode<Direct>, PlException> {
     code.finish()
 }
 
-/// None requests ordinary native planning. A publication or runtime error
-/// in a selected plan is returned to the caller, never retried as another plan.
-pub(super) fn scan(
-    store: &mut Store,
-    name: &str,
-    expressions: &[Expr],
-    condition: &Expr,
-) -> Option<Result<Vec<Vec<Value>>, String>> {
-    if name.eq_ignore_ascii_case("DUAL")
-        || expressions.is_empty()
-        || expressions.len() > MAX_COLUMNS
-    {
-        return None;
-    }
-    // Numeric lowering excludes subqueries and volatile expressions. The
-    // prepared predicate still uses typed code for NULL and mixed-type rows.
-    crate::codegen::codegen_type(condition)?;
-    let table = store.db.table(name)?;
-    let schema = RowCtx::new(&table.cols, &[], &[]);
-    let mut slots = [0; MAX_COLUMNS];
-    let count = matches!(expressions, [Expr::Call {name,args,distinct:false}]
-        if sqlmod::is_count_star(name,args));
-    let width = if count { 0 } else { expressions.len() };
-    for (slot, expression) in slots.iter_mut().zip(&expressions[..width]) {
-        let Expr::Col(column) = expression else {
+pub(crate) struct Plan<'a> {
+    name: &'a str,
+    pub(crate) columns: &'a [String],
+    condition: &'a Expr,
+    slots: [usize; MAX_COLUMNS],
+    width: usize,
+    predicate: PreparedExpr,
+}
+
+impl<'a> Plan<'a> {
+    pub(crate) fn bind(stmt: &'a Statement, store: &Store) -> Option<Self> {
+        let Statement::Select {
+            tables,
+            joins,
+            cols,
+            select_exprs: expressions,
+            where_expr: Some(condition),
+            group_by,
+            having,
+            order,
+            limit,
+            distinct,
+            for_update,
+            derived,
+            offset,
+            grouping_sets,
+            sample,
+            connect_by,
+            connect_start,
+            pivot,
+            model_rules,
+            ..
+        } = stmt
+        else {
             return None;
         };
-        if column.eq_ignore_ascii_case("ROWNUM") {
+        let [name] = tables.as_slice() else {
+            return None;
+        };
+        if !joins.is_empty()
+            || !derived.is_empty()
+            || !group_by.is_empty()
+            || !grouping_sets.is_empty()
+            || having.is_some()
+            || !order.is_empty()
+            || limit.is_some()
+            || offset.is_some()
+            || *distinct
+            || *for_update
+            || sample.is_some()
+            || connect_by.is_some()
+            || connect_start.is_some()
+            || pivot.is_some()
+            || !model_rules.is_empty()
+            || cols.len() != expressions.len()
+            || cols.iter().any(|c| c == "*" || c.ends_with(".*"))
+        {
             return None;
         }
-        *slot = schema.slot(column)?;
+        if name.eq_ignore_ascii_case("DUAL")
+            || expressions.is_empty()
+            || expressions.len() > MAX_COLUMNS
+        {
+            return None;
+        }
+        // Numeric lowering excludes subqueries and volatile expressions. The
+        // prepared predicate still uses typed code for NULL and mixed-type rows.
+        crate::codegen::codegen_type(condition)?;
+        let table = store.db.table(name)?;
+        let schema = RowCtx::new(&table.cols, &[], &[]);
+        let mut slots = [0; MAX_COLUMNS];
+        let count = matches!(expressions.as_slice(), [Expr::Call {name,args,distinct:false}]
+        if sqlmod::is_count_star(name,args));
+        let width = if count { 0 } else { expressions.len() };
+        for (slot, expression) in slots.iter_mut().zip(&expressions[..width]) {
+            let Expr::Col(column) = expression else {
+                return None;
+            };
+            if column.eq_ignore_ascii_case("ROWNUM") {
+                return None;
+            }
+            *slot = schema.slot(column)?;
+        }
+
+        Some(Self {
+            name,
+            columns: cols,
+            condition,
+            slots,
+            width,
+            predicate: PreparedExpr::new(condition),
+        })
     }
-    let code = match SITES[width].get_or_init(|| compile(width)) {
-        Ok(code) => code,
-        Err(error) => return Some(Err(error.to_ora_string())),
-    };
-    let hits = store.candidates(name, Some(condition));
-    let table = store.db.table(name)?;
-    let mut positions = crate::store::positions(table.rows.len(), hits.as_deref());
-    let mut frame = Frame {
-        table,
-        positions: &mut positions,
-        predicate: PreparedExpr::new(condition),
-        slots,
-        position: 0,
-        output: Vec::new(),
-        count: 0,
-        error: None,
-    };
-    code.run(&mut frame);
-    if sqlmod::native::tracing() {
-        eprintln!(
-            "sql-native: resident bytes={} width={width}",
-            code.byte_count
-        );
+
+    pub(crate) fn execute(self, store: &mut Store) -> Result<Vec<Vec<Value>>, String> {
+        let Self {
+            name,
+            condition,
+            slots,
+            width,
+            predicate,
+            ..
+        } = self;
+        let code = match SITES[width].get_or_init(|| compile(width)) {
+            Ok(code) => code,
+            Err(error) => return Err(error.to_ora_string()),
+        };
+        let hits = store.candidates(name, Some(condition));
+        let table = store
+            .db
+            .table(name)
+            .ok_or("ORA-00942: bound table missing")?;
+        let mut positions = crate::store::positions(table.rows.len(), hits.as_deref());
+        let mut frame = Frame {
+            table,
+            positions: &mut positions,
+            predicate,
+            slots,
+            position: 0,
+            output: Vec::new(),
+            count: 0,
+            error: None,
+        };
+        code.run(&mut frame);
+        if sqlmod::native::tracing() {
+            eprintln!(
+                "sql-native: resident bytes={} width={width}",
+                code.byte_count
+            );
+        }
+        if let Some(error) = frame.error {
+            return Err(error.to_ora_string());
+        }
+        if width == 0 {
+            frame.output.push(vec![Value::Int(frame.count)]);
+        }
+        Ok(frame.output)
     }
-    if let Some(error) = frame.error {
-        return Some(Err(error.to_ora_string()));
-    }
-    if count {
-        frame.output.push(vec![Value::Int(frame.count)]);
-    }
-    Some(Ok(frame.output))
 }

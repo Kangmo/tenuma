@@ -28,3 +28,5 @@
 - M39b reviewed Clang profile flow and compiler logs. Timed and sanitizer binaries remain separate.
 - d757cdb post-commit. The same checked C source flows through both training modes and the profile-use link. Verified Clang 21's O3 znver2 full LTO invocation in compiler.log. The reviewed execution graph is unchanged from 5bf7712.
 - M39c reviewed local expression proof, native worker programs, snapshot publication and failure isolation. Rejected joins, subqueries, foreign keys, sequences and transaction control. A duplicate key discarded all worker writes.
+- 23f3077 post-commit. Indexed src, traced Batch::execute and checked its scoped closures by hand. The graph resolves std::thread::scope to an unrelated Builder::scope by name. The execution path uses std only. No worker outlives the borrow.
+- M39d reviewed shared binders, generated site ordering, remaining general sites and register/frame lifetime. Independent literal, update visibility, nullable and empty result tests passed.

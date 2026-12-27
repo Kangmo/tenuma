@@ -233,3 +233,10 @@ and atomic publication. The C worker timer excludes thread creation. SQL
 receives a recorded statement sequence. The direct C implementation derives
 its own order IDs and line amounts during execution. This measures execution
 of known SQL, without application round trips or dynamic SQL construction.
+
+After binding the 2,300 direct reads and 1,800 updates before launch, the
+same 11-round experiment gave 23,486 / 25,645 / 27,219 SQL operations/s.
+The four-worker median execution time fell to 22.043 ms. Median preparation
+rose to 33.205 ms, so this optimization alone did not improve total latency
+for a one-off four-worker batch. Clang indexed C in these rounds reached
+1,411,492 / 1,258,994 / 917,361 operations/s.

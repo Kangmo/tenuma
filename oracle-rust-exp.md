@@ -309,3 +309,6 @@ No unversioned ld.lld command was installed. The Clang driver selected the match
 
 ## M39c
 A parallel batch starts slower than pre-parsed autocommit on one core. Transaction isolation copies modified tables on first write, and workers still pay per-statement compilation costs. Compare the same atomic mode at each worker count. Report preparation and execution independently.
+
+## M39d
+Extracting the projection binder changed the expression parameter from a slice to a borrowed vector. Rust rejected direct slice pattern matching with E0529. Use as_slice before checking the aggregate shape. The full debug suite passed after that change.

@@ -74,3 +74,24 @@ fn abort_discards_every_workers_changes_and_nonlocal_work_is_rejected() {
     run_sql_with("create table child(id int references a(id))", &mut store);
     assert!(Batch::prepare(&mut store, &statements, 2).is_err());
 }
+
+#[test]
+fn prebound_programs_read_current_rows_and_keep_private_parameters() {
+    let mut store = database();
+    let sql = [
+        "select v from a where id=1",
+        "update a set v=v+2 where id=1",
+        "select v from a where id=1",
+        "update a set v=v-7 where id=1",
+        "select count(*) as n from a where v>17",
+        "select v+1 from a where id=1",
+        "select v from b where id=2",
+        "select v from b where id=1 order by v",
+    ];
+    let mut reference = database();
+    let expected = sql.map(|q| run_sql_with(q, &mut reference));
+    let stmts = sql.map(parse);
+    let batch = Batch::prepare(&mut store, &stmts, 2).unwrap();
+    assert_eq!(batch.prebound_statements(), 6);
+    assert_eq!(batch.execute().unwrap(), expected);
+}
