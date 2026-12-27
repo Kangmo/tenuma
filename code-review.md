@@ -22,3 +22,5 @@
 - M37 reviewed. Replay rejects truncated SQL, missing reads and incorrect payment increments. No product code changes.
 - fb388e4 post-commit. Indexed tests/benchmark and checked both qualified main functions, file generation and replay boundaries. The C reader must validate the fixed shape and key order before using array indexes.
 - M38 reviewed worker synchronization, transaction equivalence, row offsets, integer limits, typed projection storage and negative controls. Both implementations passed ASan and UBSan.
+- 5bf7712 post-commit. Indexed benchmark sources and traced execute → all five operations → lookup, projection and order access. pthread_create invokes execute via its function pointer. No further defects found in the fixed fixture.
+- M39a reviewed specialized loop eligibility, projection width, slot rebinding, empty counts, mixed rows and native failure handling. The release and debug gates both passed, including 102 default tests and an additional release placement test.

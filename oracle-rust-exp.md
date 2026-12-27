@@ -300,3 +300,6 @@ Formatted numeric outputs and stored integers can differ in representation. Norm
 
 ## M38
 Four workers trailed one for indexed C. Dense lookups shortened the 600-operation run to under a millisecond, leaving worker coordination and the dependency chain on its critical path. Report 1/2/4 worker rates separately and focus on eliminating per-statement work in SQL.
+
+## M39a
+Point lookups had a hash probe yet cloned column metadata and operator trees. Bind projected offsets anew for each call and cache code by projection width. Keep numeric conversion identical to the previous standalone column kernel, including mixed values and NULL. Check schema changes explicitly.

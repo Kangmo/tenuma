@@ -14,6 +14,7 @@
 pub mod expr;
 mod join;
 mod resident;
+mod direct;
 mod filter;
 mod compound;
 
@@ -522,6 +523,19 @@ pub fn select_rows(store: &mut Store, stmt: &Statement) -> Result<(Vec<String>, 
     match stmt {
         Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived, offset, fetch_with_ties, grouping_sets, fetch_percent, sample, connect_by, connect_start, connect_nocycle, pivot, model_rules } => {
             let _ = for_update; // parsed; row locking is out of scope for the clone
+            if let ([name], Some(condition)) = (tables.as_slice(), where_expr.as_ref()) {
+                if joins.is_empty() && derived.is_empty() && group_by.is_empty()
+                    && grouping_sets.is_empty() && having.is_none() && order.is_empty()
+                    && limit.is_none() && offset.is_none() && !distinct && !for_update
+                    && sample.is_none() && connect_by.is_none() && connect_start.is_none()
+                    && pivot.is_none() && model_rules.is_empty() && cols.len() == select_exprs.len()
+                    && !cols.iter().any(|c| c == "*" || c.ends_with(".*"))
+                {
+                    if let Some(rows) = direct::scan(store, name, select_exprs, condition) {
+                        return rows.map(|rows| (cols.clone(), rows));
+                    }
+                }
+            }
             // Materialize derived tables / CTEs in definition order, then run
             // the query; materialized tables are removed on every exit path.
             let mut materialized: Vec<String> = Vec::new();

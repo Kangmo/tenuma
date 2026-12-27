@@ -71,3 +71,31 @@ fn window_and_prior_read_compiled_input_slots() {
     );
     assert!(trace.contains("sql-native: inputs=1"), "{trace}");
 }
+
+#[test]
+fn resident_machine_loop_rebinds_columns_and_literals() {
+    let (out, trace) = execute(include_str!("fixtures/resident-point.sql"));
+    assert!(out.contains("50.000000000000000 | test"), "{out}");
+    assert!(out.contains("NULL | NULL"), "{out}");
+    assert!(
+        out.contains("LOW\n1\n") && out.contains("LOW\n0\n"),
+        "{out}"
+    );
+    assert_eq!(
+        trace.matches("sql-native: resident bytes=").count(),
+        4,
+        "{trace}"
+    );
+    let (out, trace) = execute(
+        "create table t(a int, b int)\ninsert into t values (1,2)\n\
+         select a from t where b=2\ndrop table t\ncreate table t(b int, a int)\n\
+         insert into t values (2,3)\nselect a from t where b=2\n\
+         select a+1 from t where b=2\n",
+    );
+    assert!(
+        out.contains("A\n1.") && out.contains("A\n3.") && out.contains("\n4."),
+        "{out}"
+    );
+    assert_eq!(trace.matches("sql-native: resident bytes=").count(), 2);
+    assert!(trace.contains("sql-native: pipeline"));
+}

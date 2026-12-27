@@ -757,3 +757,6 @@ Reviewed export → private driver → trace → canonical cells and replay → 
 
 ## M38
 Checked load → shape and key checks → schedule → five phases → result comparison. Each NewOrder waits only on earlier producers using release/acquire. Each later writer owns its district, except the protected warehouse sum. Scans test immutable keys before reading mutable carrier cells. The fixed five-line grouping is validated during load. Append slots, per-request read capacities, integer bounds and queue sizes cover the fixed fixture. Input text remains owned for the lifetime of the process. This is a local benchmark with trusted generated files, no network input.
+
+## M39a
+Traced exec_stmt → execute_select → select_rows → direct::scan → emitter → prepared numeric or typed predicate → slot projection → format_result. Only single-source numeric-lowerable conditions qualify. No subqueries, side effects or ambiguous join owners. COUNT(*) has a dedicated site and emits one row on zero hits. The unrolled column calls have bounds-checked loads with NULL for missing cells. The local frame owns the per-call slots and retains the source while the code runs. Width is checked before selecting one of 17 cache entries. Publication and leaf errors are surfaced without replay. Complex shapes continue through the general native pipeline.

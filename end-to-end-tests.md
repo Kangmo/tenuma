@@ -26,3 +26,5 @@ The CLI has usage and startup, a local SQL session (line input, results/errors, 
 - [x] M36. Standalone same-host benchmark control. Reject a changed result cell or missing output, then check five verified paired rounds.
 - [x] M37. Seed export and full JIT replay. Reject changed reads, rows, updates or missing operations.
 - [x] M38. Compare C scans and indexed access in one and multiple threads on a shared dataset. Check each read and final table, plus invalid input and sanitizer runs.
+- [x] M39a. Native resident projections and counts. Verify NULLs, independent parameters, schema rebinds, general native fallback, result equivalence and allocation reduction.
+- [x] M39b. Require a Clang optimization record. Train, verify and measure the same C reference under LLVM full LTO and PGO.

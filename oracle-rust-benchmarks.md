@@ -183,3 +183,15 @@ Use the same frozen directory and set REPLAY to a newly linked replay
 executable in that directory when comparing another engine revision.
 The checker rejects incomplete traces, wrong updates, invalid district keys
 and invalid worker counts. A one-cent payment perturbation changes final state.
+
+### Resident native loop
+
+In 11 alternating old/new pairs on CPU 2 against exactly the same frozen
+workload, median SQL text throughput rose from 10,966 to 14,721 operations/s
+(+34.2%). Pre-parsed SQL rose from 14,549 to 22,404 (+54.0%). The original
+unmodified TPC-C driver in seven pairs rose from 11,459 to 15,504 (+35.3%).
+The sum of five analytical query medians changed from 7.699 to 7.856 ms
+(+2.0% elapsed). The change targets short filtered queries. All five
+analytical outputs and nine final tables matched the original byte for byte.
+The 2,000 NewOrder reads fell from 345,045 to 123,038 allocations and from
+33,676,851 to 7,772,560 allocated bytes in the instrumented driver.
