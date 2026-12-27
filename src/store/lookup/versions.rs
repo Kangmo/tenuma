@@ -79,3 +79,29 @@ fn outside_versions_keep_snapshot_and_weak_semantics() {
         Value::Int(77)
     ));
 }
+
+#[test]
+fn cached_probes_create_tokens_only_for_new_versions() {
+    let mut store = fixture();
+    PROBE_TOKENS.with(|n| n.set(0));
+    for _ in 0..64 {
+        assert!(store.distinct_numeric_column("t", 0));
+    }
+    assert_eq!(PROBE_TOKENS.with(|n| n.get()), 1);
+    assert_eq!(Arc::weak_count(store.db.version("t").unwrap()), 1);
+    store.begin();
+    store.db.table_mut("t").unwrap().rows[1][0] = Value::Int(0);
+    for _ in 0..8 {
+        assert!(!store.distinct_numeric_column("t", 0));
+    }
+    assert_eq!(PROBE_TOKENS.with(|n| n.get()), 2);
+    assert_eq!(store.lookups.0.len(), 2);
+    store.rollback().unwrap();
+    assert!(store.distinct_numeric_column("t", 0));
+    assert_eq!(store.lookups.0.len(), 1, "stale snapshot retained");
+    assert_eq!(PROBE_TOKENS.with(|n| n.get()), 2);
+    assert!(store.distinct_numeric_column("t", 1));
+    assert_eq!(PROBE_TOKENS.with(|n| n.get()), 3);
+    assert!(!store.distinct_numeric_column("t", 17));
+    assert_eq!(PROBE_TOKENS.with(|n| n.get()), 3, "failed build");
+}

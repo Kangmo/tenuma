@@ -11,6 +11,11 @@ mod versions;
 use buckets::Buckets;
 use std::sync::{Arc, Weak};
 
+#[cfg(test)]
+thread_local! {
+    static PROBE_TOKENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 const MIN_ROWS: usize = 64;
 const MAX_INDEXES: usize = 8;
 
@@ -143,6 +148,12 @@ impl Probe {
 }
 
 impl Lookups {
+    /// A batch worker visits all statements for one table consecutively.
+    /// Reuse the directory, but release the finished group's index data.
+    pub(crate) fn finish_group(&mut self) {
+        self.0.clear();
+    }
+
     // Release our own weak tokens before Arc::make_mut. Otherwise even
     // an exclusive write moves the table into a new allocation. External
     // readers and tokens must still trigger normal copy-on-write behavior.
@@ -197,11 +208,22 @@ impl Lookups {
         if table.rows.len() < MIN_ROWS {
             return None;
         }
-        let version = Arc::downgrade(table);
+        // The live Arc pins its address. A retained Weak also prevents
+        // address reuse after a version expires. Comparing the two pointers
+        // needs no temporary reference-count update on a hit.
+        let version = Arc::as_ptr(table);
         let indexes = &mut self.0;
-        indexes.retain(|index| index.version.strong_count() != 0);
+        // A sole token for the borrowed table is necessarily live. Keep
+        // eager cleanup for mixed caches and for a change of version.
+        if indexes.len() > 1
+            || indexes
+                .first()
+                .is_some_and(|i| i.version.as_ptr() != version)
+        {
+            indexes.retain(|index| index.version.strong_count() != 0);
+        }
         let position = indexes.iter().position(|i| {
-            i.version.ptr_eq(&version)
+            i.version.as_ptr() == version
                 && i.column == column
                 && i.grid
                     .as_ref()
@@ -215,9 +237,11 @@ impl Lookups {
                     Some((grid, buckets)) => (Some(grid), buckets),
                     None => (None, Buckets::build(&table.rows, column)?),
                 };
+            #[cfg(test)]
+            PROBE_TOKENS.with(|n| n.set(n.get() + 1));
             let new = Index {
                 grid,
-                version,
+                version: Arc::downgrade(table),
                 packed: None,
                 column,
                 buckets,

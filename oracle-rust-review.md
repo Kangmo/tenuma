@@ -1315,3 +1315,25 @@ cell after the barrier. The main thread joins before output. No later
 operation reads that cell. Kept order-chain acquire/release unchanged.
 The worker check fails on the old binary. Every count through 16 passed
 on both seeds, including a separate single-CPU oversubscription run.
+
+## M39ab3a — Version checks and worker-local index retention
+
+- Checked Batch::compile, Worker::compile and run, the native call and
+  error exits, Batch::execute_into, replies, Partition::take and Drop.
+  One table maps to exactly one queue. The transition consumes neither
+  a binding nor a reply ordinal. A failed statement exits before the next
+  group. Earlier changes can still be reversed because the undo entries
+  own their data. Only private indexes are cleared. Their candidates
+  cannot outlive the mutable borrow held by the statement.
+- Checked lookup_index through probe, packed_values and the distinctness
+  proof. Both pointers denote sized Table values. The Arc borrow keeps
+  one allocation live. An expired Weak still reserves its allocation and
+  cannot spuriously match another table. An empty token after an interrupted
+  edit cannot equal a real Table address. A sole live match is safe to
+  skip during expiry cleanup. Multiple indexes retain the full sweep.
+  Column, grid, density bounds, candidate order, residuals, FIFO capacity,
+  and failed build fallback are unchanged.
+- Checked append_rows, replace_rows, detach, refresh, the external snapshot
+  path and aborted partitions. No change to key validation, copy on write
+  or publication. The test counter is thread-local and absent from normal
+  builds. No new unsafe code or byte arithmetic.

@@ -225,3 +225,25 @@ I3 and the reload portion of I5 concern the legacy JSON path. The HA service per
   that effect from the callback and output writer in M39ab3. UPDATE
   recovered on both masks without changing its algorithm. The cause
   of the earlier UPDATE regression is unproven.
+
+### M39ab3a retest of I16
+
+Repeat the 1,024-row prepared update against the b1c292d cost binary
+with 30 balanced pairs on CPU 2 and CPU 44. It took 1.68% and 1.46%
+longer. Both direct projections improved. The update scans the entire
+table without an equality probe. Isolate validation and binding cleanup
+from code placement before attributing the change. Resolved no.
+
+## I17 — Materialized numeric formatting time (M39ab3a)
+
+- Reproduce by alternating the unmetered costs.sh rows binaries from
+  b1c292d and M39ab3a, 30 pairs each on CPU 2 and CPU 44. Compare the
+  format phase at size 1,024. Time increased 20.41% and 21.15%.
+- Root cause open. This phase calls format_result on existing rows.
+  Neither changed index code nor group transitions run in this phase.
+  The two binaries have matching instruction mnemonics and lengths for
+  format_bounded and write_field<String> at different addresses.
+- Proposed solution. Isolate the unlimited writer and numeric conversion,
+  control instruction placement, and check allocation counts alongside
+  both the standalone formatter and actual prepared execution.
+- Resolved no.

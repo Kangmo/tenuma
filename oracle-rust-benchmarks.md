@@ -1896,3 +1896,107 @@ ratios of independent medians.
 | B | 2 | 44 | 1,025,220 | 1,067,357 | +1.57% | -0.82% | 17.428 | 2.397 | 250,279 |
 | B | 4 | 2 | 710,065 | 718,880 | +1.27% | -2.22% | 13.326 | 1.512 | 396,744 |
 | B | 4 | 44 | 920,430 | 937,960 | +2.76% | -0.96% | 12.576 | 1.446 | 414,822 |
+
+## Worker-local index lifetime, 2026-12-27
+
+M39ab3a compares prepared SQL from 4110426 with the same release build
+after the version check and group lifetime changes. Indexed and scan C
+both use the retained 257a9c2 Clang build. All 720 fresh processes checked
+the same two initial databases, 600 mixed requests each, the read results
+and the nine final tables. SQL also checked every formatted reply.
+CPU indicates the first logical CPU of a contiguous mask the width of the
+worker count. Both placements are on the same physical NUMA node.
+
+The unit is mixed requests/s on the adapted volatile workload. The
+execution interval includes worker creation and join. SQL binding and
+native code publication end before execution. SQL execution includes
+lazy indexes, undo and text formatting. C validates the layout and
+prepares its schedule and initial order directory before execution,
+writes typed results and has no SQL transaction manager. Neither clock
+measures replicated commits or official tpmC. The paired change is
+the median of 15 per-pair changes, independent of the displayed marginal
+medians. The last column divides indexed C by current prepared SQL.
+
+| Seed | Workers | CPU | Previous SQL | Current SQL | Change | Wins | Prepare ms | Execute ms | Scan C | Indexed C | Ratio |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 166,228 | 170,062 | +2.07% | 13/15 | 24.099 | 3.528 | 222,559 | 1,175,153 | 6.91× |
+| A | 1 | 44 | 166,480 | 170,273 | +2.37% | 14/15 | 24.063 | 3.524 | 223,314 | 1,194,489 | 7.02× |
+| A | 2 | 2 | 251,519 | 256,989 | +2.07% | 13/15 | 17.421 | 2.335 | 313,911 | 1,040,691 | 4.05× |
+| A | 2 | 44 | 253,560 | 257,282 | +0.93% | 13/15 | 17.252 | 2.332 | 312,634 | 1,039,643 | 4.04× |
+| A | 4 | 2 | 404,918 | 400,169 | -0.67% | 6/15 | 13.081 | 1.499 | 285,766 | 716,314 | 1.79× |
+| A | 4 | 44 | 406,286 | 413,381 | +1.67% | 10/15 | 12.368 | 1.451 | 339,404 | 960,829 | 2.32× |
+| B | 1 | 2 | 163,960 | 170,167 | +3.74% | 15/15 | 24.171 | 3.526 | 228,953 | 1,169,142 | 6.87× |
+| B | 1 | 44 | 165,852 | 171,665 | +3.35% | 15/15 | 24.047 | 3.495 | 227,079 | 1,185,457 | 6.91× |
+| B | 2 | 2 | 249,004 | 257,800 | +3.82% | 14/15 | 17.513 | 2.327 | 310,204 | 1,044,630 | 4.05× |
+| B | 2 | 44 | 245,002 | 256,782 | +4.55% | 14/15 | 17.283 | 2.337 | 348,553 | 1,022,268 | 3.98× |
+| B | 4 | 2 | 401,570 | 408,055 | +2.45% | 9/15 | 13.148 | 1.470 | 284,005 | 717,618 | 1.76× |
+| B | 4 | 44 | 412,817 | 412,923 | -0.36% | 6/15 | 12.403 | 1.453 | 346,696 | 968,487 | 2.35× |
+
+The new build won 142 of 180 pairs. The rotation did not balance the
+relative order of the two SQL binaries. In particular two of the four
+four-worker medians fell. A separate SQL-only repeat below balances both
+orders at every combination of seed, CPU set and worker count.
+
+### Index and row diagnostics
+
+In a separate one-worker diagnostic, instrumenting version creation
+and expiry checks over five repetitions per seed gave the following
+counts. Checks include cleanup in detach. Creations include refresh
+after mutation. The candidate count sums returned slices and does
+not measure scanned rows or early exits.
+
+| Seed | Statements | Candidates | Index builds | Warm hits | Weak creations before / after | Strong checks before / after |
+|---|---:|---:|---:|---:|---:|---:|
+| A | 4,851 | 26,191 | 8 | 3,843 | 5,451 / 1,608 | 17,748 / 794 |
+| B | 4,852 | 26,178 | 8 | 3,844 | 5,452 / 1,608 | 17,755 / 794 |
+
+The remaining 1,600 refreshes occur after writes. STOCK alone accounted
+for 1,000. For ORDER_LINE the first grid read 11,000 key pairs in 314
+and 315 µs and built the layout in 91 and 87 µs. Each trace had 2,200
+consecutive runs and 2,200 distinct pairs. The measurements are from an
+instrumented build. Hardware cache counters were unavailable.
+
+The A allocation probe recorded 1,854 allocations and 48 growths for
+one worker, 1,883 and 48 for four. The one-worker trace issued 24
+munmap calls. Four workers issued 107 system calls including startup,
+futex waits and teardown. Neither published executable pages during
+execution. Neither change eliminates the cost of destroying single-use
+bindings. The one-worker trace still freed 29,280 allocations.
+
+Compared with b1c292d over 15 CPU 2 pairs at 1,024 rows, ordered first
+row time changed by +0.03%, cold and reused projection by −9.41% and
+−10.12%, and full-table update by +1.95%. The latter was slower in 13
+pairs. The control cases use different historical baselines for I15
+and I16. Neither issue is closed by this run.
+
+### Balanced SQL-only repeat
+
+Fifteen runs in each relative order per row gave 360 additional pairs.
+Pooling paired percentage changes by worker count gave +3.21% at one
+worker (117 wins in 120), +2.65% at two (115 in 120) and +0.15% at
+four (61 in 120). At four workers both changes on CPUs 44–47 were
+negative. Treat four-worker throughput as inconclusive. Keep the
+bounded group lifetime and the one- and two-worker gains.
+
+| Seed | Workers | CPU | Previous SQL | Current SQL | Paired change | Wins |
+|---|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 165,791 | 169,793 | +2.15% | 29/30 |
+| A | 1 | 44 | 166,674 | 171,169 | +2.37% | 30/30 |
+| A | 2 | 2 | 251,684 | 256,319 | +2.05% | 27/30 |
+| A | 2 | 44 | 253,565 | 258,594 | +1.91% | 29/30 |
+| A | 4 | 2 | 403,321 | 406,591 | +0.60% | 17/30 |
+| A | 4 | 44 | 412,331 | 412,030 | -0.90% | 11/30 |
+| B | 1 | 2 | 164,348 | 170,452 | +3.61% | 29/30 |
+| B | 1 | 44 | 165,355 | 172,056 | +4.09% | 29/30 |
+| B | 2 | 2 | 244,604 | 256,750 | +4.02% | 30/30 |
+| B | 2 | 44 | 249,348 | 257,008 | +3.08% | 29/30 |
+| B | 4 | 2 | 399,198 | 407,790 | +2.21% | 18/30 |
+| B | 4 | 44 | 409,079 | 410,682 | -0.14% | 15/30 |
+
+A 30-pair balanced repeat on each CPU against the same b1c292d cost
+probe reproduced a slowdown outside the prepared SELECT path. Formatting
+a previously materialized 1,024-row single-column result took 20.41%
+and 21.15% longer, about 11 µs instead of 9 µs. Neither formatter uses
+the index. The prepared two-column projection took 11.31% and 11.37%
+less time, while the prepared update took 1.68% and 1.46% longer. See
+I16 and I17. These are separate operations with different inputs.

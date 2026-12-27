@@ -170,6 +170,14 @@ impl<'a> Worker<'a> {
         let mut reused = 0;
         let mut tables = Vec::new();
         for (table, indices) in groups {
+            if !tables.is_empty() {
+                // Each table occurs in exactly one group. No projected
+                // value or undo entry borrows its candidate positions.
+                emitter.call(done, |frame: &mut Frame| {
+                    frame.store.lookups.finish_group();
+                    Ok(true)
+                });
+            }
             let schema = RowCtx::new(&store.db.tables[table].cols, &[], &[]);
             let mut templates = Templates::default();
             let mut filters = FilterTemplates::default();
@@ -476,4 +484,41 @@ impl<'a> Batch<'a> {
         }
         Ok(result)
     }
+}
+
+#[test]
+fn native_worker_releases_indexes_at_table_boundaries() {
+    use super::{ast::Value, run_sql_with};
+    use std::sync::Arc;
+
+    let mut store = Store::memory();
+    for name in ["a", "b"] {
+        let ddl = format!("create table {name}(id int, qty int)");
+        assert!(run_sql_with(&ddl, &mut store).contains("created"));
+        store.db.table_mut(name).unwrap().rows = (0..128)
+            .map(|i| vec![Value::Int(i), Value::Int(i + 1)])
+            .collect();
+    }
+    let sql = parse_batch(
+        &[
+            "select qty from a where id=7",
+            "select qty from b where id=7",
+            "update a set qty=9 where id=7",
+            "select qty from a where id=7",
+            "select qty from b where id=999",
+        ],
+        1,
+    )
+    .unwrap();
+    let groups = vec![(0, vec![0, 2, 3]), (1, vec![1, 4])];
+    let mut worker = Worker::compile(&store, &sql, groups, true).unwrap();
+    let mut lane = Lane::default();
+    worker.run(&mut store, &sql, None, &mut lane).unwrap();
+    assert_eq!(lane.get(0), "1 rows selected.\nQTY\n8.000000000000000\n");
+    assert_eq!(lane.get(1), "1 row updated");
+    assert_eq!(lane.get(2), "1 rows selected.\nQTY\n9.000000000000000\n");
+    assert_eq!(lane.get(3), lane.get(0));
+    assert_eq!(lane.get(4), "0 rows selected.\n");
+    assert_eq!(Arc::weak_count(&store.db.tables[0]), 0, "finished group");
+    assert_eq!(Arc::weak_count(&store.db.tables[1]), 1, "current group");
 }

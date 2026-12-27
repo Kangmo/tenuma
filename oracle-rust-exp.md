@@ -640,3 +640,16 @@ only from 276 to 269.5 versus the subtotal-only build and lost all four
 four-worker throughput comparisons. Keep the simpler wait. Separately
 verify the count of locks and complete results. A syscall count by
 itself is not a throughput result.
+
+A cached equality probe still created a temporary reference-counted
+version token and swept unrelated entries. A source counter showed
+5,451 creations for eight successful builds on trace A. Compare against
+the live Arc address while each retained Weak reserves its allocation.
+Release the completed worker group before switching tables. Count the
+refresh tokens separately from hits. An eight-build workload still
+requires 1,600 refreshes after mutations with this design.
+
+Rotating four engines and reversing every second trial changes which
+one runs first overall but can still bias the relative order of one
+pair. Inspect the sequence of the exact pair under review. Use equal
+numbers of old-first and new-first runs for the SQL-only repeat.

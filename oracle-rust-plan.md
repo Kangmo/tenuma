@@ -911,3 +911,51 @@ M39ab3c COMPOSITION / HAVE for the C payment reduction. Dropped the
 pause-loop experiment after lower four-worker throughput. Retain
 acquire/release on the order chain. M39ab3a GAP for unnecessary SQL
 index version traffic and the lifetime of worker-private indexes.
+
+#### M39ab3a — Scope indexes to live worker groups
+
+- EXISTS / GAP. A hit builds a short-lived Weak before looking for an
+  equal retained token. Rust's Arc::downgrade and Weak::drop issue
+  atomic updates. Compare Weak::as_ptr directly with Arc::as_ptr while
+  holding the strong table borrow, as detach already does. Only create
+  an owning token when inserting a successful build. An expired weak
+  allocation cannot be recycled while the token exists. Keep cleanup of
+  stale entries on a miss and preserve cleanup in mixed-index caches.
+- COMPOSITION / GAP. A worker executes each table's complete group once.
+  At group transitions release the finished group's private lookup data
+  through the native emitter, retaining the index vector capacity. Keep
+  undo, ordered results, transaction state, general session lookup and
+  row storage independent. Do not clear lookups for individual probes.
+- EXISTS / GAP. Run point, miss, mixed-version, ordered residual, payload
+  and key mutation, grouping, error and rollback tests. Verify actual
+  token creations and strong checks in isolated diagnostics on both
+  seeds. Compare against 4110426 and the retained optimized C on the
+  two physical masks. Keep compiler, binding and diagnostic clocks out
+  of measured prepared SQL execution. Recheck recovery and admission.
+
+M39ab3a EXISTS / HAVE for borrowed identity on warm hits, lifetime of
+private worker indexes and matched measurements. M39ab3 PARTIAL.
+Version refresh after writes, the single-use bindings and worker load
+imbalance still cost time. The four-worker balanced repeat was flat.
+I15 and I16, M40d2 execution resource limits, PL/SQL feature coverage,
+physical multi-node testing and production qualification remain open.
+
+#### M39ac1 — Cold grid construction
+
+- EXISTS / GAP. The C driver walks a contiguous array and computes a
+  line position directly. Grid::build must verify every coordinate in
+  separately allocated SQL rows. A diagnostic attributed over 300 µs of
+  each first ORDER_LINE build to reading the pairs. Reuse the current
+  grid and release replay to compare several lookahead distances against
+  an unhinted loop in an isolated build. Use only in-bounds primary
+  column addresses. Keep row order, secondary keys, dense shape checks,
+  exact arithmetic and the grouped and hash fallbacks.
+- COMPOSITION / GAP. Check exact reads, replies and final database on
+  the unchanged workloads, alternating order and CPU sets. Measure
+  key extraction independently from whole execution. Require end-to-end
+  confirmation before retaining an optimization. Account for smaller
+  tables and cache-warm regressions as well as the first grid load.
+
+I17 EXISTS / GAP for standalone numeric formatting. Isolate placement,
+writer and conversion costs. Avoid changing the faster prepared projection
+path based only on the standalone measurement.
