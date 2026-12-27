@@ -23,4 +23,4 @@ The CLI has usage and startup, a local SQL session (line input, results/errors, 
 - [x] M34. SQL DDL, DML, query, group and native operator tracing in one session.
 - [x] M34. Zero WITH TIES, mutation loop traces, compound ordering, window and PRIOR input slots.
 - [x] M35. Compare independent parameters on a shared kernel, two-argument ROUND, cache eviction and repeated predicate publication counts.
-- [ ] M36. Standalone same-host benchmark control. Reject a changed result cell or missing output, then check five verified paired rounds.
+- [x] M36. Standalone same-host benchmark control. Reject a changed result cell or missing output, then check five verified paired rounds.

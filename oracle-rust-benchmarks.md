@@ -1,6 +1,51 @@
 # Resident database throughput
 
-## Same-host control, 2026-12-27
+## Native SQL and PL/SQL, 2026-12-27
+
+The stock release binaries from 383fc65 and 5e58805 completed the same 600 mixed operations and five
+analytical queries on one pinned thread. Alternating which version ran first
+gave these five rounds. All nine final tables and all five query outputs also
+matched the frozen baseline byte for byte in a separate verification pass.
+
+| Round | Prior engine ops/s | Native ops/s | Prior engine ms | Native ms |
+|---|---:|---:|---:|---:|
+| 1 | 7545.08 | 11263.31 | 8.010 | 7.870 |
+| 2 | 7536.20 | 11136.71 | 7.778 | 7.851 |
+| 3 | 7660.74 | 11147.97 | 7.842 | 7.996 |
+| 4 | 7076.24 | 11207.66 | 7.881 | 7.856 |
+| 5 | 7536.68 | 11243.77 | 7.904 | 7.859 |
+| **Median** | **7536.68** | **11207.66** | **7.881** | **7.859** |
+
+The prior binary was built from 383fc65. Native execution with parameterized
+numeric code increased mixed throughput 48.7%. The 0.022 ms analytical difference
+is within the observed variation. These are adapted TPC-C and TPC-H workloads.
+They run in volatile memory, with no replicated commit, and exercise SQL only.
+No stored-procedure throughput is inferred from them.
+
+### Same-host controls with the new compiler
+
+A separate Rust comparison process uses the same seeded drivers and formats
+results from both engines. This build uses standalone rustc and the optional
+adapter described below. Its times differ from the stock release binaries.
+Both SQLite configurations use the installed SQLite 3.46.1 library in memory.
+Each round verified all 14 outputs with the same DDL and all nine final tables
+with the extra indexes.
+
+| Round | Native ops/s | SQLite ops/s | Indexed SQLite ops/s | Native ms | SQLite ms |
+|---|---:|---:|---:|---:|---:|
+| 1 | 10313.97 | 2643.49 | 15972.75 | 8.744 | 21.267 |
+| 2 | 10432.54 | 2626.48 | 16005.92 | 8.740 | 21.168 |
+| 3 | 10614.17 | 2676.73 | 16301.02 | 8.727 | 20.928 |
+| 4 | 10442.84 | 2686.58 | 16125.75 | 8.722 | 21.320 |
+| 5 | 10399.75 | 2686.39 | 16158.19 | 8.815 | 21.166 |
+| **Median** | **10432.54** | **2676.73** | **16125.75** | **8.740** | **21.168** |
+
+Oracle-rust completed 3.90 times the mixed operations of SQLite under the same
+DDL. Adding the eight secondary indexes let SQLite complete 1.55 times the
+oracle-rust rate. The result identifies an opportunity to improve index selection.
+The indexed control was only run for the transactional workload.
+
+## Earlier control and shared methodology, 2026-12-27
 
 These are local, adapted SQL workloads. None qualify as audited TPC results.
 The measured oracle-rust SQL engine is 383fc65, before mandatory native execution.
@@ -61,3 +106,27 @@ A vendor ranking would require identical workloads, concurrency, data scale and
 durability. [TPC-C counts qualifying New-Order completions](https://tpc.org/tpcc/faq5.asp)
 in its specified transaction mix. Multiplying local mixed operations/s by 60 does
 not produce tpmC. The five warm latencies also cannot yield TPC-H QphH.
+
+## Reproducing the same-host controls
+
+Use the repository's Rust toolchain and the system SQLite shared library on Linux
+x86-64. The comparison runner uses taskset and timeout. Run this from the repository
+root, replacing 2 with an available logical CPU. SQLite is linked only into the
+two comparison drivers. The product has no SQLite dependency.
+
+```sh
+mkdir -p work/resident
+export TMPDIR="$PWD/work/resident"
+cargo build --release --locked --lib
+rustc --edition=2021 --test tests/benchmark/compare.rs -o work/resident/check-comparison
+work/resident/check-comparison
+rustc --edition=2021 -O tests/benchmark/compare.rs -o work/resident/compare
+work/resident/compare 2 target/release/liboracle_rust.rlib
+```
+
+The runner prints the evidence directory and the per-run rates. It builds private
+copies of the drivers with a transport adapter, optional index creation, and
+untimed result dumps. The generator, workload and timers are shared. It checks
+the instrumentation locations and fails if a future driver change removes one.
+Use the printed logs to inspect the SQLite runs. Any generated driver Markdown
+uses the original template and does not identify the adapter.

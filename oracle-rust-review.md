@@ -748,3 +748,6 @@ Traced run_sql_with and HA Transaction::apply to exec_stmt, generated family sit
 
 ## M35
 Traced Prepared::new, codegen_type, lookup_compiled, load_var, call_libm and Prepared::run. Metadata for the same code includes ordered variable names. The cache key covers both the instruction bytes and that metadata. Column slots are overwritten before each native call. Constant slots are private and retained. rdi is saved on the stack before invoking libm and restored on both odd and even operand depths. Argument loads use displacements within the constructed frame. Rechecked the original eviction coverage with varying variable names because changing only a value no longer changes the kernel.
+
+## M36
+The comparison driver checks unique source anchors, builds into a fresh directory and runs one bounded child at a time. It rejects mismatched data, query failures and missing outputs. The SQLite callback borrows both C arrays only during the synchronous call and copies all data. Numeric tolerance is appropriate to the seeded floating-point amounts. Fixed-width text fields are compared using the generated delimited format. The comparison is limited to the supplied deterministic workloads.
