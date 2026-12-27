@@ -2556,3 +2556,17 @@ open for the separate table timings.
   all six mutations, including duplicate rejection and rollback.
   No new correctness defect identified. I38–I40 cover remaining
   performance questions.
+
+### M39ac2y — 674e9a9 post-commit review
+
+Reindexed src and tests and traced 47 roots at depth two. The graph
+resolved one matches edge to ColumnRef and one run edge to the
+parallel helper. Checked the actual PreparedExpr::matches and
+MachineCode::run receivers in source, the emitted callback in both
+optimized executables, and the direct UPDATE and DELETE dispatch
+arms in src/sql/mod.rs. Located Store::replace_rows in store/lookup.rs.
+Only completed swaps advance the applied prefix. A failed statement,
+reply or sibling worker still unwinds changes in reverse order. No
+new lifetime, bounds, rollback or publication defect found. Verified
+capture 93 and the deployed local binary against the measured build.
+I38–I40 remain open.
