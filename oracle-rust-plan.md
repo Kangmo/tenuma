@@ -138,4 +138,4 @@ M26 refinement: the identical lifetime defect reproduced independently for PL/SQ
 ### M27 — Docker verification
 | Milestone | Component | Supply | Design and gate |
 |---|---|---|---|
-| M27 | COMPOSITION | GAP | One Docker container per distinct allowed node with local CPUs and exactly one allowed memory node. Verify actual masks, live SQL, private page placement, disjoint stores and invalid node rejection. Test physical node 0 and two virtual nodes. No host configuration change. |
+| M27 | COMPOSITION | HAVE | One Docker container per distinct allowed node with local CPUs and exactly one allowed memory node. Verify actual masks, live SQL, private page placement, disjoint stores and invalid node rejection. Test physical node 0 and two virtual nodes. No host configuration change. |

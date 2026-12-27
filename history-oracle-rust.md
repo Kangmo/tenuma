@@ -101,3 +101,7 @@ issues, I1–I9), and `oracle-rust-handoff.md` written for the CTO.
 
 ## 2026-12-27 11:52 KST — M26 bounded cache
 - Both SQL and PL/SQL mapping probes plateaued at 1,024 4 KiB pages after 4,096 statements each. An evicted expression still ran correctly before its final reference dropped. All 61 library, 15 integration and 1 kernel placement test passed in release. Five full TPC-H outputs byte-identical. Sum 150.531 ms, Q5 53.578 ms. TPC-C 600/600 at 734.58 txn/s. Capture 4 shows SQL and PL/SQL in one session. Remaining gate is Docker release retest.
+
+## 2026-12-27 12:13 KST — M27 Docker gate
+- Physical node 0 passed on CPUs 1 and 65. Docker 29.10.2 inside a two-node Ubuntu guest simultaneously tested CPU/memory 0/0 and 1/1. Both release processes read back their own node tag and 1 MiB value, reported 1,542 heap pages exclusively on the assigned node and rejected the other node. Test script rejects repeated nodes, impossible CPU or absent node. No production container modified. Capture 5 records the release SQL run.
+- Updated tracked reports for engine 2f48ffe. TPC-H total 155.154 ms and TPC-C 687.61 txn/s on the single-node host in volatile mode. Owner now requests redundancy, ACID and actual container-kill recovery. Add a separate durable mode.

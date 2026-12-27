@@ -37,3 +37,17 @@ ORACLE_NUMA=auto ./target/release/tpcc
 ```
 
 These adapted, single-threaded teaching workloads write reports under `work/tpch` and `work/tpcc`. They do not read or delete earlier benchmark databases. See `oracle-rust-handoff.md` for project history and limitations.
+
+## Docker NUMA test
+
+Give each independent database exactly one memory node and CPUs from that same node. The test runs from the project root on x86-64 Linux with glibc, static BusyBox at `/bin/busybox`, Docker and a local image without declared volumes. It uses the release binary, host loader and linked libraries from a read-only mount. No image pull or new host service is required.
+
+```sh
+cargo build --release --bin oracle
+# Example topology with CPU 0 on node 0 and CPU 1 on node 1
+IMAGE=busybox:local sh tests/docker-numa.sh 0:0 1:1
+# Single-node example with logical CPUs 1 and 65
+IMAGE=busybox:local sh tests/docker-numa.sh 0:1,65
+```
+
+Substitute your existing local image and canonical CPU lists from sysfs. Each argument is `node:cpu-list`. The test uses `--cpuset-mems` and `--cpuset-cpus` with `--numa auto` and checks kernel masks, a 1 MiB SQL value, local heap pages and rejection of other nodes. It holds sessions open until all containers are ready. Each database is private to its process. Docker's default seccomp can block explicit memory policies, so a single-node cgroup needs no extra capability. Test logs are under `work/resident/docker-numa.*`.

@@ -712,3 +712,9 @@ The graph confirmed six validation callers plus Prepared::new → lookup_compile
 
 ## M26 pre-commit
 Traced SQL Prepared::new and PL/SQL try_execute_compiled through their independent LazyLock caches to Code::publish. Checked nonempty code, checked rounding to the OS page size, copy length and RW-to-RX transition. Failed mprotect drops the mapping. Entry points stay paired with their generator-specific ABI and are only called while an Arc and full frame remain alive. FIFO removal reduces cached mapping bytes. Active or oversized mappings can live outside this bound until the call ends. The two real-process tests measure anonymous executable mappings independently. The eviction test also executes a retained compiled expression and checks release of its final owner.
+
+## M26 post-commit 2f48ffe
+Reindexed src, traced get_or_compile → publish and manually followed the two MutexGuard call sites that the index did not resolve. Verified that the SQL and PL/SQL static caches are independent, publication moves the correct variable vector with the code, and active calls hold an owning Arc through return. Both independent 16 MiB reproductions now stabilize at 4 MiB. No outstanding issue in the tested eviction paths.
+
+## M27 Docker checks
+Reviewed the two shell entry points, topology validation, staging, readiness barrier, masks and timeout path. No Docker socket mounted inside a container. No privileged mode or host settings changed. Only SQL values and readiness markers are exchanged. Resolved guest loader issue in the experience log.

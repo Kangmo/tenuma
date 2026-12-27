@@ -12,4 +12,4 @@ The CLI has usage and startup, a local SQL session (line input, results/errors, 
 - [x] TC-08 Filter, ROWNUM, empty input, duplicates, NULLs, outer and compound joins.
 - [x] TC-09 Adapted TPC-H and TPC-C workloads, verified counts and results.
 - [x] TC-10 Many distinct SQL predicates and PL/SQL blocks, eviction while a statement holds compiled code.
-- [ ] TC-11 Docker one-node placement, allowed CPUs and memory, simultaneous independent SQL sessions, cross-node rejection and heap residency.
+- [x] TC-11 Docker one-node placement, allowed CPUs and memory, simultaneous independent SQL sessions, cross-node rejection and heap residency.

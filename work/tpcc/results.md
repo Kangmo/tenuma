@@ -2,9 +2,10 @@
 
 Author: Larry Kim
 
-- Engine commit: `4214e51`
+- Storage: volatile in-memory database.
+- Engine commit: `2f48ffe`
 - Generation time: 0.018 s
-- Load time: 8.512 s
+- Load time: 0.074 s
 - Scale: 1 warehouse, 10 districts, 300 customers per district, 1000 items, 200 orders per district, 5 order lines per order.
 - Method: single-threaded sequential execution; each transaction timed with `std::time::Instant`. Mix: 200 NewOrder, 100 each of Payment, OrderStatus, Delivery and StockLevel.
 
@@ -26,13 +27,13 @@ Author: Larry Kim
 
 | Transaction | Attempts | Successes | Median latency (ms) | Mean latency (ms) | Min (ms) | Max (ms) | Throughput (txn/s) | Successful throughput (txn/s) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| NewOrder | 200 | 200 | 260.863 | 264.557 | 235.085 | 321.032 | 3.78 | 3.78 |
-| Payment | 100 | 100 | 105.413 | 107.107 | 99.242 | 131.367 | 9.34 | 9.34 |
-| OrderStatus | 100 | 100 | 26.378 | 20.293 | 9.464 | 35.837 | 49.28 | 49.28 |
-| Delivery | 100 | 100 | 99.967 | 101.068 | 98.070 | 115.095 | 9.89 | 9.89 |
-| StockLevel | 100 | 100 | 1.192 | 1.196 | 1.163 | 1.396 | 836.12 | 836.12 |
+| NewOrder | 200 | 200 | 1.395 | 1.441 | 1.259 | 2.316 | 694.16 | 694.16 |
+| Payment | 100 | 100 | 0.462 | 0.472 | 0.442 | 0.841 | 2119.36 | 2119.36 |
+| OrderStatus | 100 | 100 | 2.323 | 1.658 | 0.696 | 3.144 | 603.25 | 603.25 |
+| Delivery | 100 | 100 | 3.334 | 3.584 | 2.767 | 6.806 | 279.05 | 279.05 |
+| StockLevel | 100 | 100 | 0.119 | 0.132 | 0.114 | 0.334 | 7603.98 | 7603.98 |
 
-Overall: 600/600 succeeded in 75.878 s — 7.91 txn/s attempted, 7.91 txn/s successful.
+Overall: 600/600 succeeded in 0.873 s — 687.61 txn/s attempted, 687.61 txn/s successful.
 
 ## Transaction definitions
 

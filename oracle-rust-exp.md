@@ -257,3 +257,7 @@ interaction the client expects. Live `oracle -srvr` capture is a dead end
 
 ## 2026-12-27 M26
 - One private executable page per distinct predicate or block, including unused old statements → both generators intentionally leaked mappings and kept permanent string-keyed entries → consolidate allocation in jit_cache.rs, evict FIFO by mapping size, hold each running entry with Arc → check anonymous executable bytes as well as SQL results and test calls after eviction.
+
+## 2026-12-27 M27
+- Explicit set_mempolicy failed in default Docker → seccomp restricts it → set matching CPU and single memory-node cgroups and leave auto enabled. Verify the process masks and actual pages.
+- First minimal guest missed libgcc_s during staging → the pipeline hid the loader failure because the first image already had the library → check the loader directly, include its dependencies in the guest and retest with only BusyBox in the image.

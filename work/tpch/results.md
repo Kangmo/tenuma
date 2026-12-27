@@ -2,9 +2,10 @@
 
 Author: Larry Kim
 
-- Engine commit: `4214e51`
+- Storage: volatile in-memory database.
+- Engine commit: `2f48ffe`
 - Generation time: 0.046 s
-- Load time: 43.356 s
+- Load time: 0.156 s
 - Scale: deterministic SplitMix64 seed; modest teaching-clone scale.
 - Method: one warm-up pass, then 3 timed runs per query (`std::time::Instant`).
 
@@ -25,13 +26,13 @@ Author: Larry Kim
 
 | Query | Description | Median (ms) | Mean (ms) | Min (ms) | Max (ms) | Runs (ms) | Status |
 | --- | --- | ---: | ---: | ---: | ---: | --- | --- |
-| Q1 | Pricing summary | 73.580 | 76.469 | 68.669 | 87.158 | [68.669454, 73.57965800000001, 87.158388] | ok |
-| Q5 | Local supplier volumes | 1934.528 | 1974.636 | 1927.019 | 2062.359 | [2062.3590919999997, 1934.528368, 1927.01942] | ok |
-| Q6 | Revenue | 23.199 | 23.250 | 23.011 | 23.539 | [23.539047, 23.199011, 23.010979000000003] | ok |
-| Q12 | Shipping modes | 31.776 | 31.752 | 31.573 | 31.906 | [31.905731, 31.573379, 31.775519000000003] | ok |
-| Q22 | Volumes by region (phone country code) | 99.584 | 100.536 | 98.986 | 103.037 | [103.037306, 98.98643, 99.584313] | ok |
+| Q1 | Pricing summary | 49.969 | 50.251 | 49.840 | 50.945 | [49.969287, 49.839525, 50.944981] | ok |
+| Q5 | Local supplier volumes | 53.549 | 54.439 | 53.367 | 56.402 | [56.4018, 53.367115999999996, 53.548618] | ok |
+| Q6 | Revenue | 5.367 | 5.857 | 5.352 | 6.850 | [6.850235, 5.367065, 5.352286] | ok |
+| Q12 | Shipping modes | 7.364 | 7.504 | 7.350 | 7.799 | [7.799148, 7.364163, 7.349545] | ok |
+| Q22 | Volumes by region (phone country code) | 38.905 | 36.914 | 30.643 | 41.193 | [30.643038, 38.904716, 41.193311] | ok |
 
-Total (sum of medians): 2162.667 ms
+Total (sum of medians): 155.154 ms
 
 ## Sample first line per query
 
@@ -44,9 +45,9 @@ Total (sum of medians): 2162.667 ms
 ## Adaptations
 
 - `NUMBER` maps to integers and `DECIMAL` to floats in this engine, so money and rates are stored as DECIMAL literals with two decimal places and dates as `DATE 'YYYY-MM-DD'` ISO text, which the engine compares lexicographically.
-- Fact tables (PARTSUPP, ORDERS, LINEITEM) carry no primary-key or foreign-key constraints: the clone clones and validates every existing row on each insert, so key enforcement on the large tables would dominate load time. Dimension tables keep primary keys.
+- Fact tables (PARTSUPP, ORDERS, LINEITEM) carry no primary-key or foreign-key constraints: uniqueness checks still scan existing keys. Dimension tables keep primary keys.
 - Q5 drops the PARTSUPP join (the canonical two-column part/supplier match cannot be expressed as one equality join) and instead requires the supplier nation to equal the customer nation, preserving the local-supplier condition through LINEITEM.l_suppkey.
-- Join-key columns share one name across tables (regionkey, nationkey, custkey, orderkey, partkey, suppkey) so Q5 can use single-column `USING` joins: the engine's `ON` joins evaluate a general expression per candidate pair, while `USING` takes a fast equality path. Join order is smallest table first (REGION, NATION, CUSTOMER, ORDERS, LINEITEM, SUPPLIER) because the engine builds nested-loop joins before applying WHERE.
+- Join-key columns share one name across tables (regionkey, nationkey, custkey, orderkey, partkey, suppkey) so Q5 can use single-column `USING` joins: compatible equality keys use ordered hash buckets. Join order is smallest table first (REGION, NATION, CUSTOMER, ORDERS, LINEITEM, SUPPLIER) because joins are materialized before WHERE.
 - Q22 is simplified to customers with a positive balance who have at least one order before 1993-07-01, grouped by the first two phone digits with `COUNT(DISTINCT custkey)` and `SUM(c_acctbal)`, instead of the canonical NOT-IN anti-join over orders.
 - Q12 uses the engine's searched CASE inside SUM for the high-priority / low-priority split; Q1 uses the engine's arithmetic inside aggregates.
 - No CTEs, window functions or PL/SQL are used in the benchmark queries; the harness is plain SQL through `run_sql_with`.
