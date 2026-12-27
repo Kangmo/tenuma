@@ -37,7 +37,7 @@ END {
         require_sample("batch-1",batch[i],"batch")
         require_sample("batch-4",batch[i],"batch")
     }
-    split("count project text format prepared_project prepared_first prepared_update prepared_dense prepared_groups update_none update_all update_one update_key", rows)
+    split("count project text format prepared_project prepared_first prepared_update prepared_dense prepared_groups prepared_replies update_none update_all update_one update_key", rows)
     for (i in rows)
         for (n=64; n<=1024; n*=4) require_sample("rows",rows[i],n)
 }' "${1:?expected profile log}"
@@ -131,6 +131,22 @@ awk '
     }
     if (values["alloc"] + values["realloc"] > 4 * values["reps"]) {
         print "per-key allocation in prepared lookup", $0
+        failed = 1
+    }
+}
+END { if (failed) exit 1 }
+' "${1:?expected profile log}"
+
+# Prepared write replies need one owned buffer each. The initial worker
+# allocations and geometric growth of row and undo buffers are separate.
+awk '
+/^COST phase=prepared_replies .*meter=on/ {
+    for (i=2; i<=NF; ++i) {
+        split($i, field, "=")
+        values[field[1]] = field[2]
+    }
+    if (values["alloc"] > values["reps"] + 32 || values["realloc"] > 32) {
+        print "per-reply buffer growth", $0
         failed = 1
     }
 }

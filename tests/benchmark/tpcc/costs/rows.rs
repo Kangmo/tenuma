@@ -107,6 +107,45 @@ fn prepared_lookups(size: usize, repeats: usize, phase: &str) {
     );
 }
 
+// Vary statement count independently of initial table size. Each cycle
+// appends consecutive keys and returns single, empty and plural counts.
+fn prepared_replies(size: usize) {
+    const INITIAL: usize = 64;
+    let mut store = fixture(INITIAL, false);
+    let mut statements = Vec::with_capacity(size);
+    let mut expected = Vec::with_capacity(size);
+    for cycle in 0..size / 4 {
+        let id = INITIAL + cycle;
+        statements.push(parse(&format!("insert into probe values({id},1,'new')")));
+        statements.push(parse("update probe set qty=qty+1 where id=0"));
+        statements.push(parse("update probe set qty=qty+1 where id=-1"));
+        statements.push(parse("update probe set qty=qty+1 where id<5"));
+        expected.extend([
+            "1 row inserted",
+            "1 row updated",
+            "0 rows updated",
+            "5 rows updated",
+        ]);
+    }
+    assert_eq!(statements.len(), size);
+    let plan = Batch::prepare_executable(&mut store, &statements, 1).unwrap();
+    let sample = Sample::start("prepared_replies", size, size);
+    let replies = plan.execute().unwrap();
+    sample.finish();
+    assert_eq!(replies, expected);
+    let rows = &store.db.table("probe").unwrap().rows;
+    assert_eq!(rows.len(), INITIAL + size / 4);
+    for (position, row) in rows.iter().enumerate() {
+        let changes = usize::from(position < 5) + usize::from(position == 0);
+        let qty = match row[1] {
+            Value::Int(n) => n as f64,
+            Value::Float(n) => n,
+            _ => panic!("expected numeric quantity at {position}"),
+        };
+        assert_eq!(qty, (1 + changes * (size / 4)) as f64);
+    }
+}
+
 fn prepared_updates(store: &mut Store, size: usize) {
     const STATEMENTS: usize = 16;
     let updates: Vec<_> = (0..STATEMENTS)
@@ -135,6 +174,7 @@ pub fn run() {
     sample.finish();
 
     for size in [64, 256, 1024] {
+        prepared_replies(size);
         prepared_lookups(size, 1, "prepared_dense");
         prepared_lookups(size, 4, "prepared_groups");
         let reps = 65536 / size;

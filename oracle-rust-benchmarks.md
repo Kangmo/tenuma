@@ -997,3 +997,39 @@ Formatting the 1,800 UPDATE replies still caused 3,600 allocation and
 growth requests. The 500 INSERT replies used 1,000 and opening SELECT
 result buffers used 2,551. Allocation frequency alone does not establish
 how much time each operation consumes.
+
+## Affected-row replies, 2026-12-27
+
+The Clang reference fills typed result storage. SQL must still return the
+same owned, ordered text. A single-row write now copies the final message
+once. Other counts reserve room for their decimal representation and the
+plural suffix. This change keeps reply creation in the execution interval.
+
+The following medians use 15 alternating pairs against 7370ebd for each
+seed and worker count. All 4,851 or 4,852 SQL statements were parsed,
+bound and compiled before execution. The same 600 mixed operations ran on
+each frozen dataset in Clang and SQL, with worker launch and join timed.
+Setup, validation and disk persistence are outside that comparison.
+
+| Seed | Workers | SQL prepare ms | SQL execute ms | Prepared SQL ops/s | C scan ops/s | Indexed C ops/s | Paired SQL change |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 23.090 | 5.174 | 115,958 | 227,050 | 1,264,913 | +4.38% |
+| A | 2 | 16.612 | 3.515 | 170,700 | 332,717 | 1,055,702 | +3.42% |
+| A | 4 | 12.679 | 2.241 | 267,759 | 259,493 | 750,416 | +2.13% |
+| B | 1 | 22.982 | 5.122 | 117,153 | 235,427 | 1,265,526 | +4.11% |
+| B | 2 | 16.626 | 3.543 | 169,334 | 301,219 | 1,107,704 | +2.63% |
+| B | 4 | 12.700 | 2.231 | 268,985 | 279,429 | 719,128 | +2.00% |
+
+Prepared SQL won 80 of 90 pairs. At four workers the indexed Clang
+implementation remained 2.80× and 2.67× faster. These rates apply to the
+adapted workload in RAM and cannot be used as tpmC. The Clang worker
+writes typed results and has no SQL rollback log.
+
+Seed A eliminated exactly 2,300 growth requests at both worker counts.
+One worker fell from 9,054 total allocations and growths to 6,754. Four
+workers fell from 9,080 to 6,780, down 25.33%. Requested bytes fell
+1.73%. The independent prepared write probe reduced growth counts from
+72 / 266 / 1,038 to 8 / 10 / 14 at 64 / 256 / 1,024 statements. These
+three samples recorded 5 / 5 / 7 system calls including no executable
+publication. The complete one-worker and four-worker traces recorded
+25 and 130 calls with all native publications in preparation.

@@ -453,3 +453,12 @@ each operation. In the failing test the allocator reused the original
 address after the second move, hiding both moves in a final-only check.
 DDL reports the table name and stored integer values retain their variant
 even when direct SELECT projects them as decimal text.
+
+### M39w — Short count replies grew on every write
+
+The old one-worker trace recorded 4,600 allocation and growth requests
+for 2,300 write replies. Rust's local format implementation estimates no
+initial capacity when a placeholder leads a short template. A new batch
+with 1,024 mixed replies reallocated 1,038 times. Reuse mutation::Kind
+for singular strings and reserve the decimal width and plural suffix for
+other counts. Keep the full owned SQL response in the timed section.

@@ -482,3 +482,18 @@ multiple local indexes, separate weak observers, savepoints and rollback.
 Execution allocations dropped, with no consistent timing gain. M39w
 remains open for owned reply buffer growth. Parity with indexed C and
 production qualification remain open.
+
+### M39w — One owned buffer per affected-row reply
+
+EXISTS / PARTIAL. The C worker writes typed results without per-result
+growth. Keep SQL's owned text contract. Reuse mutation::Kind and the
+result_header preallocation pattern for all three DML counts, including
+MERGE parts, RETURNING and joined writes. Verify zero, one, multiple and
+maximum counts. Add a fully prepared allocation regression for mixed
+replies at three batch lengths. Compare the same two frozen traces and
+Clang executables with all SQL preparation excluded, then rerun recovery.
+
+M39w EXISTS / HAVE. The mixed write regression now has 8, 10 and 14
+growths. Stack attribution confirms one allocation for each of 2,300
+DML replies. M39x GAP for native candidate and projection call overhead.
+Indexed C throughput and production readiness remain open.

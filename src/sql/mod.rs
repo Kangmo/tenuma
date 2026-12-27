@@ -6,6 +6,7 @@ pub mod plsql;
 pub(crate) mod reduce;
 pub(crate) mod native;
 mod mutation;
+use mutation::Kind as MutationKind;
 
 // sql/mod.rs — SQL execution over the from-scratch store.
 //
@@ -957,7 +958,7 @@ fn exec_insert_select(table: &str, cols: &[String], query: &Statement, store: &m
     let inserted = new_rows.len();
     store.append_rows(table, new_rows);
     if let Err(e) = store.finish_statement() { return storage_error(e); }
-    format!("{} row{} inserted", inserted, if inserted == 1 { "" } else { "s" })
+    MutationKind::Insert.reply(inserted)
 }
 
 /// Execute a MERGE against a cloned copy of the target rows, then write the
@@ -1077,9 +1078,9 @@ fn exec_merge(merge: &Statement, store: &mut Store) -> String {
     if let Some(tb) = store.db.table_mut(target) { tb.rows = new_target_rows; }
     if let Err(e) = store.finish_statement() { return storage_error(e); }
     let mut parts = Vec::new();
-    if updated > 0 { parts.push(format!("{} row{} updated", updated, if updated == 1 { "" } else { "s" })); }
-    if inserted > 0 { parts.push(format!("{} row{} inserted", inserted, if inserted == 1 { "" } else { "s" })); }
-    if deleted > 0 { parts.push(format!("{} row{} deleted", deleted, if deleted == 1 { "" } else { "s" })); }
+    if updated > 0 { parts.push(MutationKind::Update.reply(updated)); }
+    if inserted > 0 { parts.push(MutationKind::Insert.reply(inserted)); }
+    if deleted > 0 { parts.push(MutationKind::Delete.reply(deleted)); }
     if parts.is_empty() { "0 rows merged".to_string() } else { parts.join("; ") }
 }
 
@@ -1240,7 +1241,7 @@ fn insert_values<'a>(
 
 fn insert_reply(result: Result<&[Vec<Value>], String>) -> String {
     match result {
-        Ok(rows) => format!("{} row{} inserted", rows.len(), if rows.len() == 1 { "" } else { "s" }),
+        Ok(rows) => MutationKind::Insert.reply(rows.len()),
         Err(error) => error,
     }
 }
@@ -1322,7 +1323,7 @@ fn exec_insert_multi(first: bool, branches: &[crate::sql::ast::InsertMultiBranch
         store.append_rows(&name, staged);
     }
     if let Err(e) = store.finish_statement() { return storage_error(e); }
-    format!("{} row{} inserted", total, if total == 1 { "" } else { "s" })
+    MutationKind::Insert.reply(total)
 }
 
 /// `UPDATE target SET ... FROM sources WHERE cond` — each target row is
@@ -1364,7 +1365,7 @@ fn exec_update_from(table: &str, assigns: &[(String, Expr)], from_tables: &[Stri
     }
     if let Some(tb) = store.db.table_mut(table) { tb.rows = rows; }
     if let Err(e) = store.finish_statement() { return storage_error(e); }
-    format!("{} row{} updated", updated, if updated == 1 { "" } else { "s" })
+    MutationKind::Update.reply(updated)
 }
 
 /// `DELETE FROM target USING sources WHERE cond` — a target row is
@@ -1397,7 +1398,7 @@ fn exec_delete_using(table: &str, from_tables: &[String], joins: &[crate::sql::a
     }
     if let Some(tb) = store.db.table_mut(table) { tb.rows = kept; }
     if let Err(e) = store.finish_statement() { return storage_error(e); }
-    format!("{} row{} deleted", deleted, if deleted == 1 { "" } else { "s" })
+    MutationKind::Delete.reply(deleted)
 }
 
 fn storage_error(error: std::io::Error) -> String {
@@ -1509,7 +1510,7 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
                 let row_ctx = RowCtx::new(&columns, inserted_row, &[]);
                 lines.push(returning.iter().map(|e| eval(e, &row_ctx).to_text()).collect::<Vec<_>>().join(", "));
             }
-            let mut out = format!("{} row{} inserted", inserted.len(), if inserted.len() == 1 { "" } else { "s" });
+            let mut out = MutationKind::Insert.reply(inserted.len());
             if !lines.is_empty() { out.push('\n'); out.push_str(&lines.join("\n")); }
             out
         },

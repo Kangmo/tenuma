@@ -31,11 +31,33 @@ impl Context for Mutation {
 }
 operations!(Mutation, Frame);
 #[derive(Clone, Copy)]
-enum Kind {
+pub(super) enum Kind {
     Insert,
     Update,
     Delete,
 }
+
+impl Kind {
+    pub(super) fn reply(self, count: usize) -> String {
+        use std::fmt::Write;
+        let (single, plural) = match self {
+            Self::Insert => ("1 row inserted", " rows inserted"),
+            Self::Update => ("1 row updated", " rows updated"),
+            Self::Delete => ("1 row deleted", " rows deleted"),
+        };
+        if count == 1 {
+            return single.to_owned();
+        }
+        // A short format beginning with a placeholder otherwise grows
+        // after the digits. Reserve the complete reply, including zero.
+        let digits = count.checked_ilog10().unwrap_or(0) as usize + 1;
+        let mut reply = String::with_capacity(digits + plural.len());
+        write!(reply, "{count}").unwrap();
+        reply.push_str(plural);
+        reply
+    }
+}
+
 type Site = OnceLock<Result<MachineCode<Mutation>, PlException>>;
 
 fn kernel(kind: Kind) -> Result<&'static MachineCode<Mutation>, String> {
@@ -378,7 +400,7 @@ impl<'a> Update<'a> {
         if let Err(e) = store.finish_statement() {
             return storage_error(e);
         }
-        format!("{count} row{} updated", if count == 1 { "" } else { "s" })
+        Kind::Update.reply(count)
     }
 }
 
@@ -405,5 +427,21 @@ pub(super) fn delete(store: &mut Store, name: &str, condition: Option<&Expr>) ->
     if let Err(e) = store.finish_statement() {
         return storage_error(e);
     }
-    format!("{count} row{} deleted", if count == 1 { "" } else { "s" })
+    Kind::Delete.reply(count)
+}
+
+#[test]
+fn affected_row_replies_preserve_counts_and_plurality() {
+    for (kind, verb) in [
+        (Kind::Insert, "inserted"),
+        (Kind::Update, "updated"),
+        (Kind::Delete, "deleted"),
+    ] {
+        for count in [0, 1, 2, 9, 10, 99, 100, usize::MAX] {
+            let noun = if count == 1 { "row" } else { "rows" };
+            let reply = kind.reply(count);
+            assert_eq!(reply, format!("{count} {noun} {verb}"));
+            assert_eq!(reply.capacity(), reply.len());
+        }
+    }
 }

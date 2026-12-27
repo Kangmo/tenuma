@@ -1023,3 +1023,15 @@ unwinding is evicted by the next detach or lookup. Direct calls to
 Db::table_mut still invalidate live indexes. Tested ordinary writes,
 duplicate appends, unrelated indexes, external weak invalidation and
 savepoint and transaction rollback. No new unsafe operations.
+
+### M39w — Affected-row text
+
+Traced the native INSERT, UPDATE and DELETE calls and the ordinary INSERT
+SELECT, multi-insert, MERGE, RETURNING, UPDATE FROM and DELETE USING
+branches to the shared mutation kind. Success counts are still computed
+after validation and the storage error paths return before formatting.
+MERGE retains its original order, separators and empty result. RETURNING
+can extend the owned header for the projected values. The checked decimal
+log handles zero and the largest usize has at most 20 digits on this target.
+The probe prepares first and checks every row, including appended rows,
+after timing. The mixed batch is divisible into four statements per cycle.
