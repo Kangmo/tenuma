@@ -3701,3 +3701,30 @@ generation 402 after a kill and matched all nine final tables.
 | B | 1 | 47.33 | 29.30 | 36.26 | 42.33 |
 | B | 2 | 45.92 | 59.87 | 75.88 | 80.04 |
 | B | 4 | 33.74 | 122.52 | 209.73 | 242.84 |
+
+### Warehouse reply bytes after recovery
+
+The release CLI ran the mixed write batch on an isolated service with
+8 MiB shared slots. After generation 3 was acknowledged, the harness
+killed the single primary, started member 1 and queried all nine
+tables in a read-only batch over each transport. Both transports
+matched the replay export byte for byte. The database stayed at
+generation 3. The Linux client wrote to a regular file in each run.
+
+| Seed | Batch | Payload bytes | Socket bytes after setup | Socket reads | Read-only mappings |
+|---|---|---:|---:|---:|---:|
+| A | Mapped writes and reads | 186,686 | 8 | 1 | 1 |
+| A | Ordinary recovery query | 4,047,926 | 4,047,934 | 497 | 0 |
+| A | Mapped recovery query | 4,047,926 | 8 | 1 | 1 |
+| B | Mapped writes and reads | 187,329 | 8 | 1 | 1 |
+| B | Ordinary recovery query | 4,048,076 | 4,048,084 | 497 | 0 |
+| B | Mapped recovery query | 4,048,076 | 8 | 1 | 1 |
+
+The payload excludes the CLI's trailing newline. Each mapped client
+also received a one-byte handshake with a sealed descriptor and sent
+an acknowledgement. The eight-byte header is the complete socket
+receive traffic after setup for each mapped batch. The server still
+copies finalized bytes into the mapping, and stdout still consumes
+them. Read counts can vary with scheduling. The test sums successful
+transfers and checks byte totals independently of syscall count.
+Traces do not contribute to any throughput measurement.

@@ -1894,3 +1894,18 @@ lifetimes at the two Worker callbacks, shared row construction through
 all four callers and borrowed published rows at RETURNING. The
 malformed target never reaches the write kernel. Capture 73 shows
 both peers still at five after cold recovery. No new defect discovered.
+
+### M39ab5c — Warehouse transfer evidence
+
+Reviewed the shell option, client and member lifetimes, batch length,
+single-use read-only mapping and output path. The new verification
+switch is local to the disposable test process. It traces one CLI
+with stdout redirected to a regular file and compares the entire
+result first. Successful socket reads are summed, so a short header
+read is permitted. The SCM_RIGHTS handshake is independent of those
+bytes and the read-only mapping is verified separately. An unexpected
+body, descriptor, absent mapping or incomplete export fails the test.
+The recovered ordinary and mapped queries must both leave generation
+3 unchanged. Without the flag no tracer is invoked. Only the child
+started by the existing durable script is killed. No service protocol
+or mapping lifetime changed.

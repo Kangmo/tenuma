@@ -1521,3 +1521,27 @@ I23 review and remaining gaps
   values, synonym constraints, restart and both replay controls.
 - EXISTS / GAP. Column arity validation, case-sensitive DML identifiers
   and the other I24 grammar cases require separate coverage.
+
+#### M39ab5c — Reproducible receive-byte checks on the warehouse trace
+
+- EXISTS / HAVE. The real CLI negotiates a sealed read-only slot and
+  writes the mapped payload directly. The durable.sh harness already
+  drives a full batch, checks every byte, kills only its own process
+  and verifies the nine recovered tables against the replay export.
+- COMPOSITION / GAP. The existing durable check accepted an unknown
+  option without exercising shared memory. Add an explicit opt-in check
+  that traces only batch clients with stdout redirected to regular
+  files. Use the same owned disposable database for writes and restart.
+  Compare the read-only batch over both transports after the kill.
+  Verify one descriptor, one read-only mapping and header-only socket
+  receipt for each large mapped batch. Separate the one-byte handshake.
+- Require exact CLI output in every case. Check the ordinary socket
+  payload plus the eight-byte header and account separately for the
+  CLI newline. Check rejection of a missing mapping, unexpected body,
+  incomplete output and misspelled options. Retain the old plain mode
+  without a new runtime dependency. Run both frozen seeds.
+- M39ab5c COMPOSITION / HAVE. Both frozen traces, the ordinary path,
+  missing events, forced fallback, truncation and argument checks pass.
+- M39ab5 EXISTS / PARTIAL. A trusted client reads the slot in place.
+  The server copy and accounting for mappings retained after client
+  disconnect remain open. Preserve publication isolation.

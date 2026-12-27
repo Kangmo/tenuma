@@ -922,3 +922,13 @@ a per-branch column order and share the pending rows by real table,
 so a synonym cannot evade uniqueness checks. Compare the generation
 and each affected table after killing the server. Matching row counts
 alone cannot detect a publication to the wrong destination.
+
+### M39ab5c — Verify the data path as well as the output
+
+Both transports printed identical files even with an undersized slot.
+A functional comparison alone missed the socket fallback. Check
+descriptor delivery, read-only mmap and total post-handshake socket
+bytes. With strace -s 0 the descriptor array was abbreviated and
+the first counter mistook the setup byte for payload. Identify the
+SCM_RIGHTS exchange and the named mmap separately. Keep trace strings
+suppressed and prove rejection with an actual 64 KiB slot.

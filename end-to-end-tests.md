@@ -118,3 +118,5 @@ The CLI has usage and startup, a local SQL session (line input, results/errors, 
 - [x] I26. Commit an unrelated audit write after a shadowing SELECT and recover both the original table and audit row after SIGKILL.
 - [x] I25. Reject missing UPDATE or INSERT targets in plain SQL, PL/SQL, UPDATE FROM, RETURNING, empty or populated SELECT and conditional multitable writes.
 - [x] I25. Reject a bad destination at both batch preparation APIs. Check peer rows and unchanged generation after autocommit, failed COMMIT, ROLLBACK, SIGKILL and restart.
+- [x] M39ab5c. Trace the mapped warehouse write reply, kill the primary, and compare nine recovered tables over ordinary and mapped connections on both seeds.
+- [x] M39ab5c. Check ordinary mode and reject misspelled flags, forced socket fallback, missing descriptor, mapping or header and a truncated result.

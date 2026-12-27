@@ -95,14 +95,11 @@ For repeated large responses on a trusted local connection, set
 `ORACLE_SHARED_REPLY_BYTES=2097152` on **both** HA members before
 startup. This example reserves a 2 MiB reply slot per participating
 connection. Existing socket clients continue using the ordinary stream.
-For clients consuming replies in place, a 512 KiB slot
-(`ORACLE_SHARED_REPLY_BYTES=524288`) covers the 96 KB and 384 KB
-results that [consistently improved](oracle-rust-benchmarks.md#mapped-client-retest-with-bounded-appends).
-A 512 KiB slot keeps the 1.54 MB case on the stream. On the
-[latest in-place client run](oracle-rust-benchmarks.md#quoted-projections-and-local-clients-2026-12-27),
-2 MiB slots reduced median paired elapsed time by 29% for 1.54 MB
-replies. Earlier runs varied, so size the slot for the expected reply
-distribution and number of concurrent clients.
+In the [latest in-place client comparison](oracle-rust-benchmarks.md#local-clients-after-write-binding),
+a 2 MiB slot reduced median paired latency by 15–22% on 96 KB to
+1.54 MB replies. A 512 KiB slot keeps the largest of these on the
+stream. Size the slot for the expected reply distribution and number
+of concurrent clients.
 
 ```sh
 target/release/oracle --connect work/cluster --shared-replies
@@ -450,3 +447,17 @@ This creates disposable local processes, kills them and verifies recovery
 with 1, 2 and 4 clients. Every autocommit request in these traces must
 complete without a serialization retry. Explicit transaction conflicts
 are checked separately. See [durable measurements](oracle-rust-benchmarks.md#autocommit-writer-admission-2026-12-27).
+
+To verify [shared reply traffic on the warehouse trace](oracle-rust-benchmarks.md#warehouse-reply-bytes-after-recovery),
+use the same trace directory from `check.sh` and run the following
+from the project root on Linux with `strace` installed.
+
+```sh
+bash tests/benchmark/tpcc/durable.sh DIR --check-shared
+```
+
+This starts disposable local processes with 8 MiB slots, checks the
+mapped write batch, kills the primary and compares both transports
+against the nine recovered tables. The client traces and output stay
+under `DIR/ha.*`. Without the flag the original socket test runs and
+requires no tracer. Keep traced runs separate from throughput tests.
