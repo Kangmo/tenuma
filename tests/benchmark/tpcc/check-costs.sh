@@ -41,3 +41,16 @@ END {
     for (i in rows)
         for (n=64; n<=1024; n*=4) require_sample("rows",rows[i],n)
 }' "${1:?expected profile log}"
+
+# A fixed-width one-column response must never allocate a buffer per row.
+awk '
+/^COST phase=format .*meter=on/ {
+    for (i=2; i<=NF; ++i) {
+        split($i, field, "=")
+        values[field[1]] = field[2]
+    }
+    if (values["alloc"] != values["reps"] || values["realloc"] > values["reps"]) {
+        print "excess result buffers", $0
+        exit 1
+    }
+}' "${1:?expected profile log}"

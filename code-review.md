@@ -50,3 +50,5 @@
 - M39j traced scanning through all parser entries and durable completion. Confirmed lexical errors discard the token prefix and the transaction is aborted before publication. Existing damaged values are unchanged.
 - 3d4672a post-commit. Traced Lexer::tokens through number, parse and batch error paths. No token prefix survives lexical failure. Existing damaged records still need external checks.
 - M39k reviewed measurement lifetimes, allocator safety, normal replay isolation and syscall parsing. A missing update sample failed the completeness gate.
+- 52b81cd post-commit. Indexed measure and followed its callers through both sample boundaries and the allocator. Rechecked the staged mutation fixture, joined scopes and negative completeness test. No production meter.
+- M39l reviewed direct string output, numerical exactness and capacity bounds. Both seeds matched every byte of the previous replies and restored tables.

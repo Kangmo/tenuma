@@ -501,3 +501,44 @@ to the other rows, looking up staged changes for each comparison. The
 benchmark's large writable tables lack those keys, so this scaling issue
 cannot explain its entire gap to C. CPU hardware events were unavailable
 under the host perf policy. No cycle or cache-miss estimates are inferred.
+
+Code inspection adds another cost that strace cannot observe. For each
+non-packed direct scan candidate, the generated loop calls a native
+iterator helper and a predicate helper. The latter fills the numeric frame
+from typed slots and calls the compiled expression. For a match the loop
+calls either a counter helper or one row-opening helper plus one helper
+per projected column. Each generated call checks for errors. This is a
+call count from src/mlir/direct.rs, src/jit_emitter.rs and src/codegen.rs.
+The experiment does not isolate the cost in cycles of any one call.
+
+## M39l — direct result formatting
+
+One response buffer replaces per-cell and per-row formatting buffers.
+The 1,024-row whole-number projection took 29.30 µs to format, previously
+242.94 µs. The operation made one allocation and no reallocations at
+64, 256 and 1,024 rows. Arbitrary strings and wider replies may still grow.
+Four-worker execution of seed A made 41,617 allocation and 8,149 growth
+requests, down 25.1% combined. Bytes requested fell from 5,355,733 to
+5,038,430. There was no change to parsing or binding.
+
+Fifteen alternating trials per seed and worker count. Median mixed
+operations/s for execution, with the rate including preparation in
+parentheses. Each run validated the complete read stream and all tables.
+Seed A is the default and seed B uses TPCC_SEED=5450434320261228.
+The indexed Clang reference used the same profile-trained binary on both.
+Its workers start before the timed loop. SQL includes worker startup,
+formatting and rollback bookkeeping. Neither timing includes durable commit.
+
+| Seed | Workers | Prior SQL | Direct formatting | Indexed C |
+|---|---:|---:|---:|---:|
+| A | 1 | 46,858 (16,383) | 50,541 (16,815) | 1,364,176 (1,261,153) |
+| B | 1 | 46,959 (16,414) | 50,958 (16,905) | 1,377,958 (1,295,782) |
+| A | 4 | 65,240 (25,744) | 63,152 (25,080) | 854,251 (824,562) |
+| B | 4 | 65,743 (26,508) | 67,751 (27,050) | 896,706 (856,793) |
+
+One-worker execution won 29 of 30 pairs. Four workers won 19 of 30,
+with opposing shifts in the two seed medians. The four-worker timings
+do not establish a repeatable throughput improvement. The C gap remains
+large. A separate service run on each seed checked every reply byte
+against the earlier binary, killed the writer and compared all restored
+tables with the earlier output.

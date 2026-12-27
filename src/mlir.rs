@@ -17,6 +17,8 @@ mod resident;
 pub(crate) mod direct;
 mod filter;
 mod compound;
+#[cfg(test)]
+mod result_tests;
 
 use crate::sql as sqlmod;
 use crate::sql::ast::{Column, ColTy, Expr, JoinSpec, Statement, Table, TableConstraints, Value};
@@ -743,14 +745,33 @@ pub fn execute_select(store: &mut Store, stmt: &Statement) -> String {
 }
 
 pub fn format_result(cols: &[String], rows: &[Vec<Value>]) -> String {
-    let mut out = format!("{} rows selected.\n", rows.len());
-    if !rows.is_empty() {
-        out.push_str(&cols.join(" | "));
-        out.push('\n');
-        for r in rows {
-            out.push_str(&r.iter().map(|v| v.to_text()).collect::<Vec<_>>().join(" | "));
-            out.push('\n');
+    use std::fmt::Write;
+    // A typical numeric field has a sign, a few digits, 15 fractional
+    // places and a separator. Cap speculation for large or sparse results.
+    const FIELD_BYTES: usize = 24;
+    const MAX_RESERVE: usize = 64 * 1024;
+    let cells = rows.len().saturating_mul(cols.len());
+    let reserve = cells.saturating_mul(FIELD_BYTES).min(MAX_RESERVE);
+    let mut out = String::with_capacity("0 rows selected.\n".len() + reserve);
+    writeln!(out, "{} rows selected.", rows.len()).unwrap();
+    if rows.is_empty() {
+        return out;
+    }
+    for (index, name) in cols.iter().enumerate() {
+        if index > 0 {
+            out.push_str(" | ");
         }
+        out.push_str(name);
+    }
+    out.push('\n');
+    for row in rows {
+        for (index, value) in row.iter().enumerate() {
+            if index > 0 {
+                out.push_str(" | ");
+            }
+            value.write_text(&mut out).unwrap();
+        }
+        out.push('\n');
     }
     out
 }

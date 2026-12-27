@@ -77,11 +77,28 @@ impl Value {
     }
     pub fn to_text(&self) -> String {
         match self {
-            Value::Null => "NULL".to_string(),
-            Value::Int(n) => n.to_string(),
-            Value::Float(f) => format!("{:.15}", f),
-            Value::Text(s) => s.clone(),
-            Value::Bool(b) => b.to_string(),
+            Value::Text(text) => text.clone(),
+            _ => self.to_string(),
+        }
+    }
+
+    pub(crate) fn write_text(&self, out: &mut impl fmt::Write) -> fmt::Result {
+        match self {
+            Value::Null => out.write_str("NULL"),
+            Value::Int(n) => write!(out, "{n}"),
+            Value::Float(n) => {
+                // Direct projections promote integers to f64. Exact whole
+                // values need no decimal conversion. Keep the sign of -0.
+                const EXACT_LIMIT: f64 = (1_u64 << f64::MANTISSA_DIGITS) as f64;
+                let whole = *n as i64;
+                if n.abs() < EXACT_LIMIT && (whole as f64).to_bits() == n.to_bits() {
+                    write!(out, "{whole}.000000000000000")
+                } else {
+                    write!(out, "{n:.15}")
+                }
+            }
+            Value::Text(text) => out.write_str(text),
+            Value::Bool(b) => out.write_str(if *b { "true" } else { "false" }),
         }
     }
     pub fn is_null(&self) -> bool { matches!(self, Value::Null) }
@@ -132,7 +149,11 @@ pub enum Expr {
     Window { func: String, args: Vec<Expr>, partition_by: Vec<Expr>, order_by: Vec<(Expr, bool)> },
 }
 
-impl fmt::Display for Value { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "{}", self.to_text()) } }
+impl fmt::Display for Value {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        self.write_text(f)
+    }
+}
 impl fmt::Display for Expr {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {

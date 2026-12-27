@@ -40,3 +40,4 @@ The CLI has usage and startup, a local SQL session (line input, results/errors, 
 - [x] M39i. Bind repeated numeric SQL shapes per table. Verify isolated constants, typed exits, schema rebinding, independent seeded workloads and cold recovery.
 - [x] M39j. Preserve exponent values, quoted UTF-8 and PL/SQL ranges. Reject invalid literals and incomplete comments before publication. Verify cold restart.
 - [x] M39k. Verify phase boundaries, known allocator totals, warmed 64/256/1024-row cases, missing measurement rejection and exact outputs on both driver seeds at 1 and 4 workers.
+- [x] M39l. Preserve all result bytes including floating-point boundaries, signed zero, empty and ragged rows, embedded newlines and UTF-8. Require one buffer per fixed-width response and compare both seeds after SIGKILL.

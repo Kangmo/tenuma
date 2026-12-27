@@ -342,3 +342,10 @@ The lexer converted bad integer and floating values to zero and tested only for 
 
 ## M39k
 Whole-process system-call totals combined allocator arena growth, JIT publication, thread setup and fixture work. Bracket each phase, separate writable and executable mprotect, and run allocation counters separately from clocks. strace stack addresses were ELF file offsets. Resolve them with the text segment virtual-address delta or addr2line reports unrelated functions. A separate fixed-address allocator probe matched every request and byte.
+
+## M39l
+A one-column numeric reply allocated a vector and two strings per row,
+plus growth for precision formatting. Write through fmt::Write directly
+and reserve one bounded estimate. Numeric equality alone would lose the
+sign of negative zero. Test exact float bit round trips and compare to
+the unoptimized standard formatter around the integer precision boundary.

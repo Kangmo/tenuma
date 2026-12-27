@@ -255,3 +255,16 @@ M39k EXISTS / HAVE for phase and scaling measurements. M39l GAP for direct
 formatting, M39m GAP for unchanged key validation, M39n GAP for repeated
 assignment and filter compilation. Avoid extending a microbenchmark result
 to the full driver without paired timings.
+
+M39l. Reuse Value display for direct output to the result string. Cache
+neither row values nor borrowed SQL beyond the call. Keep 15 decimal
+places and the existing std formatter for fractional, nonfinite, negative
+zero and very large inputs. Use integer printing for exact small whole
+floats. Bound the initial reservation and test empty, irregular, Unicode
+and numeric cases against the earlier format. Check flat allocations,
+all replies and durable outputs, then alternate old, new and C on both
+seeds. Reject any change to emitted bytes.
+
+M39l EXISTS / HAVE. Exact fixed-precision output, one-buffer control,
+recovery and paired timing checks passed. Four-worker throughput gains
+remain inconclusive. M39m and M39n remain open.

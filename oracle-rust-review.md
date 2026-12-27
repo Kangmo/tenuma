@@ -799,3 +799,14 @@ Traced CLI, session, batch and PL/SQL entry through Lexer::tokens and Parser::pa
 
 ## M39k
 Traced both cfg builds from replay through authoritative snapshot checks, parse, binding, joined worker execution and drop. Markers are external to the wall and allocator samples. All allocator methods forward the original layout, growth size and pointer and use no recursive allocations. getrusage reads initialized storage only after success. Checked the missing marker case and both reports. No engine or ordinary replay instrumentation is enabled by default.
+
+## M39l
+Reviewed execute_select, exec_stmt and Worker::compile through format_result.
+An empty result returns after its count. Empty headers and ragged rows still
+emit their own newline. All writes use safe String growth. The initial
+estimate saturates and is capped before addition. Value::to_text takes a
+direct text clone or invokes Display, which calls write_text on primitive
+fields only. No recursive Display call. The f64 conversion compares exact
+round-trip bits below the consecutive integer bound and leaves negative
+zero to the existing standard formatter. Formatting has no dependency on
+thread-local state. No changes to native compilation or publication.
