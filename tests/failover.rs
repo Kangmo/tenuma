@@ -517,6 +517,8 @@ fn invalid_admission_limit_does_not_start_a_writer() {
         ("ORACLE_BATCH_THREADS", "-2"),
         ("ORACLE_IO_TIMEOUT_SECS", "never"),
         ("ORACLE_MAX_REPLY_BYTES", "0"),
+        ("ORACLE_SHARED_REPLY_BYTES", "65535"),
+        ("ORACLE_SHARED_REPLY_BYTES", "16777217"),
     ] {
         let dir = Cluster::new("invalid-admission");
         let mut member = Member(

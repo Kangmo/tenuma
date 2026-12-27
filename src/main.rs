@@ -5,6 +5,7 @@ use std::io::{self, BufRead};
 const USAGE: &str = "Usage: oracle [-srvr | --sql] [-l port] [--memory | -d dir] [--numa policy]
   --ha DIR --member N  run HA member 0 or 1 on a shared local directory
   --connect DIR       SQL session with current HA primary
+  --shared-replies    use a negotiated Linux reply mapping with --connect
   --batch-workers N   send stdin as one atomic SQL batch with --connect
   --backup DIR --to NEW   copy one committed HA snapshot to a new directory
   --restore DIR --to NEW  restore a snapshot into a new HA directory
@@ -23,6 +24,7 @@ fn run() -> io::Result<()> {
     let mut member = None;
     let mut connect = None;
     let mut workers = None;
+    let mut shared = false;
     let mut port = None;
     let mut directory = None;
     let mut memory = false;
@@ -45,6 +47,7 @@ fn run() -> io::Result<()> {
             "--batch-workers" if workers.is_none() => {
                 workers = Some(value()?.parse::<usize>().map_err(io::Error::other)?)
             }
+            "--shared-replies" if !shared => shared = true,
             "--connect" => connect = Some(value()?),
             "--sql" => local = true,
             "--memory" => memory = true,
@@ -60,7 +63,7 @@ fn run() -> io::Result<()> {
     }
     let ha_mode = cluster.is_some() || connect.is_some() || copy.is_some();
     if memory && directory.is_some()
-        || workers.is_some() && connect.is_none()
+        || (workers.is_some() || shared) && connect.is_none()
         || local && (server || port.is_some())
         || cluster.is_some() != member.is_some()
         || cluster.is_some() && connect.is_some()
@@ -71,6 +74,9 @@ fn run() -> io::Result<()> {
         return Err(io::Error::other("conflicting startup options"));
     }
     if let Some(path) = connect {
+        if shared {
+            return ha::connect_shared(path.as_ref(), workers);
+        }
         return match workers {
             Some(n) => ha::connect_batch(path.as_ref(), n),
             None => ha::connect(path.as_ref()),

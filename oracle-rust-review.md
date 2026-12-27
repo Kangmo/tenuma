@@ -1271,3 +1271,27 @@ process killed with an open transaction in the Docker harness.
   mask bounds and per-sample sums. The known-shape control depends on
   the non-NULL fixture and stable column positions. It cannot be applied
   to arbitrary SQL without a proof of that property.
+
+## M39ab5b — Shared Unix client replies
+
+- Followed CLI option parsing through the shared session initializer,
+  handshake, ordinary statements and whole batches. A refused handshake
+  ends before sending SQL. The legacy path retains its frame and the
+  client rejects a reserved handshake line in ordinary stdin.
+- Checked placement after Session::complete. Only authorized, completed
+  replies reach the slot. Explicit transactions can see their own work.
+  Failed worker output and cross-session pool bytes never enter it.
+  The consumption acknowledgement has no transaction semantics.
+- Checked the producer allocation, seal order, ownership and failure
+  paths. posix_fallocate reserves the bounded region before sharing.
+  The receiving control length holds one int without alignment padding.
+  MSG_CMSG_CLOEXEC and owning the fd before marker and truncation checks
+  prevent leaks on rejected transfers. Check required seals before size.
+  The kernel closes surplus descriptors on ancillary truncation.
+- Saturating reply length includes all separators, with overflow outside
+  the slot limit. The write cursor advances by exactly those lengths.
+  The receiving map cannot shrink. Raw write handles interruption, short
+  progress and errors without forming Rust references to peer-writable
+  memory. Flush the locked output before raw writes and before ACK.
+  Closing a socket drops only this mapping and its private transaction.
+  A peer retaining a descriptor or a mapping can prolong its lifetime.

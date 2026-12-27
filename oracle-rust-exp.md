@@ -617,3 +617,15 @@ file creation and mapping cost more than the stream. Future-write seals
 let an established producer keep writing, and the receiver saw those
 writes before notification. Publish only session-authorized results and
 require completion before slot reuse. Check seals before trusting size.
+
+A rollback assertion after a stalled ACK failed with EPIPE. strace
+showed two recvfrom calls timing out together, one on the session
+waiting for ACK and one on the idle observer. Use a new observer for
+the post-timeout count. Do not weaken admission timeouts for a test.
+
+The warm mapping was faster in a direct process probe but slower for
+CLI output to a pipe. Traces showed the ordinary Rust io::copy path
+already splices socket data to a pipe, while a shared mapping requires
+write and ACK. Regular files used many reads and writes on the ordinary
+path and benefited from the mapping. Keep negotiation opt-in and test
+the actual destination. Never substitute a null sink for a consumer.

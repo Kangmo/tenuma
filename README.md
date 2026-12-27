@@ -73,6 +73,55 @@ SQL
 - The standby refreshes from committed storage on a 25 ms polling interval. After losing a process, the survivor takes the kernel writer lock and reconciles the published generation before listening. Restart a dead member with its prior ID to rejoin. After both exit, either can recover first. Reconnect after a lost connection and check business keys before replaying any writes. A lost commit response can mean the commit already succeeded.
 - Use trusted local clients, a directory accessible only to the service account and a filesystem with reliable file locks, atomic rename and fsync. No network election, host redundancy, recovery from destroyed shared storage or protection against a hung writer. The shared commit marker is required for recovery. A corrupt replica can be read from the other copy. Restore damaged storage before relying on redundancy again. Both copies failing validation stops startup.
 
+### Shared local replies on Linux
+
+Use this for a client that reads large responses in place or repeatedly
+writes them to a regular file. **For pipes, prefer the normal client.**
+Its Linux splice path was faster in the [live comparison](oracle-rust-benchmarks.md#native-shared-reply-service-2026-12-27).
+
+For repeated large responses on a trusted local connection, set
+`ORACLE_SHARED_REPLY_BYTES=2097152` on **both** HA members before
+startup. This example reserves a 2 MiB reply slot per participating
+connection. Existing socket clients continue using the ordinary stream.
+
+```sh
+target/release/oracle --connect work/cluster --shared-replies
+target/release/oracle --connect work/cluster --shared-replies --batch-workers 4 < workload.sql
+```
+
+The option requires a successful handshake before submitting SQL. A
+disabled or incompatible service causes the command to fail. Requests,
+errors and replies smaller than 64 KiB or larger than the slot still
+travel over the socket. A larger slot does not override the SQL reply
+limit. The server copies completed output into one session-private
+memfd. The CLI writes the read-only mapping directly to stdout and
+acknowledges consumption before the server can reuse it. There is one
+server copy. The client avoids allocating or reading a socket payload
+buffer for those bytes. No table or query scratch is shared.
+
+The slot is visible to that client throughout the session, including
+previous replies and any results of its own open transaction. Keep the
+directory private. A peer can keep its own mapping after disconnect,
+which can retain the pages. The client must finish consuming each
+mapped reply within the socket timeout. Losing an acknowledgement
+closes the session. It does not reverse a published transaction. Verify
+business keys before replaying writes. Reconnect after failover to get
+a new slot. Small or one-shot requests may cost more with negotiation.
+
+For another local client, send `@shm 1\n` as the first line and receive
+one byte with recvmsg and MSG_CMSG_CLOEXEC. Require `M` and exactly one
+SCM_RIGHTS descriptor with no control truncation. The disabled server
+answers `N` and closes. Require F_SEAL_GROW, F_SEAL_SHRINK,
+F_SEAL_FUTURE_WRITE and F_SEAL_SEAL before checking the file size against
+the configured range. Map it
+read-only with MAP_SHARED and close the descriptor. The normal eight-byte
+big-endian reply length uses bit 63 to signal a mapped payload. Clear
+that bit and validate the byte count against 65536 and the mapping size.
+Consume bytes starting at offset zero before sending one byte `0x06`.
+Drop all references before acknowledging. A clear high bit means to
+read the inline body normally without an acknowledgement. Treat an
+incomplete response as a disconnect. Never retry a write blindly.
+
 ### Limit concurrent HA work
 
 Set these environment variables on **each** member before starting it.
@@ -84,6 +133,7 @@ Invalid settings fail startup before any database files are created.
 | `ORACLE_BATCH_THREADS` | 63 | Shared budget for additional batch threads, zero permits only single-worker batches |
 | `ORACLE_IO_TIMEOUT_SECS` | 300 | Inactivity timeout per blocking socket read or write, at least 1 second |
 | `ORACLE_MAX_REPLY_BYTES` | 67108864 | Maximum successful SQL payload in UTF-8 bytes per request, from 1 to 4294967295 |
+| `ORACLE_SHARED_REPLY_BYTES` | 0 | Disable mapped replies at zero, or reserve 65536–16777216 bytes per negotiated connection |
 
 A batch requesting four workers runs on its session thread plus three
 reserved threads. Capacity is reserved before parsing and released when

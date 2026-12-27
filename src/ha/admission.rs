@@ -9,6 +9,7 @@ pub(super) struct Limits {
     pub batch_threads: Capacity,
     pub timeout: Duration,
     pub reply_bytes: usize,
+    pub shared_bytes: usize,
 }
 
 impl Limits {
@@ -17,7 +18,12 @@ impl Limits {
         let threads = setting("ORACLE_BATCH_THREADS", 63, 0)?;
         let timeout = setting("ORACLE_IO_TIMEOUT_SECS", 300, 1)?;
         let reply_bytes = setting("ORACLE_MAX_REPLY_BYTES", 64 * 1024 * 1024, 1)?;
+        let shared_bytes = setting("ORACLE_SHARED_REPLY_BYTES", 0, 0)? as usize;
+        if shared_bytes != 0 {
+            super::shared::validate_size(shared_bytes)?;
+        }
         Ok(Self {
+            shared_bytes,
             reply_bytes: reply_bytes as usize,
             sessions: Capacity::new(sessions as usize),
             batch_threads: Capacity::new(threads as usize),

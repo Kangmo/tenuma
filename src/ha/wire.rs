@@ -2,6 +2,7 @@
 //! followed by UTF-8 lines. An invalid frame closes the session before SQL.
 use super::{io, BufRead, Path, Read, UnixStream, Write, MAX_REQUEST};
 
+use super::shared::{Slot, MAPPED};
 use std::io::IoSlice;
 
 /// The callback cannot return a borrow of input. It may return replies
@@ -55,7 +56,10 @@ pub(super) fn with_batch<T>(
 }
 
 pub(super) fn batch_len(rows: &[&str]) -> usize {
-    rows.iter().map(|row| row.len()).sum::<usize>() + rows.len().saturating_sub(1)
+    rows.iter()
+        .fold(rows.len().saturating_sub(1), |total, row| {
+            total.saturating_add(row.len())
+        })
 }
 
 /// The wire payload is exactly rows.join("\n"), without the joined allocation.
@@ -108,10 +112,19 @@ fn write_batch_request(out: &mut impl Write, workers: usize, body: &str) -> io::
     )
 }
 
-fn receive(socket: &mut UnixStream, out: &mut impl Write, fail_on_error: bool) -> io::Result<()> {
+fn receive(
+    socket: &mut UnixStream,
+    out: &mut io::StdoutLock<'_>,
+    fail_on_error: bool,
+    slot: Option<&Slot>,
+) -> io::Result<()> {
     let mut length = [0; 8];
     socket.read_exact(&mut length)?;
     let size = u64::from_be_bytes(length);
+    if size & MAPPED != 0 {
+        let slot = slot.ok_or_else(|| io::Error::other("unexpected shared reply"))?;
+        return slot.receive(socket, size & !MAPPED, out);
+    }
     let mut body = socket.take(size);
     if fail_on_error && size >= 4 {
         let mut prefix = [0; 4];
@@ -132,22 +145,42 @@ fn receive(socket: &mut UnixStream, out: &mut impl Write, fail_on_error: bool) -
 }
 
 pub fn connect(root: &Path) -> io::Result<()> {
+    connect_session(root, None, false)
+}
+
+pub fn connect_shared(root: &Path, workers: Option<usize>) -> io::Result<()> {
+    connect_session(root, workers, true)
+}
+
+/// A lost acknowledgement must be reconciled before retry.
+pub fn connect_batch(root: &Path, workers: usize) -> io::Result<()> {
+    connect_session(root, Some(workers), false)
+}
+
+fn connect_session(root: &Path, workers: Option<usize>, shared: bool) -> io::Result<()> {
+    let batch = workers.map(|_| read_batch()).transpose()?;
     let mut socket = UnixStream::connect(root.join("primary.sock"))?;
+    let slot = shared.then(|| Slot::request(&mut socket)).transpose()?;
+    if let (Some(n), Some(body)) = (workers, batch) {
+        write_batch_request(&mut socket, n, &body)?;
+        return receive(&mut socket, &mut io::stdout().lock(), true, slot.as_ref());
+    }
     let mut out = io::stdout().lock();
     for line in io::stdin().lock().lines() {
         let line = line?;
         if line.trim().is_empty() {
             continue;
         }
+        if line == super::shared::REQUEST.trim_end() {
+            return Err(io::Error::other("reserved shared reply handshake"));
+        }
         writeln!(socket, "{line}")?;
-        receive(&mut socket, &mut out, false)?;
+        receive(&mut socket, &mut out, false, slot.as_ref())?;
     }
     Ok(())
 }
 
-/// The opt-in client sends one complete, bounded request and exits nonzero
-/// on a SQL error. A lost acknowledgement must be reconciled before retry.
-pub fn connect_batch(root: &Path, workers: usize) -> io::Result<()> {
+fn read_batch() -> io::Result<String> {
     let mut body = String::new();
     let size = io::stdin()
         .lock()
@@ -156,9 +189,7 @@ pub fn connect_batch(root: &Path, workers: usize) -> io::Result<()> {
     if size as u64 > MAX_REQUEST {
         return Err(io::Error::other("oversized batch"));
     }
-    let mut socket = UnixStream::connect(root.join("primary.sock"))?;
-    write_batch_request(&mut socket, workers, &body)?;
-    receive(&mut socket, &mut io::stdout().lock(), true)
+    Ok(body)
 }
 
 #[cfg(test)]

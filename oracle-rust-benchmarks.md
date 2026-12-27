@@ -1628,7 +1628,7 @@ The producer would have to write directly to the mapped area. Copying
 a finished String there would add a pass. Validate size, offsets and
 seals, scope descriptors to each client and bound outstanding mappings
 until disconnect. Measure descriptor and mapping costs against the
-current stream first. No descriptor protocol is enabled.
+current stream first. This assessment preceded the opt-in M39ab5b implementation below.
 
 ## Fused unordered projection, 2026-12-27
 
@@ -1793,3 +1793,64 @@ and wrong-length descriptors without a descriptor leak. Killing either
 process before or after transfer demonstrated EOF and the continuing
 validity of mappings already received. A descriptor alone never proves
 a transaction committed.
+
+## Native shared reply service, 2026-12-27
+
+M39ab5b uses the release HA server with a 2 MiB slot per participating
+connection and an explicit acknowledgement for each mapped reply.
+These are local client latency measurements, separate from the prepared
+warehouse comparison. The server on CPU 2 executed
+`select v from m where id<N` over 256 resident rows with distinct
+integer keys starting at zero and a 6,000-byte Korean string per row.
+The client ran on CPU 3 or 44. Every query used the live SQL protocol,
+including parsing, execution, formatting and delivery. There is no C
+comparison in this test.
+
+Across 15 alternating pairs per cell, the table gives median microseconds
+per request for the ordinary stream and negotiated mapping, then the
+median within-pair change in elapsed time. Negative is faster. The
+6,020-byte control always travels inline.
+
+| Bytes | Client CPU | Repeats | Direct stream / shared | File stream / shared | Pipe stream / shared |
+|---:|---:|---:|---:|---:|---:|
+| 6,020 | 3 | 256 | 28.65 / 28.50 (+0.15%) | 44.09 / 45.78 (+5.40%) | 35.60 / 38.33 (+7.97%) |
+| 6,020 | 44 | 256 | 32.99 / 33.19 (+0.52%) | 48.01 / 50.82 (+5.91%) | 40.74 / 43.40 (+6.53%) |
+| 96,036 | 3 | 128 | 66.46 / 52.37 (-20.82%) | 192.23 / 107.89 (-43.75%) | 67.36 / 98.70 (+46.56%) |
+| 96,036 | 44 | 128 | 77.65 / 66.70 (-14.11%) | 182.26 / 117.63 (-35.52%) | 79.92 / 107.51 (+34.42%) |
+| 384,084 | 3 | 48 | 195.63 / 140.01 (-27.59%) | 702.05 / 332.42 (-57.22%) | 199.87 / 335.13 (+69.49%) |
+| 384,084 | 44 | 48 | 216.98 / 186.99 (-14.42%) | 623.28 / 319.40 (-48.54%) | 241.07 / 368.69 (+53.46%) |
+| 1,536,277 | 3 | 24 | 1,923.80 / 1,766.09 (-5.67%) | 3,309.48 / 2,075.82 (-36.95%) | 1,961.29 / 2,554.43 (+29.96%) |
+| 1,536,277 | 44 | 24 | 1,903.88 / 1,833.33 (-3.13%) | 3,414.67 / 2,221.20 (-34.58%) | 1,990.91 / 2,521.92 (+26.97%) |
+
+- Direct uses two persistent connections to the real server. A Python
+  client receives into a reusable buffer or reads the shared slot in
+  place, computes CRC32 over the whole response and sends ACK only for
+  mapped data. It also checks all bytes during warmup. Session setup
+  is outside this interval.
+- File and pipe use the Rust CLI, including process launch, handshake
+  and shutdown amortized over the indicated repeats. Each file was
+  opened before timing. Its size and CRC32 were checked after timing.
+  The file result measures buffered writes without fsync. The pipe
+  reader checksummed all bytes during the run. Before timing, both
+  modes also matched the expected output byte for byte under strace.
+- For two 384,084-byte replies, tracing showed the unmodified pipe path
+  used 15 splice calls and two writes for trailing newlines. Mapped
+  output instead issued four writes including newlines and two ACKs.
+  For a regular file the ordinary path used 96 recvfrom calls and 188
+  writes. The mapped path used two recvfrom calls for lengths, one
+  recvmsg to obtain the descriptor and four writes. All four outputs
+  matched at 768,170 bytes. Syscall counts can vary with short I/O.
+- Prefer the stream when piping the CLI into another process. A client
+  consuming data in place or repeatedly writing large results to a
+  regular file can benefit from the mapping. The server still copies
+  the authorized reply into the slot. A new client cannot recover that
+  memory after failover. The server never treats ACK as COMMIT.
+
+The ordinary and mapped four-worker durable batch tests matched every
+reply and all nine recovered tables for both warehouse seeds. Separately
+the independent-transaction test on the ordinary protocol reached
+generation 402 with 400 commits and 200 reads at 1, 2 and 4 clients
+on both seeds. It measured 44.79, 44.19 and 44.65 requests/s on A and
+40.35, 29.73 and 31.52 on B. Four clients encountered 820 and 890
+serialization conflicts respectively. Durable writer scaling remains
+open. These rates are unrelated to volatile prepared SQL execution.

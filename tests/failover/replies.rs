@@ -131,3 +131,164 @@ fn pipelined_batches_keep_exact_boundaries_and_reject_invalid_utf8() {
         assert_eq!(client.sql(&batch(query)), expected);
     }
 }
+
+fn mapped_cli(dir: &Cluster, sql: &str, batch: bool) -> std::process::Output {
+    use std::process::Stdio;
+    let mut command = Command::new(ORACLE);
+    command.arg("--connect").arg(&dir.0).arg("--shared-replies");
+    if batch {
+        command.args(["--batch-workers", "1"]);
+    }
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(sql.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn shared_replies_require_negotiation_before_sql() {
+    let dir = Cluster::new("shared-off");
+    let mut writer = dir.start("0");
+    let mut normal = dir.primary("0", &mut writer);
+    let before = normal.sql("STATUS");
+    let result = mapped_cli(&dir, "create table forbidden(id int)\n", false);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("shared replies unavailable"));
+    assert_eq!(normal.sql("STATUS"), before);
+    normal.check("select * from forbidden", "ORA-00942");
+}
+
+#[test]
+fn mapped_and_inline_cli_results_match_across_reuse_and_rollback() {
+    let dir = Cluster::new("shared-cli");
+    let mut writer = Member(
+        Command::new(ORACLE)
+            .arg("--ha")
+            .arg(&dir.0)
+            .args(["--member", "0"])
+            .env("ORACLE_SHARED_REPLY_BYTES", "131072")
+            .spawn()
+            .unwrap(),
+    );
+    let mut client = dir.primary("0", &mut writer);
+    client.check(
+        "create table msg(id int primary key, v varchar2(4000))",
+        "created",
+    );
+    let text = "서울".repeat(500);
+    let rows = (0..48)
+        .map(|i| format!("({i},'{text}')"))
+        .collect::<Vec<_>>()
+        .join(",");
+    client.check(&format!("insert into msg values{rows}"), "48 rows inserted");
+    let short = "select v from msg where id=0";
+    let large = "select v from msg where id<32";
+    let over = "select v from msg where id>=0";
+    let mut sql = String::new();
+    let mut expected = String::new();
+    for query in [short, large, over, large, short] {
+        sql.push_str(query);
+        sql.push('\n');
+        expected.push_str(&client.sql(query));
+        expected.push('\n');
+    }
+    assert!(client.sql(large).len() > 65536);
+    assert!(client.sql(over).len() > 131072);
+    let output = mapped_cli(&dir, &sql, false);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert_eq!(output.stdout, expected.as_bytes());
+    let body = format!("{large}\n{short}\n");
+    let output = mapped_cli(&dir, &body, true);
+    assert!(output.status.success());
+    assert_eq!(
+        output.stdout,
+        format!("{}\n{}\n", client.sql(large), client.sql(short)).as_bytes()
+    );
+    let failed = mapped_cli(
+        &dir,
+        &format!("{large}\nupdate msg set v='lost' where id=0\ninsert into msg values(0,'bad')\n"),
+        true,
+    );
+    assert!(!failed.status.success());
+    assert!(failed.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("ORA-00001"));
+    assert_eq!(client.sql(short), format!("1 rows selected.\nV\n{text}\n"));
+}
+
+// Read only the handoff marker. Linux discards the attached descriptor
+// when read(2) has no control buffer. Intentionally withhold consumption.
+fn pending_client(dir: &Cluster) -> Client {
+    let mut client = Client::connect(&dir.0).unwrap();
+    client.0.write_all(b"@shm 1\n").unwrap();
+    let mut marker = [0];
+    client.0.read_exact(&mut marker).unwrap();
+    assert_eq!(marker, *b"M");
+    client
+}
+
+fn pending_reply(client: &mut Client, request: &str) {
+    client.0.write_all(request.as_bytes()).unwrap();
+    let mut header = [0; 8];
+    client.0.read_exact(&mut header).unwrap();
+    let length = u64::from_be_bytes(header);
+    let tag = 1u64 << 63;
+    assert!((tag + 65536..=tag + 131072).contains(&length));
+}
+
+#[test]
+fn pending_mapped_reply_does_not_decide_commit_or_rollback() {
+    let dir = Cluster::new("mapped-ack");
+    let mut writer = Member(
+        Command::new(ORACLE)
+            .arg("--ha")
+            .arg(&dir.0)
+            .args(["--member", "0"])
+            .env("ORACLE_SHARED_REPLY_BYTES", "131072")
+            .env("ORACLE_IO_TIMEOUT_SECS", "1")
+            .spawn()
+            .unwrap(),
+    );
+    let mut ordinary = dir.primary("0", &mut writer);
+    ordinary.check(
+        "create table t(id int primary key, v varchar2(4000))",
+        "created",
+    );
+    let payload = "a".repeat(3000);
+    ordinary.check(
+        &format!("insert into t values(0,'{payload}')"),
+        "1 row inserted",
+    );
+    let select = "select v from t where id=0\n".repeat(24);
+    let request = |body: &str| format!("@batch 1 {}\n{body}", body.len());
+    for invalid in [true, false] {
+        let mut stalled = pending_client(&dir);
+        stalled.check("begin", "Begin");
+        stalled.check("insert into t values(1,'private')", "1 row inserted");
+        pending_reply(&mut stalled, &request(&select));
+        ordinary.count(1);
+        if invalid {
+            stalled.0.write_all(b"!commit\n").unwrap();
+        }
+        assert_eq!(stalled.0.read(&mut [0]).unwrap(), 0);
+        // The observer has the same idle timeout as the blocked session.
+        ordinary = Client::connect(&dir.0).unwrap();
+        ordinary.count(1);
+    }
+    let mut client = pending_client(&dir);
+    let write = format!("insert into t values(1,'durable')\n{select}");
+    pending_reply(&mut client, &request(&write));
+    drop(writer);
+    let mut cold = dir.start("1");
+    let mut recovered = dir.primary("1", &mut cold);
+    recovered.count(2);
+    recovered.check("select v from t where id=1", "durable");
+}

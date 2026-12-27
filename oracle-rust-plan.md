@@ -851,3 +851,37 @@ costs, M40d2 memory limits and production qualification remain open.
 M39ab5a COMPOSITION / HAVE for the transport experiment. Reuse reduced
 warm latency, and a fresh sealed file never won. M39ab5b GAP for a native
 opt-in session with explicit completion, resource limits and live tests.
+
+#### M39ab5b — Opt-in Linux mapped replies
+
+- COMPOSITION / GAP. Off by default. ORACLE_SHARED_REPLY_BYTES enables
+  one 64 KiB to 16 MiB slot per admitted session. Require --connect with
+  --shared-replies on the client. Only the initial @shm 1 line can
+  negotiate the mapping. Fail before sending SQL if unavailable. Legacy
+  clients, successful payload byte limits and worker execution stay intact.
+- NEW / GAP. Create an anonymous Linux memfd. Allocate the full slot,
+  map the producer first, seal size and future writes and disallow added
+  seals. Pass one descriptor with SCM_RIGHTS, validate the marker,
+  truncation, seals and size before read-only mapping, and close both
+  descriptors. Reject missing or additional descriptors. Use the upper
+  length bit for mapped responses, require a one-byte acknowledgement
+  before reuse, enforce existing socket timeouts and close on failure.
+- COMPOSITION / GAP. Copy finalized replies at least 64 KiB up to the
+  negotiated size, including separators, directly from the existing
+  borrowed parts. Keep small, oversized and error responses inline.
+  Use raw write to stdout without constructing a Rust reference to
+  externally writable bytes. Keep errors, rollback, timeout, SIGKILL and
+  commit uncertainty semantics. Verify Linux kernel permissions, client
+  output, ACK stalls, independent sessions and a repeated native run.
+
+M39ab5b COMPOSITION / HAVE for bounded opt-in mapped replies, explicit
+ACK, rejection, fallback for out-of-range payloads and recovery tests.
+The service copies from authorized results only. Direct generation into
+an already visible slot remains excluded because the recipient can see
+pre-publication bytes. M39ab5 PARTIAL for eliminating the server copy.
+GAP for immutable, privately produced output with amortized publication
+and for accounting across mappings retained by untrusted peers. Trusted
+local clients remain a deployment prerequisite. Keep the default stream
+for pipes. Other open items include M39ab3 cache and synchronization,
+M39ab2b sparse typed intermediates, M39ac cold indexes, M40d2 memory
+accounting and the PL/SQL gap registry.

@@ -2,9 +2,10 @@
 // kernel locks and socket. Only the lock holder may publish or listen.
 mod admission;
 mod backup;
+mod shared;
 mod wire;
 pub use backup::copy_snapshot;
-pub use wire::{connect, connect_batch};
+pub use wire::{connect, connect_batch, connect_shared};
 mod storage;
 mod transaction;
 
@@ -161,6 +162,8 @@ fn handle(stream: &mut UnixStream, engine: &Engine) -> io::Result<()> {
     let mut buffers = crate::sql::batch::ReplyBuffers::default();
     let mut scratch = String::new();
     let mut line = String::new();
+    let mut first = true;
+    let mut slot = None;
     loop {
         line.clear();
         let count = input.by_ref().take(MAX_REQUEST + 1).read_line(&mut line)?;
@@ -170,18 +173,46 @@ fn handle(stream: &mut UnixStream, engine: &Engine) -> io::Result<()> {
         if count as u64 > MAX_REQUEST || !line.ends_with('\n') {
             return Err(io::Error::other("oversized or incomplete request"));
         }
+        if std::mem::take(&mut first) && line == shared::REQUEST {
+            if engine.limits.shared_bytes == 0 {
+                return input.get_mut().write_all(b"N");
+            }
+            slot = Some(shared::Slot::offer(
+                input.get_ref(),
+                engine.limits.shared_bytes,
+            )?);
+            continue;
+        }
         if let Some(header) = line.strip_prefix("@batch ") {
             let result = wire::with_batch(header, &mut input, &mut scratch, |workers, body| {
                 session.batch(body, workers, engine, &mut buffers)
             })?;
             match result {
-                Ok(rows) => wire::write_batch_reply(input.get_mut(), &rows)?,
+                Ok(rows) => {
+                    if !send_mapped(&mut slot, &mut input, &rows)? {
+                        wire::write_batch_reply(input.get_mut(), &rows)?;
+                    }
+                }
                 Err(error) => reply(input.get_mut(), &error)?,
             }
             buffers.trim();
         } else {
-            reply(input.get_mut(), &session.execute(line.trim(), engine))?;
+            let result = session.execute(line.trim(), engine);
+            if result.starts_with("ORA-") || !send_mapped(&mut slot, &mut input, &[&result])? {
+                reply(input.get_mut(), &result)?;
+            }
         }
+    }
+}
+
+fn send_mapped(
+    slot: &mut Option<shared::Slot>,
+    input: &mut BufReader<&mut UnixStream>,
+    rows: &[&str],
+) -> io::Result<bool> {
+    match slot {
+        Some(slot) => slot.send(input, rows),
+        None => Ok(false),
     }
 }
 
