@@ -1578,3 +1578,28 @@ maps the no-create branch to O_TRUNC alone and File::create to O_CREAT
 plus O_TRUNC. Verified that the commit, bootstrap and backup paths
 all use the same finish barrier. Reviewed the filter, merged trace and
 guest call sites against capture 63. No additional defect found.
+
+### M39ac2c pre-build trace
+
+Traced the prepared SELECT, generic SELECT and UPDATE callers through
+Probe::bind, equalities, Lookups::probe, lookup_index and Index::positions.
+Only a pair of different bound equality columns supplies the second
+slot. Uniqueness proofs and packed filters pass no second slot.
+Grid::build bounds both axes before allocation. Mixed or sparse input
+falls back to primary buckets or a scan. A missing secondary dimension
+requires the native residual to reject a wrong-zone candidate. No
+candidate escapes the borrowed index. detach checks both indexed
+columns, refresh updates version tokens and duplicate append promotes
+the direct bucket to a hash map. Partition rollback restores displaced
+cells before truncation. The change adds no unsafe code, lock, buffer
+or external interface. The existing eight-index cap remains in force.
+Checked the test through parse_batch, prepare_executable, reply_into
+and the direct VISITS counter. Red at 24 visits, green at two.
+
+Debug and release each passed 207 default tests. Additional live
+comparisons covered 2, 7, 8, 9, 10, 16, 32, 63 and 64 rows with
+one, two and four workers. Verified 6,048 SELECT, COUNT, INSERT and
+UPDATE statements plus snapshot checks per binary. The previous
+release and both new builds agreed byte for byte, including sparse
+wide integer collisions, signed values, mixed text, NULL and UTF-8.
+The standalone transaction issue is independent and recorded as I20.

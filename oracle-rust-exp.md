@@ -761,3 +761,18 @@ old directory waits and many waits on changed data, the manifest and
 the root. Keep syscall ordering evidence separate from latency tests.
 The nominal SQL releases also showed different timings despite being
 identical files. Check the executable before diagnosing code generation.
+
+### M39ac2c. Separate tables before attributing a worker delay
+
+The worker containing ORDER_LINE remained slow after numeric inlining.
+Its timing combined three tables. Per-table probes exposed 3,000
+DISTRICT update predicate calls for 300 matched rows. A uniform floor
+blocked the existing paired-key lookup. Timing identical precompiled
+batches over 2–64 rows showed when the extra index work paid off.
+Use the lower floor only for paired predicates and retain residual
+tests. One-off statements can still be slower on small tables.
+
+Running the same rollback fixture in the standalone SQL shell and the
+HA socket gave different answers. The shell parsed a bare BEGIN as
+an empty anonymous block. Check transaction entry explicitly in each
+frontend. Tracked separately as I20.

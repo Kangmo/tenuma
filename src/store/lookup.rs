@@ -17,6 +17,10 @@ thread_local! {
 }
 
 const MIN_ROWS: usize = 64;
+// Repeated two-column filters pay for the extra native comparisons even
+// on short scans. At eight rows the measured four-statement batches
+// benefited on both CPU placements. Keep single-key proofs unchanged.
+const MIN_PAIR_ROWS: usize = 8;
 const MAX_INDEXES: usize = 8;
 
 #[derive(Default)]
@@ -205,7 +209,12 @@ impl Lookups {
         column: usize,
         second: Option<usize>,
     ) -> Option<&mut Index> {
-        if table.rows.len() < MIN_ROWS {
+        let minimum = if second.is_some() {
+            MIN_PAIR_ROWS
+        } else {
+            MIN_ROWS
+        };
+        if table.rows.len() < minimum {
             return None;
         }
         // The live Arc pins its address. A retained Weak also prevents

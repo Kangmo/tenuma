@@ -1185,3 +1185,50 @@ on the workload, reader activity and filesystem.
 - M39ac2c and M40d2 still require prepared worker profiling and bounded
   intermediate memory and deadlines. Physical multi-node qualification,
   host loss and the language gap registries remain open.
+
+### M39ac2c. Prepared worker costs after numeric inlining
+
+- EXISTS / PARTIAL. Use the same statements, frozen input and expected
+  results as the optimized C replay. Compare before and after with both
+  worker masks and both seeds. Keep compilation outside execution.
+- COMPOSITION / GAP. Extend the isolated M39ac2 timing probe with
+  per-table CPU, elapsed time, scheduler switches, insert publication,
+  predicate, assignment, validation, undo and reply intervals. Compare
+  matched scratch changes before retaining any optimization. Preserve
+  version visibility, native residuals, intra-table order and errors.
+- EXISTS / GAP. Verify the selected mechanism with a failing regression,
+  both optimized references, the full rollback and recovery gates and
+  the mapped and plain client protocols.
+
+M39ac2c selection. DISTRICT shares the ORDER_LINE worker. Its 300
+updates test 3,000 rows and the 100 reads scan another 1,000. The C
+reference validates a dense key layout. Reuse native equality binding,
+version-local grid and compact buckets instead. Measure the crossover
+on two-column point queries with small inputs and both short and long
+batches. Keep the existing 64-row floor for singleton probes, uniqueness
+proofs and packed counts. Test candidate visits, misses, duplicate order,
+residual comparisons, snapshots, append and rollback. No scheduling or
+preparation boundary changes.
+
+Use eight rows as the two-column floor. It is the first measured size
+where four-statement savings exceed 1% on both placements. Two-row
+probes did not consistently pay off even at 400 statements. A single
+eight-row write can still pay extra cold-index cost. Keep all builds
+lazy and timed. Verify both release ABIs and candidate counts.
+
+M39ac2c verification and remaining gaps
+
+- EXISTS / HAVE. Separate ORDER_LINE insert, staging, validation,
+  reply and undo timings. Across both placements the slow worker also
+  performed nine avoidable residuals per district update. Reused existing
+  version checks and native predicate execution. No work moved to bind.
+- COMPOSITION / HAVE. The small-table regression failed at 24 versus
+  two visits. The change retained ordered duplicates, the live residual,
+  misses and rollback. Tests on either side of both thresholds agreed
+  with the previous release. Both reply transports and recovery passed.
+- M39ac2d EXISTS / GAP. After the district improvement, profile the
+  ORDERS index builds and residuals together with the 2,100-statement
+  STOCK worker. Preserve timing boundaries and compare both CPU masks.
+- I20 COMPOSITION / GAP. The standalone SQL shell treats an explicit
+  BEGIN as PL/SQL. Verify snapshot commands independently of HA.
+- M40d2 and physical dual-node validation remain open.

@@ -319,3 +319,15 @@ strings and use the current unmetered cost runner for borrowed output.
 - Use a smaller slot to select the stream above its capacity. Profile
   the producer copy, page activity and client consumption separately.
 - Resolved no. A universal threshold is unproven.
+
+### I20 — Local SQL shell accepts a bare BEGIN as an empty PL/SQL block
+
+- Milestone M39ac2c. In the standalone --sql session, create a table,
+  send BEGIN on its own line, insert, roll back and select. The insert
+  survives. The HA socket correctly restores the prior state.
+- The local parser sends every BEGIN to PL/SQL. Only the HA session
+  recognizes explicit transaction start commands before parsing.
+- Share exact transaction command matching and use Store::begin in
+  the standalone shell. Preserve real PL/SQL blocks. Verify rollback,
+  nested starts, savepoints, commit and close.
+- Resolved no.

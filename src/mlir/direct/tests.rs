@@ -261,3 +261,53 @@ fn last_candidate_finishes_the_projection_in_the_same_native_site() {
         assert_eq!(STREAM_CALLS.get(), 1, "{predicate}");
     }
 }
+
+#[test]
+fn small_paired_probes_check_residuals_and_follow_live_rows() {
+    let mut store = Store::memory();
+    let ddl = "create table jobs(zone number, id number, priority number, done number)";
+    assert_eq!(run_sql_with(ddl, &mut store), "Table JOBS created");
+    let rows = (1..=8)
+        .map(|id| format!("(1,{id},{id},null)"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let insert = format!("insert into jobs values {rows}");
+    assert_eq!(run_sql_with(&insert, &mut store), "8 rows inserted");
+    let hit = "select id,priority from jobs where id=4 and zone=1";
+    let wrong_zone = "select id,priority from jobs where id=4 and zone=2";
+    let missing = "select id,priority from jobs where id=99 and zone=1";
+    let (answers, visits) = prepared(&mut store, &[hit, wrong_zone, missing]);
+    assert_eq!(answers[0], reply(4, 4));
+    assert_eq!(answers[1], "0 rows selected.\n");
+    assert_eq!(answers[2], answers[1]);
+    // All zones coincide. The primary bucket supplies one candidate for
+    // either zone, and the native residual must reject the second.
+    assert_eq!(visits, 2);
+
+    store.begin();
+    let (answers, visits) = prepared(
+        &mut store,
+        &[
+            hit,
+            "update jobs set priority=5 where id=4 and zone=1",
+            "insert into jobs values (1,4,9,null)",
+            hit,
+        ],
+    );
+    assert_eq!(answers[0], reply(4, 4));
+    assert_eq!(answers[1], "1 row updated");
+    assert_eq!(answers[2], "1 row inserted");
+    assert_eq!(
+        answers[3],
+        concat!(
+            "2 rows selected.\nID | PRIORITY\n",
+            "4.000000000000000 | 5.000000000000000\n",
+            "4.000000000000000 | 9.000000000000000\n"
+        )
+    );
+    assert_eq!(visits, 3);
+    store.rollback().unwrap();
+    assert_eq!(prepared(&mut store, &[hit]), (vec![reply(4, 4)], 1));
+    let single = "select id,priority from jobs where id=4";
+    assert_eq!(prepared(&mut store, &[single]), (vec![reply(4, 4)], 8));
+}

@@ -2902,3 +2902,174 @@ manifest and root syncs together for another 46%. These are sample
 fractions from the calling thread, not CPU use or an attribution of
 all helper work. The host was busier during this diagnostic. No
 individual timing was discarded.
+
+## Small paired equality probes, 2026-12-27
+
+The indexed C implementation uses a validated district slot. Prepared
+SQL executed a native predicate for all ten districts on every access.
+The cutoff for creating a lazy index was 64 rows. The district table
+shares a worker with ORDER_LINE and WAREHOUSE. Avoiding nine unnecessary
+visits per statement speeds this worker without changing the schedule.
+
+### Where the worker spent time
+
+Used two matched instrumented builds with the same flags as the earlier
+M39ac2 diagnostic. Ran 11 fresh processes per build, seed, CPU mask and
+instrumentation level, 176 in total. Each process checked the complete
+replay. The first level records per-table elapsed time, thread CPU and
+scheduler switches. The second also times individual phases and counts
+calls. Phase timers include overhead and some are nested. Do not sum
+them or compare them directly with uninstrumented release latencies.
+
+| Seed | CPUs | DISTRICT elapsed µs before → after | CPU µs before → after | Update predicate µs before → after |
+|---|---|---:|---:|---:|
+| A | 2–5 | 331.6 → 226.7 | 330.6 → 225.7 | 139.9 → 15.5 |
+| A | 44–47 | 304.2 → 217.4 | 303.3 → 216.5 | 142.8 → 14.7 |
+| B | 2–5 | 323.2 → 212.8 | 322.3 → 211.9 | 141.8 → 14.5 |
+| B | 44–47 | 305.9 → 217.2 | 305.0 → 216.3 | 145.3 → 14.8 |
+
+The measured 300 updates made 3,000 predicate calls before and 300
+after. The first level recorded no involuntary switch during DISTRICT
+before and one in 44 runs after. Thread CPU fell along with elapsed
+time. Other workers can still determine completion time.
+
+On ORDER_LINE, the original per-phase medians across the four conditions
+were 201–212 µs for the first index build, 45–57 µs validating 1,000
+inserted lines, 22–23 µs publishing those inserts and 7–8 µs recording
+their replies. The 500 matched update rows cost 33–36 µs in predicates,
+45–52 µs staging assignments, 21–22 µs validating required columns and
+12–13 µs swapping values and saving undo. The 100 update replies took
+4–9 µs. The prepared inserts already move their row buffers. No change
+to row ownership or rollback was needed.
+
+### Choosing the floor
+
+Compared scanning against enabling paired indexes down to two rows
+in isolated builds. Used dense IDs, a constant second key and a third
+numeric payload. Each group of four statements updates three rows
+separately and selects one. Each run took the median of 65 executions
+per size and batch length, or 15 executions for 400 statements. All
+statements were freshly prepared outside the measured interval. Checked
+every reply. Alternated build order for ten pairs on each CPU. Entries
+are median paired reductions in execution time, CPU 2 / CPU 44.
+
+| Rows | One update | Four statements | 32 statements | 400 statements |
+|---:|---:|---:|---:|---:|
+| 2 | −1.6 / −1.0% | −1.1 / −1.3% | −1.2 / −1.2% | −0.2 / +0.3% |
+| 4 | −1.3 / −0.5% | +0.2 / +0.5% | +6.4 / +7.7% | +15.2 / +15.6% |
+| 6 | −3.1 / −0.7% | +0.4 / +1.5% | +13.3 / +14.1% | +28.5 / +28.9% |
+| 8 | −1.7 / −0.1% | +1.9 / +3.4% | +19.4 / +19.9% | +35.4 / +35.5% |
+| 10 | +0.2 / −0.3% | +3.7 / +4.0% | +23.1 / +24.0% | +40.6 / +41.1% |
+| 16 | +0.9 / +0.7% | +8.0 / +7.3% | +33.8 / +33.9% | +53.8 / +54.1% |
+| 63 | +7.0 / +7.1% | +27.0 / +28.0% | +67.4 / +67.7% | +82.5 / +82.7% |
+
+Eight was the smallest tested size with over 1% improvement on both
+placements at four statements. One-off writes can cost more. Cardinality
+and key distribution matter. A single equality, uniqueness proof or
+packed count still has the original 64-row threshold. The native
+predicate checks every candidate, including when the second key is
+constant and the index only narrows the first key.
+
+### Prepared SQL and hand-coded C
+
+The same frozen seeds A and B drive 600 requests per run with 4,851
+or 4,852 SQL statements. Compare the release before this change with
+the new release and both 257a9c2 C paths. Clang uses -O3, native tuning,
+full LTO and profile feedback from the four-worker runs. C validates
+its layout and prepares its schedule and initial index ahead of time.
+SQL parses, binds and compiles machine code ahead of time. The execution
+clock includes worker startup, lazy SQL indexes, undo, replies and
+binding destruction. C emits typed results and lacks SQL transaction
+management. Each SQL process verifies the initial image, every reply,
+the reads and the final nine tables. C checks reads and final tables.
+These are volatile mixed requests/s in an adapted workload. Independent
+durable requests are timed separately.
+
+The starting CPU identifies a contiguous worker mask. Four workers
+starting at 2 span two L3 domains, while 44–47 share one. Rotate the
+four programs for 15 rounds for each seed, worker count and placement,
+720 fresh processes. Report medians and paired throughput changes.
+
+| Seed | Workers | CPU | Previous SQL | Current SQL | Paired change | Wins | Prepare ms | Execute ms | C scan | C indexed | Indexed / SQL |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 146,359 | 172,831 | +4.15% | 13/15 | 25.332 | 3.472 | 171,603 | 888,926 | 5.14× |
+| A | 1 | 44 | 207,180 | 214,139 | +3.43% | 15/15 | 22.586 | 2.802 | 225,366 | 1,215,660 | 5.68× |
+| A | 2 | 2 | 205,875 | 219,167 | +3.90% | 9/15 | 22.717 | 2.738 | 207,202 | 817,711 | 3.73× |
+| A | 2 | 44 | 294,650 | 306,216 | +3.30% | 14/15 | 16.561 | 1.959 | 294,732 | 1,027,425 | 3.36× |
+| A | 4 | 2 | 373,098 | 259,908 | -1.38% | 7/15 | 18.230 | 2.309 | 262,049 | 638,586 | 2.46× |
+| A | 4 | 44 | 503,611 | 528,627 | +3.22% | 12/15 | 11.907 | 1.135 | 318,565 | 964,835 | 1.83× |
+| B | 1 | 2 | 195,574 | 199,238 | +3.38% | 10/15 | 24.085 | 3.011 | 216,190 | 1,060,597 | 5.32× |
+| B | 1 | 44 | 208,166 | 214,165 | +2.78% | 15/15 | 23.113 | 2.802 | 225,494 | 1,179,248 | 5.51× |
+| B | 2 | 2 | 288,395 | 283,614 | +3.29% | 11/15 | 17.576 | 2.116 | 302,807 | 959,147 | 3.38× |
+| B | 2 | 44 | 296,480 | 307,949 | +3.43% | 15/15 | 16.665 | 1.948 | 318,290 | 1,051,895 | 3.42× |
+| B | 4 | 2 | 488,549 | 493,705 | +0.11% | 8/15 | 12.601 | 1.215 | 264,038 | 715,762 | 1.45× |
+| B | 4 | 44 | 516,277 | 530,430 | +3.39% | 14/15 | 11.812 | 1.131 | 356,604 | 910,705 | 1.72× |
+
+The current release won 143 of 180 pairs, with a median paired change
+of +3.25%. At four workers on CPUs 44–47 indexed C still delivered
+1.72–1.83 times the SQL rate. CPU 2 on seed A was variable. At four
+workers the ratio of the separate medians is much worse than the
+median paired difference. The latter compares runs in the same round.
+
+### Independent durable requests
+
+The initial paired-probe change targets volatile execution. Check
+durability independently with 400 commits and 200 reads per condition.
+These are consecutive milestone runs. A client waits for its own
+transaction response. The measurement includes publication and syncs.
+
+| Seed | Clients | Previous req/s | Current req/s | Prior retries | Current retries | Prior p99 ms | Current p99 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 46.57 | 47.09 | 0 | 0 | 42.9 | 40.5 |
+| A | 2 | 45.03 | 45.77 | 0 | 0 | 84.7 | 79.9 |
+| A | 4 | 45.33 | 46.45 | 0 | 0 | 152.2 | 151.6 |
+| B | 1 | 45.87 | 46.06 | 0 | 0 | 44.3 | 43.6 |
+| B | 2 | 44.26 | 45.91 | 0 | 0 | 82.2 | 80.2 |
+| B | 4 | 45.72 | 39.88 | 0 | 0 | 157.2 | 214.5 |
+
+All six configurations recovered nine tables at generation 402 with
+zero retries. The four-client B slowdown did not repeat in a separate
+old–new–new–old run of the same 600 requests with the same standby,
+promotion and cold-start checks. Rates were 40.40, 45.08, 45.59 and
+41.74 requests/s, respectively. Each run recovered all nine tables.
+There is no reliable durable speedup estimate from these samples.
+
+### Allocation and syscall checks
+
+Both seeds passed the cost harness. Execution allocated 1,855 times
+at one worker and 1,884 at four, with 48 growths each. That is one
+additional allocation per batch compared with the previous reported
+counts. The first district lookup collects a temporary coordinate
+vector. A single worker issued 24 munmap calls and no other system
+calls during the measured interval. Four workers issued 100 calls
+on A and 98 on B, including three thread starts and no executable
+publications. In the 16 × 1,024-row projection control, a warm reply
+buffer requested 977 bytes across nine allocations and no growth.
+The cold path requested 1,526,771 bytes with five growths. Each warm
+run released two mappings, with no system call per result row.
+
+### Balanced SQL repeat
+
+The noisy CPU 2 result prompted a separate 720-process run comparing
+the same SQL executables. Each went first 15 times per condition. No
+samples were excluded.
+
+| Seed | Workers | CPU | Previous req/s | Current req/s | Paired change | Wins |
+|---|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 208,354 | 215,454 | +3.73% | 30/30 |
+| A | 1 | 44 | 209,924 | 215,819 | +2.89% | 29/30 |
+| A | 2 | 2 | 298,053 | 309,346 | +3.74% | 27/30 |
+| A | 2 | 44 | 299,191 | 310,889 | +3.75% | 29/30 |
+| A | 4 | 2 | 482,787 | 496,984 | +0.67% | 16/30 |
+| A | 4 | 44 | 504,666 | 531,616 | +5.30% | 25/30 |
+| B | 1 | 2 | 208,380 | 214,978 | +3.13% | 29/30 |
+| B | 1 | 44 | 209,741 | 216,998 | +3.28% | 29/30 |
+| B | 2 | 2 | 298,532 | 308,412 | +3.71% | 26/30 |
+| B | 2 | 44 | 299,644 | 310,712 | +4.06% | 30/30 |
+| B | 4 | 2 | 496,948 | 501,505 | +0.70% | 16/30 |
+| B | 4 | 44 | 516,535 | 531,860 | +2.11% | 24/30 |
+
+Across 120 pairs per worker count, median gains were 3.20%, 3.75%
+and 2.15% at one, two and four workers. The respective win counts
+were 117, 112 and 81. Four workers on CPUs 2–5 won 16 of 30 pairs
+on each seed. That placement remains inconclusive.
