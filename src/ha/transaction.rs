@@ -128,19 +128,16 @@ impl Session {
         if self.aborted {
             return "ORA-02091: transaction rolled back, issue ROLLBACK".into();
         }
-        if ["begin", "begin transaction", "start transaction"]
-            .iter()
-            .any(|s| command.eq_ignore_ascii_case(s))
-        {
+        let tokens = Lexer::new(line).tokens();
+        if sql::starts_transaction(&tokens) {
             if self.transaction.is_some() {
-                return "ORA-01453: transaction already active".into();
+                return sql::TRANSACTION_ACTIVE.into();
             }
             self.transaction = Some(Transaction::new(&engine.snapshot(), &mut self.lookups));
             return "Begin".into();
         }
 
         let explicit = self.transaction.is_some();
-        let tokens = Lexer::new(line).tokens();
         // The SQL parser uses routine names from the chosen snapshot. Use
         // the lexer's normalized keyword before selecting that snapshot.
         let dml = matches!(tokens.first(), Some(Tok::Ident(keyword))

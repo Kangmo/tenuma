@@ -1232,3 +1232,34 @@ M39ac2c verification and remaining gaps
 - I20 COMPOSITION / GAP. The standalone SQL shell treats an explicit
   BEGIN as PL/SQL. Verify snapshot commands independently of HA.
 - M40d2 and physical dual-node validation remain open.
+
+### I20. Start standalone transactions before PL/SQL dispatch
+
+- EXISTS / GAP. Store already implements snapshots, rollback, savepoints,
+  commit and deferred saves. The standalone run_sql_with path passes
+  every BEGIN to the block parser, including a bare transaction start.
+  A legacy directory can then persist unfinished DML at statement end.
+- COMPOSITION / GAP. Share recognition of the three HA transaction start
+  commands on complete lexer tokens. Preserve optional semicolons, case,
+  whitespace and SQL comments. Reject nested starts without replacing a
+  snapshot. Retire old savepoints at transaction entry. Keep real anonymous
+  blocks in the native PL/SQL path. Leave HA writer admission, abort state,
+  snapshot selection, transaction completion and publication unchanged.
+- EXISTS / GAP. Verify actual CLI output, library snapshots, HA spelling
+  parity, nested starts, ordinary PL/SQL, legacy directory close and
+  reopen, process death and ordinary commit/rollback. Check both modes
+  and the full failover and mapped reply gates. The legacy JSON path
+  has no new host-crash guarantees.
+
+I20 gate review
+
+- EXISTS / HAVE. Complete starts, including commented and mixed-case
+  forms, enter the existing snapshot machinery. PL/SQL retains its JIT.
+  Nested starts preserve the active snapshot. SAVEPOINT and ROLLBACK
+  TO work within it. The shell cannot rewind to a stale savepoint.
+- COMPOSITION / HAVE. CLI, library and HA regressions went from four
+  failures to four passes. Close and SIGKILL reopened only committed
+  table data. Reconfirmed JIT entry with SQL and PL/SQL tracing.
+- EXISTS / GAP beyond I20. Legacy JSON persistence still has no
+  power-loss protocol. Use the HA store for replicated commits. The
+  separate M40l shared-snapshot and M40d2 memory limits remain open.

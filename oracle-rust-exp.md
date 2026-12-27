@@ -776,3 +776,15 @@ Running the same rollback fixture in the standalone SQL shell and the
 HA socket gave different answers. The shell parsed a bare BEGIN as
 an empty anonymous block. Check transaction entry explicitly in each
 frontend. Tracked separately as I20.
+
+### I20. A transaction start can look like an empty anonymous block
+
+A standalone BEGIN reported successful PL/SQL execution. ROLLBACK
+left the updated row visible and a killed -d process reopened with
+an uncommitted insert. HA recognized plain BEGIN using the original
+line, but a trailing SQL comment bypassed that test. The block parser
+accepted an empty body without END. Match complete start commands on
+the already lexed keywords before dispatch and open a real snapshot.
+A second start must preserve the first transaction. Check old savepoints,
+real PL/SQL, EOF and SIGKILL in addition to looking at the first reply.
+The legacy JSON writer still has no power-loss protection.

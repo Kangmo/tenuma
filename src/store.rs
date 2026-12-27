@@ -93,9 +93,18 @@ impl Store {
 
     /// Explicit snapshots share tables until the first mutation of each table.
     pub fn begin(&mut self) {
-        if self.transaction.is_none() {
-            self.transaction = Some(self.db.clone());
+        self.try_begin();
+    }
+
+    pub(crate) fn try_begin(&mut self) -> bool {
+        if self.transaction.is_some() {
+            return false;
         }
+        // A savepoint from a standalone statement cannot rewind the
+        // database past the start of this transaction.
+        self.savepoints.clear();
+        self.transaction = Some(self.db.clone());
+        true
     }
 
     /// SQL validates and stages changes before publication. An autocommitted

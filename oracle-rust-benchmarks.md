@@ -3073,3 +3073,35 @@ Across 120 pairs per worker count, median gains were 3.20%, 3.75%
 and 2.15% at one, two and four workers. The respective win counts
 were 117, 112 and 81. Four workers on CPUs 2–5 won 16 of 30 pairs
 on each seed. That placement remains inconclusive.
+
+### Release recheck after I20 transaction command handling
+
+The session command fix runs before statement parsing. Prepared batch
+execution retains the same timing boundaries. Repeated the 720-process
+comparison against the original pre-probe binary and unchanged Clang
+executables. Checked that the frozen workload, initial data and expected
+results matched the preceding run. These numbers include both changes.
+
+| Seed | Workers | CPU | Previous SQL | Current SQL | Paired change | Wins | Prepare ms | Execute ms | C scan | C indexed | Indexed / SQL |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 207,606 | 213,143 | +3.11% | 14/15 | 23.170 | 2.815 | 218,278 | 1,147,952 | 5.39× |
+| A | 1 | 44 | 209,100 | 216,377 | +3.84% | 14/15 | 22.893 | 2.773 | 226,388 | 1,183,362 | 5.47× |
+| A | 2 | 2 | 296,584 | 308,328 | +4.28% | 15/15 | 16.970 | 1.946 | 320,877 | 1,013,250 | 3.29× |
+| A | 2 | 44 | 299,482 | 311,135 | +3.92% | 15/15 | 16.603 | 1.928 | 290,527 | 1,034,445 | 3.32× |
+| A | 4 | 2 | 455,150 | 477,445 | +0.36% | 9/15 | 13.286 | 1.257 | 240,448 | 719,561 | 1.51× |
+| A | 4 | 44 | 514,937 | 529,718 | +2.85% | 14/15 | 11.712 | 1.133 | 320,989 | 950,179 | 1.79× |
+| B | 1 | 2 | 189,091 | 196,935 | +3.34% | 14/15 | 24.362 | 3.047 | 216,274 | 1,097,139 | 5.57× |
+| B | 1 | 44 | 208,340 | 215,396 | +3.38% | 15/15 | 22.985 | 2.786 | 223,240 | 1,182,662 | 5.49× |
+| B | 2 | 2 | 294,522 | 305,237 | +3.84% | 13/15 | 17.019 | 1.966 | 318,965 | 1,043,313 | 3.42× |
+| B | 2 | 44 | 296,560 | 306,378 | +3.74% | 15/15 | 16.645 | 1.958 | 303,063 | 1,044,932 | 3.41× |
+| B | 4 | 2 | 469,679 | 482,395 | -2.85% | 7/15 | 12.462 | 1.244 | 256,025 | 655,839 | 1.36× |
+| B | 4 | 44 | 515,500 | 521,852 | +1.50% | 9/15 | 11.577 | 1.150 | 338,956 | 936,054 | 1.79× |
+
+The final build won 154 of 180 pairs. Median paired throughput rose
+3.42%. Four workers on CPUs 44–47 delivered 521,852–529,718 prepared
+requests/s. Indexed C remained 1.79 times as fast. On CPUs 2–5 the
+paired four-worker results were +0.36% and −2.85%. Keep the placement
+sensitivity visible. Independent durable runs with one, two and four
+clients reached 46.31, 46.27 and 45.41 requests/s for A and 45.84,
+45.61 and 45.85 for B. All 2,400 commits and 1,200 reads completed
+without retries. Every case recovered all nine tables at generation 402.

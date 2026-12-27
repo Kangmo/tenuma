@@ -159,3 +159,62 @@ fn check_jit_growth(sql: impl Fn(usize) -> String) {
         after - before
     );
 }
+
+#[test]
+fn local_transaction_commands_preserve_plsql_blocks() {
+    let output = session(
+        &["--memory"],
+        "create table ledger(id number)
+insert into ledger values(1)
+savepoint outside
+insert into ledger values(2)
+BeGiN; -- explicit
+rollback to outside
+insert into ledger values(3)
+begin transaction;
+savepoint inner_point
+insert into ledger values(4)
+rollback to inner_point
+select count(*) from ledger
+rollback
+select count(*) from ledger
+start   transaction;
+insert into ledger values(5)
+commit
+rollback
+select count(*) from ledger
+BEGIN DBMS_OUTPUT.PUT_LINE('block ran'); END;
+",
+    );
+    assert_eq!(
+        output,
+        concat!(
+            "Table LEDGER created\n1 row inserted\nSavepoint OUTSIDE created\n1 row inserted\n",
+            "Begin\nORA-01086: savepoint OUTSIDE does not exist\n1 row inserted\n",
+            "ORA-01453: transaction already active\nSavepoint INNER_POINT created\n",
+            "1 row inserted\nRolled back to savepoint INNER_POINT\n",
+            "1 rows selected.\nCOUNT(*)\n3\n\nRollback\n1 rows selected.\nCOUNT(*)\n2\n\n",
+            "Begin\n1 row inserted\nCommit\nRollback\n1 rows selected.\nCOUNT(*)\n3\n\n",
+            "block ran\n"
+        )
+    );
+}
+
+#[test]
+fn local_transaction_close_keeps_only_committed_rows() {
+    let dir = format!("work/resident/transaction-{}", std::process::id());
+    assert!(!std::path::Path::new(&dir).exists());
+    let args = ["-d", &dir];
+    let output = session(
+        &args,
+        "create table t(id int)\nbegin transaction\ninsert into t values(10)\ncommit\n\
+         begin;\ninsert into t values(12)\n",
+    );
+    let reopened = session(&args, "select id from t\n");
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(reopened, "1 rows selected.\nID\n10.000000000000000\n\n");
+    assert_eq!(
+        output,
+        "Table T created\nBegin\n1 row inserted\nCommit\nBegin\n1 row inserted\n"
+    );
+}

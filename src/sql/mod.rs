@@ -65,8 +65,28 @@ pub fn run_sql(sql: &str) -> String {
     SESSION.with(|session| run_sql_with(sql, &mut session.borrow_mut()))
 }
 
+pub(crate) const TRANSACTION_ACTIVE: &str = "ORA-01453: transaction already active";
+
+// Recognize only complete transaction commands. A BEGIN with a body
+// belongs to the PL/SQL compiler. The lexer already handles SQL comments,
+// whitespace and keyword case, and distinguishes quoted identifiers.
+pub(crate) fn starts_transaction(tokens: &[lexer::Tok]) -> bool {
+    use lexer::Tok;
+    let suffix = match tokens {
+        [Tok::Ident(start), Tok::Ident(word), rest @ ..]
+            if matches!(start.as_str(), "BEGIN" | "START") && word == "TRANSACTION" => rest,
+        [Tok::Ident(start), rest @ ..] if start == "BEGIN" => rest,
+        _ => return false,
+    };
+    // The HA command protocol accepts repeated trailing semicolons.
+    matches!(suffix, [end @ .., Tok::Eof] if end.iter().all(|t| matches!(t, Tok::Punct(';'))))
+}
+
 pub fn run_sql_with(sql: &str, store: &mut Store) -> String {
     let toks = crate::sql::lexer::Lexer::new(sql).tokens();
+    if starts_transaction(&toks) {
+        return if store.try_begin() { "Begin" } else { TRANSACTION_ACTIVE }.into();
+    }
     let stmt = Parser::new(toks).parse();
     exec_stmt(&stmt, store)
 }

@@ -11,7 +11,16 @@ SELECT * FROM items ORDER BY id
 SQL
 ```
 
-Each line is a complete statement. EOF closes the session. **The default database is volatile.** Restarting loses all changes, including committed rows. Use `-d work/dbms-data` to reopen the previous default directory or `-d DIR` for another persistent database. SQL still autocommits each DML statement. SAVEPOINT and ROLLBACK TO use typed snapshots. Explicit COMMIT or ROLLBACK clears savepoints. The TNS listener remains the default without `--sql`. It answers CONNECT only. SQL*Plus interoperability remains open.
+Each line is a complete statement. EOF closes the session. **The default database is volatile.** Restarting loses all changes, including committed rows. Use `-d work/dbms-data` to reopen the previous default directory or `-d DIR` for another persistent database. The TNS listener remains the default without `--sql`. It answers CONNECT only. SQL*Plus interoperability remains open.
+
+The local shell autocommits DML outside a transaction. Send `BEGIN`,
+`BEGIN TRANSACTION` or `START TRANSACTION` on its own line to start a
+snapshot. Use `SAVEPOINT name` and `ROLLBACK TO name` inside it. A second
+start returns ORA-01453 and preserves the first snapshot. `COMMIT` or
+`ROLLBACK` ends the transaction. Closing the shell discards unfinished
+changes. With `-d DIR`, table writes in an explicit transaction are
+deferred until commit. Use the HA service for replicated crash recovery.
+A complete `BEGIN ... END;` block on one line runs as PL/SQL.
 
 Numeric literals use signed 64-bit integer magnitudes or finite binary64
 decimals and exponents. The lexer rejects malformed literals and out-of-range

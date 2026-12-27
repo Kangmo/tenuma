@@ -1611,3 +1611,31 @@ plans and mutation code manually. The lookup floor gates creation and
 reuse. The single-key caller cannot acquire a grid for uniqueness.
 The release regression and live duplicate append/rollback matched.
 No new defect in this change. I20 is independent.
+
+### I20 pre-build trace
+
+Compared the shell stdin loop and run_sql_with with HA Session::execute.
+Both pass the lexer's complete token vector to starts_transaction.
+Quoted words, lexing errors and a body after BEGIN do not satisfy the
+guard. Repeated semicolons retain HA behavior. No syntax tree is
+executed. Actual blocks continue through the existing native compiler.
+The aborted-session gate still precedes transaction entry. A duplicate
+start returns ORA-01453 before changing savepoints or cloning a snapshot.
+
+The existing public Store::begin delegates to try_begin. The latter
+clears obsolete savepoints only when the transaction was inactive.
+A new snapshot shares immutable table Arcs until the first edit.
+finish_statement defers legacy persistence while this snapshot exists.
+Commit saves before releasing it. Rollback restores the snapshot.
+The standalone CLI drops uncommitted state at EOF. The legacy JSON
+writer still lacks replicated durability. The lower-level mutate helper
+calls save explicitly and is outside the standalone SQL path.
+
+The new shell, directory, library and HA regressions failed on the
+previous engine and passed after the fix. Debug and release each
+passed 211 default tests. Replayed the ledger with tracing and verified
+native SQL mutations, grouping, PL/SQL expression and block execution.
+SIGKILL after an acknowledged private insert retained only committed
+data at restart in the tested JSON directory. The independent HA gate
+passed publication faults, mapped and stream recovery, Docker failover
+and six guest boots. No changes to table or wire formats.

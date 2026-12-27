@@ -745,3 +745,23 @@ mod writers;
 
 #[path = "failover/appends.rs"]
 mod appends;
+
+#[test]
+fn local_transaction_spellings_match_the_ha_session() {
+    let dir = Cluster::new("transaction-start");
+    let mut primary = dir.start("0");
+    let mut client = dir.primary("0", &mut primary);
+    client.check("create table t(id int)", "created");
+    for start in [
+        "begin; -- explicit",
+        "Begin Transaction;;",
+        "start /* comment */ transaction",
+    ] {
+        assert_eq!(client.sql(start), "Begin");
+        client.check("insert into t values(1)", "inserted");
+        client.check("begin", "ORA-01453");
+        client.count(1);
+        assert_eq!(client.sql("rollback"), "Rollback");
+        client.count(0);
+    }
+}

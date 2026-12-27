@@ -52,3 +52,28 @@ fn convenience_sql_is_local_to_each_thread() {
         .unwrap();
     assert!(fresh.contains("ORA-00942"));
 }
+
+#[test]
+fn local_transaction_starts_require_a_complete_command() {
+    let mut store = Store::memory();
+    run_sql_with("create table t(id int)", &mut store);
+    for start in [
+        "begin",
+        "BEGIN TRANSACTION;",
+        "start /* comment */ transaction",
+    ] {
+        assert_eq!(run_sql_with(start, &mut store), "Begin");
+        assert_eq!(
+            run_sql_with("insert into t values(1)", &mut store),
+            "1 row inserted"
+        );
+        assert!(run_sql_with(start, &mut store).starts_with("ORA-01453"));
+        assert_eq!(run_sql_with("rollback", &mut store), "Rollback");
+        assert!(store.db.table("t").unwrap().rows.is_empty());
+    }
+    assert_eq!(
+        run_sql_with("BEGIN NULL; END;", &mut store),
+        "PL/SQL procedure successfully completed."
+    );
+    assert_eq!(run_sql_with("begin", &mut store), "Begin");
+}

@@ -330,4 +330,6 @@ strings and use the current unmetered cost runner for borrowed output.
 - Share exact transaction command matching and use Store::begin in
   the standalone shell. Preserve real PL/SQL blocks. Verify rollback,
   nested starts, savepoints, commit and close.
-- Resolved no.
+- Resolved yes. Standalone and HA recognize complete starts using
+  lexed tokens. Four regression tests passed. The forced-exit check
+  reopened only the committed row. The earlier binary reopened both.

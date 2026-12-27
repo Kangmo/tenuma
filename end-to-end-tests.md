@@ -100,3 +100,4 @@ The CLI has usage and startup, a local SQL session (line input, results/errors, 
 - [x] M40k. Force both slot names to exist before restart. Check first-commit barriers, reuse without creation, recreation on only one replica and a second cold restart. Cut guest power before and after publication on reused slots.
 - [x] M39ac2c. Time prepared worker groups, compare both seeds against indexed and scanning C with 1, 2 and 4 workers and check replies and all nine tables.
 - [x] M39ac2c. Check prepared small-table paired probes with a residual mismatch, misses, duplicate rows, appended keys and rollback. Preserve single-key scans.
+- [x] I20. Standalone --sql and HA transaction commands, block disambiguation, duplicate BEGIN, stale savepoint rejection, rollback and commit, legacy directory EOF and forced exit.
