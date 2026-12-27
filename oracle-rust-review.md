@@ -1677,3 +1677,15 @@ promotion. Cached entries cannot survive an unrelated Arc version.
 The exact first-match tests verify tied order, two interleaved groups,
 payload changes in both directions, sort changes and append. The store
 test bounds proof growth and checks manual replacement and rollback.
+
+Post-commit review of e785bf1
+
+Reindexed src and tests and checked 32 graph entry points. The graph
+associated Option::map with the shared mapping method and missed two
+function-pointer uses of into_positions. Source confirms these borrow
+the same index positions, including a proven miss. Mutation and pipeline
+use the slice interface. Direct execution drops the mutable proof borrow
+before entering native code. Checked packed-count bypass, append, grid
+promotion, version eviction, replacement and undo. A group cannot borrow
+past mutation. No new unsafe operation or unbounded growth. No incorrect
+result found. I21 tracks the small row timing controls.
