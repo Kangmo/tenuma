@@ -8,6 +8,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 pub(crate) trait Context {
     type Frame<'a, 'b: 'a>;
+    #[cfg(test)]
+    fn on_invoke() {}
     fn fail<'a, 'b: 'a>(runtime: &mut Self::Frame<'a, 'b>, error: PlException);
 }
 
@@ -45,7 +47,11 @@ extern "C" fn invoke<C: Context, F>(runtime: &mut C::Frame<'_, '_>, operand: &F)
 where
     F: Operation<C>,
 {
-    match catch_unwind(AssertUnwindSafe(|| operand.run(runtime))) {
+    match catch_unwind(AssertUnwindSafe(|| {
+        #[cfg(test)]
+        C::on_invoke();
+        operand.run(runtime)
+    })) {
         Ok(Ok(predicate)) => i32::from(predicate),
         Ok(Err(error)) => {
             C::fail(runtime, error);

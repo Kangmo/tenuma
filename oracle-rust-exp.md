@@ -1041,3 +1041,15 @@ suppressed and prove rejection with an actual 64 KiB slot.
   measurements, source, trace inputs and executable remain available.
   Allocate a new scratch directory with an exclusive mkdir before
   writing any scripts. Keep M39ab5e separate from the old M39ab5c.
+
+### M39ac2o, 2026-12-28
+
+- A native loop still made 11,500 Rust calls for 3,500 write candidates.
+  Separate fetch, predicate and action entries plus one final fetch per
+  statement accounted for the difference. Use the existing exact-size
+  cursor to stop at the last input. Test rejected rows as well as hits.
+- Moving stage methods under the constructor implementation required
+  the second lifetime to outlive the first through a mutable reference.
+  Operation closures accept independent frame lifetimes. Keep the bound
+  only on construction and execution. Return a row borrowed from the
+  original table, independently of the mutable predicate borrow.

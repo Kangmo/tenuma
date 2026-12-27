@@ -40,6 +40,12 @@ sorting, builtins, cursor state, transaction control and recovery. Simple catalo
 commands use one generated call per command family. A JIT failure cannot switch
 to an interpreter or replay a partially executed block.
 
+The [native mutation loop](oracle-rust-benchmarks.md#native-mutation-loop-2026-12-28)
+processes one candidate per generated call. UPDATE reuses the original
+row for the filter and all SET expressions. INSERT validates the new
+row against existing rows and its validated prefix. DELETE retains
+source positions until the scan succeeds. Empty scans return on entry.
+
 To inspect generated-code returns, enable tracing when starting a new process.
 
 ```sh

@@ -1770,3 +1770,52 @@ results and times query receipt through consumption and ACK.
 - NEW / GAP. Qualify untrusted clients and a process-wide budget for
   mappings retained beyond disconnect. Memory bandwidth, placement
   across physical NUMA nodes and device variability remain open.
+
+### M39ac2o — Native mutation loop, 2026-12-28
+
+- EXISTS / HAVE. Clang reference.c processes a candidate in one pass.
+  SQL emits separate next, filter and action calls. Check real invocations
+  in an isolated instrumented build on both frozen traces. Compare to
+  the exact candidate count, with one invocation for an empty input.
+- COMPOSITION / GAP. Reuse store::Positions and the direct projection
+  loop pattern. Keep the mutation kind fixed by code generation, use a
+  single typed leaf per candidate and the generated back edge. Preserve
+  original SET inputs, late constraint failures, rollback, row order,
+  and status counts. Verify no extra EOF call and no tree execution.
+- COMPOSITION / GAP. Test empty, point, filtered and multirow operations,
+  late failures, prepared and ordinary paths. Compare the full prepared
+  execution interval, allocation counters, both optimized Clang modes
+  and current release. Retain I16 as a separate projection issue.
+
+#### M39ac2n control alongside M39ac2o
+
+- EXISTS / HAVE. The earlier I16 test used different executables
+  for the mixed workload and the projection alone.
+- COMPOSITION / GAP. Keep one executable per release library and
+  vary the prefix by a runtime argument. At 1,024 rows run no prefix,
+  reads only, lookups plus prepared writes, both or the standard
+  sequence including smaller fixtures. Use the unchanged prepared
+  projection and update oracles. Rotate all three library versions
+  on CPUs 2 and 44. Separate this from the matched warehouse rates.
+
+#### Gap Registry after M39ac2o
+
+- COMPOSITION / HAVE. Fused native mutation loops preserve the actual
+  write and rollback results. Confirmed 8,000 fewer native entries per
+  trace and lower paired times on prepared point, mixed and full writes.
+- EXISTS / PARTIAL. Indexed C retains a lead on every warehouse cell.
+  Timing differences between copies of the prior binary exceed the
+  overall paired change. Keep the verified row gains and report no
+  established warehouse gain. Recheck the rejected-row scan.
+- M39ac2p COMPOSITION / GAP. Release disassembly for a payload change
+  shows a locked decrement when removing the local weak index token,
+  a locked compare-exchange in Arc::make_mut, and another when
+  refreshing that token. Measure actual counts and time by worker
+  before changing ownership. Compare an exclusively owned table group
+  with the original version checks. Verify external weak observers,
+  savepoints, copy-on-write, key changes, stale proofs, failure and
+  recovery. No weakening of publication ordering.
+- M39ac2n COMPOSITION / HAVE for the prefix comparison. First
+  projection faults change with prior lookups. Reuse eliminated those
+  faults. I16 remains PARTIAL for linked-driver sensitivity. Check
+  generated projection and formatting layout independently of DML.

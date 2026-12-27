@@ -2,19 +2,23 @@
 //! the entire write set before exposing a change to the transaction.
 use super::*;
 use crate::jit_emitter::{operations, Context, Emitter, MachineCode};
-use crate::store::{Replacement, Undo};
+use crate::store::{positions, Positions, Replacement, Undo};
 use plsql::PlException;
 use std::{collections::HashMap, sync::OnceLock};
 
 pub(super) type Assignment = (usize, PreparedExpr);
+
+#[cfg(test)]
+thread_local! {
+    static MUTATION_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 struct Mutation;
 struct Frame<'a, 'b> {
     db: &'a crate::store::Db,
     table: &'a Table,
     predicate: Option<PreparedExpr>,
-    positions: &'a mut dyn Iterator<Item = usize>,
-    index: usize,
+    positions: Positions<'a>,
     columns: &'b [usize],
     rows: Option<&'b [Vec<Expr>]>,
     assignments: &'a mut [Assignment],
@@ -28,6 +32,10 @@ struct Frame<'a, 'b> {
 }
 impl Context for Mutation {
     type Frame<'a, 'b: 'a> = Frame<'a, 'b>;
+    #[cfg(test)]
+    fn on_invoke() {
+        MUTATION_CALLS.set(MUTATION_CALLS.get() + 1);
+    }
     fn fail<'a, 'b: 'a>(frame: &mut Frame<'a, 'b>, error: PlException) {
         frame.error = Some(error.to_ora_string());
     }
@@ -96,59 +104,65 @@ fn compile(kind: Kind) -> Result<MachineCode<Mutation>, PlException> {
     let head = code.label();
     let done = code.label();
     code.bind(head);
-    code.call(done, |frame: &mut Frame| {
-        let Some(index) = frame.positions.next() else {
-            return Ok(false);
-        };
-        frame.index = index;
-        Ok(true)
-    });
-    code.if_false(done);
-    if !matches!(kind, Kind::Insert) {
-        code.call(done, |frame: &mut Frame| {
-            let row = RowCtx::new(&frame.table.cols, &frame.table.rows[frame.index], &[]);
-            Ok(frame
-                .predicate
-                .as_mut()
-                .is_none_or(|expr| expr.matches(&row)))
-        });
-        code.if_false(head);
-    }
+    // Select the action at compilation. The generated back edge drives
+    // one candidate per call, even when a residual rejects the row.
     match kind {
-        Kind::Insert => code.call(done, |f: &mut Frame| {
-            if let Some(rows) = f.rows {
-                let row = RowCtx::new(&f.table.cols, &[], &[]);
-                let values = rows[f.index].iter().map(|expr| eval(expr, &row));
-                f.inserted
-                    .push(build_insert_row(f.table, f.columns, values));
-            }
-            // Prepared literal rows are already in their final layout.
-            // Only the validated prefix is visible to the next candidate.
-            let existing = f.table.rows.iter().chain(&f.inserted[..f.index]);
-            f.rules
-                .validate_all(f.db, f.table, &f.inserted[f.index], existing, None)
-                .map_err(|e| PlException::from_ora_message(&e))?;
-            Ok(true)
-        }),
-        Kind::Update => code.call(done, |frame: &mut Frame| {
-            frame
-                .stage_update()
-                .map_err(|e| PlException::from_ora_message(&e))?;
-            Ok(true)
-        }),
+        Kind::Insert => code.call(done, |f: &mut Frame| f.step(Frame::stage_insert)),
+        Kind::Update => code.call(done, |f: &mut Frame| f.step(Frame::stage_update)),
         Kind::Delete => code.call(done, |f: &mut Frame| {
-            f.deleted.push(f.index);
-            Ok(true)
+            f.step(|frame, index| {
+                if frame.matching_row(index).is_some() {
+                    frame.deleted.push(index);
+                }
+                Ok(())
+            })
         }),
     }
+    code.if_false(done);
     code.jump(head);
     code.bind(done);
     code.finish()
 }
 
-impl Frame<'_, '_> {
-    fn stage_update(&mut self) -> Result<(), String> {
-        let old = &self.table.rows[self.index];
+impl<'a> Frame<'a, '_> {
+    fn step(
+        &mut self,
+        action: impl FnOnce(&mut Self, usize) -> Result<(), String>,
+    ) -> crate::jit_emitter::Eval {
+        let Some(index) = self.positions.next() else {
+            return Ok(false);
+        };
+        action(self, index).map_err(|error| PlException::from_ora_message(&error))?;
+        Ok(self.positions.len() != 0)
+    }
+
+    fn stage_insert(&mut self, index: usize) -> Result<(), String> {
+        if let Some(rows) = self.rows {
+            let row = RowCtx::new(&self.table.cols, &[], &[]);
+            let values = rows[index].iter().map(|expr| eval(expr, &row));
+            self.inserted
+                .push(build_insert_row(self.table, self.columns, values));
+        }
+        // Prepared literal rows are already in their final layout.
+        // Only the validated prefix is visible to the next candidate.
+        let existing = self.table.rows.iter().chain(&self.inserted[..index]);
+        self.rules
+            .validate_all(self.db, self.table, &self.inserted[index], existing, None)
+    }
+
+    fn matching_row(&mut self, index: usize) -> Option<RowCtx<'a, 'a>> {
+        let row = RowCtx::new(&self.table.cols, &self.table.rows[index], &[]);
+        self.predicate
+            .as_mut()
+            .is_none_or(|expr| expr.matches(&row))
+            .then_some(row)
+    }
+
+    fn stage_update(&mut self, index: usize) -> Result<(), String> {
+        let Some(row) = self.matching_row(index) else {
+            return Ok(());
+        };
+        let old = row.vals;
         // A malformed stored row must fail before any cell is published.
         if old.len() < self.table.cols.len()
             && self
@@ -158,12 +172,11 @@ impl Frame<'_, '_> {
         {
             return Err("ORA-00947: not enough values in stored row".into());
         }
-        let row = RowCtx::new(&self.table.cols, old, &[]);
         if let Some(cells) = self.cells.as_deref_mut() {
             let start = cells.len();
             for (column, expr) in self.assignments.iter_mut() {
                 cells.push(Replacement::Cell {
-                    row: self.index,
+                    row: index,
                     column: *column,
                     value: expr.evaluate(&row),
                 });
@@ -182,7 +195,7 @@ impl Frame<'_, '_> {
                     .is_none_or(Value::is_null)
             });
         }
-        let mut candidate = old.clone();
+        let mut candidate = old.to_vec();
         for (column, expr) in self.assignments.iter_mut() {
             candidate[*column] = expr.evaluate(&row);
         }
@@ -197,10 +210,10 @@ impl Frame<'_, '_> {
             self.table,
             &candidate,
             visible,
-            Some(self.index),
+            Some(index),
             self.pending_keys.iter().copied(),
         )?;
-        self.changed.insert(self.index, candidate);
+        self.changed.insert(index, candidate);
         Ok(())
     }
 }
@@ -209,14 +222,13 @@ impl<'a, 'b: 'a> Frame<'a, 'b> {
     fn new(
         db: &'a crate::store::Db,
         table: &'a Table,
-        positions: &'a mut dyn Iterator<Item = usize>,
+        positions: Positions<'a>,
         rules: &'a WriteRules,
     ) -> Self {
         Self {
             db,
             table,
             positions,
-            index: 0,
             predicate: None,
             columns: &[],
             rows: None,
@@ -247,9 +259,8 @@ pub(super) fn insert(
     rows: &[Vec<Expr>],
 ) -> Result<Vec<Vec<Value>>, String> {
     let slots = write_slots(table, columns.iter())?;
-    let mut indices = 0..rows.len();
     let rules = WriteRules::bind(table);
-    let mut frame = Frame::new(&store.db, table, &mut indices, &rules);
+    let mut frame = Frame::new(&store.db, table, positions(rows.len(), None), &rules);
     frame.columns = &slots;
     frame.rows = Some(rows);
     frame.inserted.reserve(rows.len());
@@ -290,8 +301,7 @@ impl<'a> Insert<'a> {
 
     pub(super) fn execute(self, store: &mut Store, rules: &WriteRules) -> Result<usize, String> {
         let target = store.db.table(self.name).expect("bound batch table");
-        let mut indices = 0..self.rows.len();
-        let mut frame = Frame::new(&store.db, target, &mut indices, rules);
+        let mut frame = Frame::new(&store.db, target, positions(self.rows.len(), None), rules);
         frame.inserted = self.rows;
         frame.execute(Kind::Insert)?;
         publish_inserts(store, self.name, frame.inserted).map(|rows| rows.len())
@@ -412,8 +422,8 @@ impl Update {
         let use_cells = width != 0 && pending_keys.is_empty() && !rules.needs_row(target);
         let changed = {
             let hits = store.lookups.probe(target, probe.as_ref());
-            let mut positions = crate::store::positions(target.rows.len(), hits);
-            let mut frame = Frame::new(&store.db, target, &mut positions, rules);
+            let positions = positions(target.rows.len(), hits);
+            let mut frame = Frame::new(&store.db, target, positions, rules);
             frame.predicate = predicate;
             frame.assignments = assignments;
             frame.pending_keys = pending_keys;
@@ -444,9 +454,9 @@ impl Update {
 pub(super) fn delete(store: &mut Store, name: &str, condition: Option<&Expr>) -> String {
     let mut count = 0;
     if let Some(target) = store.db.table(name) {
-        let mut positions = 0..target.rows.len();
+        let positions = positions(target.rows.len(), None);
         let rules = WriteRules::default();
-        let mut frame = Frame::new(&store.db, target, &mut positions, &rules);
+        let mut frame = Frame::new(&store.db, target, positions, &rules);
         frame.predicate = condition.map(PreparedExpr::new);
         if let Err(e) = frame.execute(Kind::Delete) {
             return e;
@@ -482,4 +492,68 @@ fn affected_row_replies_preserve_counts_and_plurality() {
             assert_eq!(reply.capacity(), reply.len());
         }
     }
+}
+
+#[test]
+fn native_mutations_use_one_call_per_candidate_including_rejections() {
+    let mut store = Store::memory();
+    let mut check = |sql: &str, expected: &str, calls: usize| {
+        MUTATION_CALLS.set(0);
+        let actual = run_sql_with(sql, &mut store);
+        assert_eq!(actual, expected, "{sql}");
+        assert_eq!(MUTATION_CALLS.get(), calls, "{sql}");
+    };
+    check(
+        "create table t(id int primary key,n int not null)",
+        "Table T created",
+        0,
+    );
+    check("update t set n=1", "0 rows updated", 1);
+    check("delete from t", "0 rows deleted", 1);
+    let rows = (0..64)
+        .map(|i| format!("({i},{i})"))
+        .collect::<Vec<_>>()
+        .join(",");
+    check(
+        &format!("insert into t values{rows}"),
+        "64 rows inserted",
+        64,
+    );
+    check("update t set n=n+1 where id=2", "1 row updated", 1);
+    check("update t set n=8 where id=2 and n>9", "0 rows updated", 1);
+    check("update t set n=8 where id=90", "0 rows updated", 1);
+    check("update t set n=0 where n>60", "3 rows updated", 64);
+    check("delete from t where n>60", "0 rows deleted", 64);
+    check("delete from t where n=0", "4 rows deleted", 64);
+    check(
+        "select count(*) from t",
+        "1 rows selected.\nCOUNT(*)\n60\n",
+        0,
+    );
+}
+
+#[test]
+fn prepared_mutations_stop_on_the_first_fault_and_restore_prior_changes() {
+    use super::batch::{parse_batch, Batch};
+    let mut store = Store::memory();
+    assert_eq!(
+        run_sql_with("create table t(id int primary key,n int)", &mut store),
+        "Table T created"
+    );
+    let statements = parse_batch(
+        &[
+            "insert into t values(1,10),(2,20)",
+            "update t set n=n+1 where id=2",
+            "insert into t values(3,30),(2,40),(4,50)",
+            "update t set n=n-1",
+        ],
+        1,
+    )
+    .unwrap();
+    let batch = Batch::prepare_executable(&mut store, &statements, 1).unwrap();
+    MUTATION_CALLS.set(0);
+    assert!(batch.execute().unwrap_err().starts_with("ORA-00001"));
+    // Two inserts, two scanned rows and two insert attempts before abort.
+    assert_eq!(MUTATION_CALLS.get(), 6);
+    assert!(store.db.table("T").unwrap().rows.is_empty());
 }

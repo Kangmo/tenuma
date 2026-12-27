@@ -2165,3 +2165,28 @@ defect found. Capture 80 shows a fresh live recovery and overlap.
   remains essential. No additional correctness defect identified.
   Capture 81 shows the expected broken pipe on a deliberately rejected
   inline payload and the passing recovery test. Binary comparison passed.
+
+### M39ac2o pre-commit trace, 2026-12-28
+
+- The mutation kind selects the emitted call target once. Each leaf
+  consumes at most one position. On a rejected row, returning whether
+  the cursor still has entries lets the generated loop continue. An
+  empty input returns false at the first next. Errors take the signed
+  branch before either loop branch. The test hook runs inside the
+  existing panic boundary and compiles out of production.
+- INSERT from SQL and prepared literal INSERT use exact input lengths,
+  so index is valid in the source and in the materialized vector after
+  construction. Validate only the prefix before that index. A failure
+  prevents publish_inserts. DELETE scans all original rows in order
+  and performs retain only after execution succeeds.
+- UPDATE acquires positions after checking key proofs. The cursor
+  borrows index data until the frame is consumed. matching_row returns
+  a view into the immutable original table. Predicates and SET see the
+  same input. The short-row guard still runs before assignment writes.
+  Validation sees earlier staged candidates, never a partial SET.
+  No replacement is applied before the entire statement succeeds.
+  Only the applied prefix of undo is replayed on a later failure.
+- Inspected the batch and standalone callers, Positions::next and
+  size_hint, WriteRules and the generated invocation error path. No new
+  unsafe operation, change to the marker protocol or data-dependent
+  opcode dispatch.

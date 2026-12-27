@@ -4703,3 +4703,150 @@ The separate CLI receive trace observed 4,047,926 and 4,048,076 bytes
 on the two warehouse recovery queries. Each shared client read an
 eight-byte header and used one mapping. The ordinary clients each made
 497 reads including the payload. All nine recovered tables matched.
+
+## Native mutation loop, 2026-12-28
+
+The handwritten C reference processes each selected stock item in one
+pass. The old generated mutation loop called back separately to fetch
+a position, evaluate the filter and stage the write. An additional fetch
+detected the end. Reused the exact-size source cursor from projection
+to finish on the last candidate. The JIT selects the action at compile
+time and controls each iteration. Filters and SET expressions read the
+original row. Uniqueness, NULL checks and undo still run.
+
+### Counted calls and prepared execution
+
+Two separate diagnostic builds counted actual entries from generated
+code for the mutation context only. Reset counters after preparation
+and keep instrumentation out of all throughput measurements. On both
+seeds at one and four workers, 2,300 mutations processed 3,500 input
+rows. Calls went from 11,500 to 3,500, down 69.57%. A separate CLI
+fixture traced the generated driver shrinking from 83 bytes for INSERT
+and 122 for UPDATE and DELETE to 50 for all three. Those lengths
+exclude the called runtime and scalar programs.
+
+Rebuilt the handwritten C controls with Clang 21.1.8, native target
+and tuning, -O3, full LTO and a per-trace profile trained on both
+four-worker access paths. Checked 1–16 indexed workers, sanitizers,
+invalid inputs and a changed payment. Both programs use the same 600
+warehouse requests per trace, initial values, reads and final state.
+The SQL clock starts after strict preparation. Thread launch, output
+and worker completion are timed. This in-memory replay has no durable
+commit or client traffic. These rates are internal comparisons.
+
+All 720 executions across 12 cells matched the result oracles. Rotated
+prior SQL at 98160f6, current SQL, indexed C and scan C over 15 rounds
+per placement. The first CPU identifies a consecutive set. Times
+are medians, with paired throughput changes computed per round.
+
+| Trace | Workers | First CPU | Prior SQL/s | SQL/s | Paired | Wins | Prepare ms | Execute ms | Scan C/s | Indexed C/s | Indexed lead |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 270,423 | 268,419 | -0.83% | 4/15 | 22.446 | 2.235 | 226,560 | 1,188,453 | 4.43× |
+| A | 1 | 44 | 270,313 | 268,949 | -0.56% | 3/15 | 22.405 | 2.231 | 226,245 | 1,184,315 | 4.40× |
+| A | 2 | 2 | 365,312 | 363,238 | -0.14% | 5/15 | 16.590 | 1.652 | 311,728 | 1,052,901 | 2.90× |
+| A | 2 | 44 | 367,586 | 368,368 | +0.03% | 9/15 | 16.255 | 1.629 | 294,997 | 1,039,092 | 2.82× |
+| A | 4 | 2 | 514,931 | 507,435 | +2.80% | 9/15 | 14.837 | 1.182 | 257,291 | 699,590 | 1.38× |
+| A | 4 | 44 | 662,364 | 650,980 | -1.15% | 7/15 | 11.521 | 0.922 | 317,014 | 951,218 | 1.46× |
+| B | 1 | 2 | 267,806 | 268,966 | -0.16% | 7/15 | 22.601 | 2.231 | 223,296 | 1,173,821 | 4.36× |
+| B | 1 | 44 | 269,904 | 269,742 | -0.11% | 7/15 | 22.564 | 2.224 | 226,898 | 1,179,486 | 4.37× |
+| B | 2 | 2 | 367,938 | 365,477 | -1.08% | 4/15 | 16.494 | 1.642 | 325,564 | 1,067,486 | 2.92× |
+| B | 2 | 44 | 366,683 | 365,671 | -0.40% | 7/15 | 16.234 | 1.641 | 355,446 | 1,062,637 | 2.91× |
+| B | 4 | 2 | 566,941 | 580,151 | +3.16% | 9/15 | 12.019 | 1.034 | 267,188 | 725,052 | 1.25× |
+| B | 4 | 44 | 643,377 | 634,535 | -0.60% | 6/15 | 11.499 | 0.946 | 368,579 | 955,910 | 1.51× |
+
+The median paired throughput change was −0.35%, 77 wins of 180.
+The reduction in native calls did not establish a warehouse gain.
+Four workers on CPUs 44–47 reached 650,980 and 634,535 requests/s.
+Indexed C retained a 1.46× and 1.51× lead on these placements.
+
+### Row controls
+
+Alternated release binaries on CPUs 2 and 44, with 24 pairs for
+each case at size 1,024. Times are microseconds per group. Each
+prepared case uses Batch::prepare_executable before timing. Lower
+is faster. See tests/benchmark/tpcc/costs/rows.rs for the assertions.
+
+| Operations in the measured group | Prior µs | New µs | Paired time change | Wins |
+|---|---:|---:|---:|---:|
+| 1,024 two-column point updates | 264.25 | 250.34 | −5.02% | 22/24 |
+| 1,024 mixed inserts and updates | 1,802.52 | 1,705.45 | −5.50% | 24/24 |
+| 16 prepared updates of all rows | 658.54 | 616.30 | −6.02% | 20/24 |
+| 64 standalone updates rejecting all | 1,265.21 | 1,277.33 | +0.79% | 7/24 |
+| 64 standalone updates matching all | 3,185.20 | 3,007.36 | −5.88% | 23/24 |
+| 128 indexed point updates | 210.88 | 207.33 | −1.90% | 19/24 |
+| 4 full updates with primary key checks | 215.69 | 203.67 | −5.72% | 22/24 |
+
+The point control used 12 allocations, zero reallocations and six
+munmap calls. The full prepared control used 12 allocations, ten
+reallocations and three munmap calls. The point control made four munmaps at
+64 and 256. The full prepared control made three at each size. The standalone full update loop
+performed no syscalls. The one-worker warehouse execution recorded
+1,744 allocations and 24 munmaps on each trace. With four workers
+the counts were 1,773 allocations and 87 calls including thread and
+mapping management. No per-candidate syscall was seen.
+
+### Semantic and recovery controls
+
+All 250 tests passed in each build profile. The new call-count tests
+cover an empty target, a missing indexed key, a rejected residual, a
+full scan and a late duplicate key. The failed prepared batch stopped
+after six candidates and restored its initial table. The CLI control
+matched every prior result including rollback, NULL and unique errors.
+Both traces passed socket and mapped output comparisons after SIGKILL.
+The physical host supplied node 0. A guest ran one Docker member per
+virtual NUMA node and verified kill, promotion, rejoin, failback and
+cold recovery. Guest power loss recovered generation 8 with balances
+45 and 255 and seven ledger entries. Five analytical smoke queries
+completed without engine errors. This does not qualify physical
+multi-socket placement or an audited TPC run.
+
+### Same-binary control
+
+Repeated 576 SQL replays at one and four workers. Each of 192 groups
+used two byte-identical copies of the prior executable and one fused
+build, with all six executable orders equally represented per cell.
+Each of the three runs loaded the same trace and checked the same
+results. Median paired throughput changes follow. The last two columns
+use the two different copies as the denominator.
+
+| Workers | Groups | Copy 1 vs copy 2 | Fused vs copy 1 | Fused vs copy 2 |
+|---|---:|---:|---:|---:|
+| 1 | 96 | −0.88% | +1.26% | −0.04% |
+| 4 | 96 | −0.48% | +1.18% | +0.14% |
+
+The differences between copies exceeded the absolute change in the
+first warehouse comparison. Interpret the warehouse result as
+inconclusive. The focused write tests directly exercise the changed
+loop and show a clearer benefit.
+
+### Prior statement order and first-touch cost
+
+A separate copy of the row driver selected one of five prefixes at
+runtime in the same executable per version. Compared 2bb9a40,
+98160f6 and the fused build in all six orders across CPUs 2 and 44.
+Each case used 24 groups of three, with 16 prepared statements over
+1,024 rows per measurement. Lookups includes the point and mixed
+write controls followed by dense and grouped lookups. Standard also
+includes the two smaller fixtures. The final three columns compare
+paired times against 98160f6. Negative means faster.
+
+| Prefix | First projection µs | Reused µs | Full updates µs | First change | Reuse change | Update change |
+|---|---:|---:|---:|---:|---:|---:|
+| None | 1,252.9 | 785.6 | 613.6 | +4.87% | +6.25% | −6.88% |
+| Reads | 1,254.1 | 763.9 | 616.5 | +5.10% | +4.33% | −5.66% |
+| Lookups | 761.6 | 760.7 | 608.5 | +3.87% | +4.60% | −6.30% |
+| Lookups then reads | 788.3 | 773.0 | 607.5 | +4.10% | +4.11% | −6.50% |
+| Standard | 792.9 | 760.5 | 620.4 | +3.95% | +2.68% | −6.15% |
+
+In another 160 runs of the exact prior and fused executables the
+median minor fault count was 264 on the first projection for the first
+two prefixes and zero for all other prefixes. Reuse and updates had
+zero faults throughout. A resident source table does not guarantee
+resident output pages. This explains a difference between prefixes
+but cannot explain the reused-buffer difference between builds.
+
+The unmodified row driver showed the opposite projection result
+(−20.14% first use and −20.87% reuse). Keep I16 open. The projection
+path was unchanged in source and the direction depends on the linked
+driver. Full updates improved in all five sequences and in the
+unmodified control. Retain the change for those repeated write gains.

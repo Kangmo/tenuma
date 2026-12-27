@@ -542,3 +542,21 @@ strings and use the current unmetered cost runner for borrowed output.
 - Resolved in part. The slow phase is identified. The cause of
   variation within storage syncs and its generality across devices
   remain open. Measure on the deployment storage before sizing.
+
+### M39ac2o follow-up on I16 and warehouse variance
+
+- Reproduce by varying the prefix at runtime before the 1,024-row
+  mixed projection in costs/rows.rs. Compare isolated, reads, lookups
+  including point writes, both, and all sizes. Reuse the same buffer.
+  The first call had a median 264 minor faults in the first two cases
+  and zero after the lookup prefix. Reuse had zero in every case.
+- First-use cause partly identified. The normal driver favored the
+  fused build for projection while the order-controlled driver showed
+  a 2.68–6.25% reuse penalty. This is independent of first-touch
+  faults. Inspect layout and generated projection and formatting code
+  before attributing a cause. No projection change adopted. Resolved no.
+- M39ac2o warehouse throughput changed by −0.35% across 180 pairs.
+  Repeat against two byte-identical executables in all relative orders.
+  The two copies differed by −0.88% at one worker and −0.48% at four.
+  Treat that small difference as inconclusive. Recheck all-rejected
+  scans (+0.79%) alongside actual writes. Root cause unresolved.

@@ -129,3 +129,4 @@ The CLI has usage and startup, a local SQL session (line input, results/errors, 
 - [x] M39ac2m. Verify local and shared JIT binding for named, missing and row-number inputs. Check mixed-type projection, DML, cost and failover against both frozen traces.
 - [x] M40n. Overlap final replica and private manifest syncs on established slots. Check both returns before rename, staged failure, promotion, stale files, bounded descriptors, cold restart, timing and guest power loss.
 - [x] M39ab5e. Compare inline and borrowed Rust replies, single statements and batches. Check exact mapping pointer, ACK order, unwind, bad lengths, stale suffixes, disconnect, committed rows and rollback after SIGKILL. Compare every byte with a warm ordinary client.
+- [x] M39ac2o. Count native mutation calls on misses, hits, rejected rows and late failures. Verify full SQL outputs, both Clang references, transaction, mapped client and recovery controls.
