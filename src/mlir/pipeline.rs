@@ -129,15 +129,16 @@ impl Batch<'_, '_> {
         } else {
             let filter = self.pipeline.next_if(|op| op.kind == OpKind::Filter);
             let condition = filter.as_ref().and_then(|f| f.condition.as_ref());
-            let hits = self.store.candidates(&op.table, condition);
-            if let Some(table) = self.store.db.table(&op.table) {
+            if let Some(table) = self.store.db.version(&op.table) {
+                let probe = condition.and_then(|e| crate::store::Probe::bind(table, e));
+                let hits = self.store.lookups.probe(table, probe.as_ref());
                 self.col_defs = table.cols.clone();
                 self.tables = vec![op.table; table.cols.len()];
                 let consumed;
                 (self.current, self.rownums, consumed) = resident::scan(
                     table,
                     &self.tables,
-                    hits.as_deref(),
+                    hits,
                     condition,
                     self.pipeline.peek(),
                 );

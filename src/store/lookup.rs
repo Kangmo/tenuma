@@ -65,7 +65,7 @@ fn equality(expr: &Expr) -> Option<Option<(&str, u64)>> {
 }
 
 impl Db {
-    pub(super) fn version(&self, name: &str) -> Option<&Arc<Table>> {
+    pub(crate) fn version(&self, name: &str) -> Option<&Arc<Table>> {
         let name = self.resolve_name(name);
         self.tables
             .iter()
@@ -91,33 +91,21 @@ impl Probe {
     }
 }
 
-impl Store {
-    pub(crate) fn candidates(
-        &mut self,
-        name: &str,
-        condition: Option<&Expr>,
-    ) -> Option<Vec<usize>> {
-        let probe = Probe::bind(self.db.table(name)?, condition?);
-        self.probe(name, probe)
-    }
-
-    pub(crate) fn probe(&mut self, name: &str, probe: Option<Probe>) -> Option<Vec<usize>> {
+impl Lookups {
+    /// None requires a scan. An empty slice is a proven index miss.
+    /// A borrow prevents eviction or mutation until the last position is read.
+    pub(crate) fn probe(&mut self, table: &Arc<Table>, probe: Option<&Probe>) -> Option<&[usize]> {
         let Probe { column, key } = probe?;
-        let table = self.db.version(name)?;
-        let index = Self::lookup_index(&mut self.lookups, table, column)?;
-        Some(index.buckets.get(&key).cloned().unwrap_or_default())
+        let index = self.lookup_index(table, *column)?;
+        Some(index.buckets.get(key).map_or(&[], Vec::as_slice))
     }
 
-    fn lookup_index<'a>(
-        lookups: &'a mut Lookups,
-        table: &Arc<Table>,
-        column: usize,
-    ) -> Option<&'a mut Index> {
+    fn lookup_index(&mut self, table: &Arc<Table>, column: usize) -> Option<&mut Index> {
         if table.rows.len() < MIN_ROWS {
             return None;
         }
         let version = Arc::downgrade(table);
-        let indexes = &mut lookups.0;
+        let indexes = &mut self.0;
         indexes.retain(|index| index.version.strong_count() != 0);
         let position = indexes
             .iter()
@@ -139,7 +127,9 @@ impl Store {
             indexes.last_mut()
         }
     }
+}
 
+impl Store {
     /// Each row contributes at most one finite numeric key. Equality of
     /// these counts therefore proves that every row has a distinct value.
     /// Rounding collisions, NULLs and unsupported values refuse the proof.
@@ -147,7 +137,8 @@ impl Store {
         let Some(table) = self.db.version(name) else {
             return false;
         };
-        Self::lookup_index(&mut self.lookups, table, column)
+        self.lookups
+            .lookup_index(table, column)
             .is_some_and(|index| index.buckets.len() == table.rows.len())
     }
 
@@ -161,7 +152,7 @@ impl Store {
         const MIN_GROUP: usize = 32;
         const MAX_GROUP: usize = (1024 * 1024) / size_of::<f64>();
         let table = self.db.version(name)?;
-        let index = Self::lookup_index(&mut self.lookups, table, filter.group)?;
+        let index = self.lookups.lookup_index(table, filter.group)?;
         let key = filter.key;
         let measure = filter.measure;
         if !index
@@ -334,19 +325,25 @@ mod tests {
             left: Box::new(Expr::Col("ID".into())),
             right: Box::new(Expr::Lit(Value::Float(17.0))),
         };
-        let lookup = |store: &mut Store| store.candidates("SAMPLE", Some(&condition));
-        assert_eq!(lookup(&mut store), Some(vec![17]));
+        let probe = Probe::bind(store.db.table("SAMPLE").unwrap(), &condition).unwrap();
+        fn lookup<'a>(store: &'a mut Store, probe: &Probe) -> Option<&'a [usize]> {
+            let table = store.db.version("SAMPLE").unwrap();
+            store.lookups.probe(table, Some(probe))
+        }
+        assert_eq!(lookup(&mut store, &probe), Some(&[17][..]));
         let bucket = |store: &Store| store.lookups.0[0].buckets[&17f64.to_bits()].as_ptr();
         let original = bucket(&store);
+        let hits = lookup(&mut store, &probe).unwrap();
+        assert_eq!(hits.as_ptr(), original, "copied index hits");
         run_sql_with("update sample set v=10 where id=17", &mut store);
-        assert_eq!(lookup(&mut store), Some(vec![17]));
+        assert_eq!(lookup(&mut store, &probe), Some(&[17][..]));
         assert_eq!(bucket(&store), original);
         run_sql_with("insert into sample values(17,19)", &mut store);
-        assert_eq!(lookup(&mut store), Some(vec![17, MIN_ROWS]));
+        assert_eq!(lookup(&mut store, &probe), Some(&[17, MIN_ROWS][..]));
         run_sql_with("update sample set id=99 where id=17", &mut store);
         assert!(store.lookups.0.is_empty());
-        assert_eq!(lookup(&mut store), Some(vec![]));
+        assert_eq!(lookup(&mut store, &probe), Some(&[][..]));
         run_sql_with("insert into sample values('mixed',0)", &mut store);
-        assert_eq!(lookup(&mut store), None);
+        assert_eq!(lookup(&mut store, &probe), None);
     }
 }

@@ -381,3 +381,11 @@ transitions during execution. A clean trace alone can miss a generic
 site if setup already populated the native cache. Reject incomplete
 plans even in a warm process. C originally timed only between barriers.
 Keep that interval as loop_ns and compare launch through join separately.
+
+M39q. An immutable row slice from the index prevented UPDATE from
+borrowing the full store at publication. The iterator destructor could
+still access the index. The compiler diagnosed E0499 and E0502. Give
+validation only the database it reads and confine the position iterator
+and generated frame to staging. Return owned changes from that scope.
+Do not extend the lifetime with raw pointers. A key proof can populate
+or evict a cache entry, so borrow the final slice after proof construction.

@@ -708,3 +708,38 @@ The nearest engine symbols attributed 10,879 to creating result rows,
 outer update function, 4,702 to formatting and 3,751 to copying index
 hits. The first two groups account for 48.4% of all requests. This counts
 allocator requests, not elapsed time. Traced timings are excluded above.
+
+### Borrowing resident index hits
+
+Repeated the same prepared comparison after removing candidate copies.
+Each round runs the new executable, the frozen executable from 04d1e27
+and the same two optimized C modes in alternating order. Old and new SQL
+use the same strict entry point and frozen controls. The last column
+is the median percentage change within 15 matched SQL pairs.
+
+| Seed | Workers | SQL prepare ms | SQL execute ms | Prepared SQL ops/s | C scan ops/s | Indexed C ops/s | Paired SQL change |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 24.006 | 7.280 | 82,422 | 235,897 | 1,191,590 | +1.35% |
+| A | 2 | 19.157 | 5.830 | 102,923 | 290,124 | 1,003,611 | −0.50% |
+| A | 4 | 13.692 | 3.929 | 152,709 | 252,636 | 719,161 | +0.96% |
+| B | 1 | 24.251 | 7.299 | 82,201 | 228,754 | 1,172,803 | +0.91% |
+| B | 2 | 18.977 | 5.818 | 103,128 | 311,132 | 1,020,561 | −0.29% |
+| B | 4 | 13.570 | 3.890 | 154,253 | 264,541 | 723,409 | +0.39% |
+
+The four-worker C advantage was 4.71× and 4.69×. With two workers the
+change slightly reduced paired throughput. At four workers the new
+code won 11/15 and 8/15 pairs. Individual measurements varied enough
+that the median rates in isolation can be misleading. For example,
+the four-worker baseline median on B was 167,247 ops/s in this run.
+The paired results do not establish a consistent speedup.
+
+A separate A trace confirmed the one-worker count fell from 43,346
+allocation or growth requests to 39,595. Four workers went from 42,966
+to 39,215. Each saved exactly 3,751 allocations and 297,360 bytes of
+requested capacity. No allocation stack ended in the probe function.
+Creating result rows (10,879) and staging updates (10,100) now account
+for 53.0% of one-worker requests. Neither execution trace contained an
+executable publication. The isolated warm row loops recorded no syscalls.
+C coordinates one pthread per worker from the main thread. SQL uses
+the caller for one worker lane. Both
+rates include their respective worker orchestration and joins.

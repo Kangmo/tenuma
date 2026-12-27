@@ -278,12 +278,12 @@ impl<'a> Plan<'a> {
         } = self;
         let ordered = ordering.is_some();
         let code = kernel(width, ordered)?;
-        let hits = store.probe(name, probe);
         let table = store
             .db
-            .table(name)
+            .version(name)
             .ok_or("ORA-00942: bound table missing")?;
-        let mut positions = crate::store::positions(table.rows.len(), hits.as_deref());
+        let hits = store.lookups.probe(table, probe.as_ref());
+        let mut positions = crate::store::positions(table.rows.len(), hits);
         let mut frame = Frame {
             table,
             positions: &mut positions,

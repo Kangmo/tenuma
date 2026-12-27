@@ -1130,11 +1130,11 @@ fn validate_candidate<'a>(
     store: &Store, table: &Table, candidate: &[Value],
     existing: impl Iterator<Item = &'a Vec<Value>> + Clone, skip: Option<usize>,
 ) -> Result<(), String> {
-    validate_with_keys(store, table, candidate, existing, skip, &unique_keys(table))
+    validate_with_keys(&store.db, table, candidate, existing, skip, &unique_keys(table))
 }
 
 fn validate_with_keys<'a>(
-    store: &Store,
+    db: &crate::store::Db,
     table: &Table,
     candidate: &[Value],
     existing: impl Iterator<Item = &'a Vec<Value>> + Clone,
@@ -1164,7 +1164,7 @@ fn validate_with_keys<'a>(
             return Err("ORA-02290: check constraint violated".to_string());
         }
     }
-    validate_references(&store.db, table, candidate)
+    validate_references(db, table, candidate)
 }
 
 pub(crate) fn validate_references(db: &crate::store::Db, table: &Table, candidate: &[Value]) -> Result<(), String> {

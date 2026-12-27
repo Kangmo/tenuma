@@ -338,3 +338,21 @@ where the version remains immutable to avoid per-statement cloning.
 Measure against the strict prepared baseline at all worker counts.
 M39r EXISTS / GAP. Evaluate reusable bindings for repeated execution
 with different input values and schema invalidation.
+
+M39q design. Follow the direct pointer access in reference.c without
+assuming dense or unique keys. Keep existing version checks, scan order
+and residual evaluation. Borrow the matching slice from Lookups. Separate
+the immutable database reference used by validation from mutable indexes.
+Perform any uniqueness proofs before borrowing positions, then end the
+borrow before updating indexes or appending. Test pointer identity, empty
+and duplicate keys, stale versions, key-changing updates, checks, rollback
+and mixed columns. Compare prepared replay with the frozen M39p binary
+and verify that the removed allocator site disappears.
+
+M39q EXISTS / HAVE. Borrowed probe slices removed all 3,751 observed
+copies on A. Paired throughput changes were small and varied by worker
+count. M39s EXISTS / GAP. The latest allocation stacks identify result
+row construction and UPDATE candidate staging as the next large sources.
+Investigate a prepared result sink for unordered direct projections and
+reuse staging buffers where validation and rollback permit it. Check
+all formatted output bytes, early errors, constraints and snapshots.

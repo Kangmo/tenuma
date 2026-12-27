@@ -878,3 +878,19 @@ abort, duplicate keys, NULL, missing columns and caller rollback. No new
 unsafe code or serialized data format. The benchmark checks all replies
 and the final database outside the clock. C keeps the old inner interval
 and measures the outer interval with the same monotonic clock.
+
+### M39q borrowed index positions
+
+Traced the bound equality descriptor through direct reads, pipeline scans
+and UPDATE. The version token is the same Arc as the table being read.
+Missing keys return an empty slice and unsupported value domains require
+a full scan. The borrowed slice cannot escape the native invocation.
+Each key proof finishes before the final probe. A constrained update can
+probe twice to preserve the existing cheap no-match behavior. Unsupported
+mixed keys can incur a second failed index build. All other validation
+still examines live rows and staged changes. Validation only consults the
+database for references. Insert, update and delete frames share that
+immutable reference. The UPDATE scope drops its iterator before changing
+rows, invalidating indexes or publishing. No external pointers enter
+the JIT. Exercise payload changes, key changes, duplicates, old snapshots,
+caller rollback, foreign keys and worker failure.

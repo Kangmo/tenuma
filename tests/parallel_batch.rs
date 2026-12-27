@@ -304,3 +304,44 @@ fn strict_preparation_never_executes_or_accepts_unbound_statements() {
     let plan = Batch::prepare_executable(&mut store, &statements, 2).unwrap();
     assert_eq!(plan.execute().unwrap(), expected);
 }
+
+#[test]
+fn prepared_probes_follow_key_changes_with_duplicate_hits_and_rollback() {
+    let mut store = Store::memory();
+    let rows = (1..=128)
+        .map(|i| format!("({i},{},{})", i % 32, i * 10))
+        .collect::<Vec<_>>()
+        .join(",");
+    for name in ["t", "u"] {
+        run_sql_with(
+            &format!("create table {name}(id number primary key, grp number, v number)"),
+            &mut store,
+        );
+        assert_eq!(
+            run_sql_with(&format!("insert into {name} values {rows}"), &mut store),
+            "128 rows inserted"
+        );
+    }
+    let queries = [
+        "select id,v from t where grp=17",
+        "update t set v=v+1 where grp=17",
+        "update u set grp=99 where grp=17",
+        "select id,v from t where grp=17",
+        "select count(*) from u where grp=17",
+        "select id,v from u where grp=99",
+    ];
+    let statements = queries.map(parse);
+    store.begin();
+    let result = Batch::prepare_executable(&mut store, &statements, 2)
+        .unwrap()
+        .execute()
+        .unwrap();
+    assert_eq!(result[1], "4 rows updated");
+    assert_eq!(result[2], "4 rows updated");
+    assert!(result[3].contains("1131.000000000000000"));
+    assert!(result[4].ends_with("\n0\n"));
+    assert_eq!(result[0], result[5]);
+    store.rollback().unwrap();
+    assert_eq!(run_sql_with(queries[0], &mut store), result[0]);
+    assert!(run_sql_with(queries[5], &mut store).starts_with("0 rows"));
+}
