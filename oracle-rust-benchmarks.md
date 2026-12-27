@@ -3635,3 +3635,69 @@ instrumentation, publication time fell from 189 to 115 µs and 190
 to 113 µs respectively. Both still detached 1,000 version tokens.
 These timers include probe overhead and were absent from the public
 release comparison.
+
+## Prepared writes and query scope, 2026-12-27
+
+Repeated the direct-staging comparison using d1a72a2 as the SQL
+baseline. The new release includes query-local derived tables and
+upfront validation of named destinations. Both use the same frozen
+warehouse data and fully optimized multithreaded Clang programs.
+Each timed SQL run executes an already prepared batch once. The 600
+requests exercise five transaction types grouped by phase, with no
+durability or client transfer in the execution interval. This is a
+workload derived from TPC-C, with no official tpmC interpretation.
+
+| Seed | Workers | CPU | Prior SQL | SQL | Paired change | Wins | Prepare ms | Execute ms | Scan C | Indexed C | Indexed / SQL |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 255,715 | 259,480 | +1.09% | 14/15 | 22.827 | 2.312 | 234,261 | 1,178,067 | 4.54× |
+| A | 1 | 44 | 257,090 | 259,076 | +1.02% | 13/15 | 22.803 | 2.316 | 223,516 | 1,177,926 | 4.55× |
+| A | 2 | 2 | 323,311 | 336,304 | +3.86% | 13/15 | 16.727 | 1.784 | 286,767 | 1,035,835 | 3.08× |
+| A | 2 | 44 | 326,749 | 338,764 | +3.88% | 15/15 | 16.414 | 1.771 | 301,539 | 1,026,037 | 3.03× |
+| A | 4 | 2 | 471,395 | 516,470 | +7.60% | 10/15 | 12.768 | 1.162 | 266,753 | 707,146 | 1.37× |
+| A | 4 | 44 | 601,083 | 635,374 | +6.80% | 15/15 | 11.680 | 0.944 | 297,919 | 959,490 | 1.51× |
+| B | 1 | 2 | 254,120 | 263,424 | +3.41% | 13/15 | 23.133 | 2.278 | 224,525 | 1,192,826 | 4.53× |
+| B | 1 | 44 | 257,003 | 265,891 | +3.48% | 15/15 | 22.741 | 2.257 | 230,732 | 1,186,563 | 4.46× |
+| B | 2 | 2 | 322,710 | 334,378 | +3.17% | 13/15 | 16.855 | 1.794 | 310,687 | 945,597 | 2.83× |
+| B | 2 | 44 | 326,100 | 336,034 | +2.97% | 14/15 | 16.561 | 1.786 | 326,175 | 1,062,558 | 3.16× |
+| B | 4 | 2 | 525,014 | 530,084 | +3.08% | 11/15 | 12.999 | 1.132 | 263,907 | 688,013 | 1.30× |
+| B | 4 | 44 | 598,523 | 622,463 | +4.25% | 14/15 | 11.719 | 0.964 | 350,800 | 925,161 | 1.49× |
+
+All 720 runs passed the result and final-state checks. Across 180 pairs
+the median SQL change was +3.21% with 160 wins. The changes include
+both correctness fixes and the resulting release code layout. This
+comparison cannot attribute the gain to one change. On CPUs 44–47
+the four-worker gap to indexed C was 1.51× on A and 1.49× on B.
+Execution still made 1,745 allocations and 11 reallocations with one
+worker and 1,774 and 10 with four on each input. The separate point
+controls retained zero reallocations at all three lengths.
+
+### Local clients after write binding
+
+Repeated the same 96 matched observations at each output size including
+CRC of all bytes, in-place access and acknowledgement. The negotiated
+client won 285 of 288 eligible pairs. The 6,020-byte control remained
+on the stream and its paired latency changed by +0.32%. Whole-request
+time includes the server copy, the header, client processing and ACK.
+Access time excludes processing the bytes after obtaining the view.
+
+| Bytes | Socket µs | Negotiated µs | Paired change | Wins | Socket payload µs | Mapped access µs |
+|---:|---:|---:|---:|---:|---:|---:|
+| 96,036 | 72.11 | 64.20 | −14.77% | 94/96 | 21.54 | 0.30 |
+| 384,084 | 206.60 | 172.71 | −16.81% | 95/96 | 67.98 | 0.32 |
+| 1,536,277 | 717.72 | 586.09 | −21.65% | 96/96 | 275.08 | 0.32 |
+
+### Durable control after write binding
+
+One run per seed and client count, each starting from a fresh service
+with a standby. All six runs completed 400 independent write commits
+and 200 reads with zero serialization conflicts. Each recovered
+generation 402 after a kill and matched all nine final tables.
+
+| Seed | Clients | Mixed requests/s | p50 ms | p95 ms | p99 ms |
+|---|---:|---:|---:|---:|---:|
+| A | 1 | 46.94 | 29.55 | 36.50 | 41.95 |
+| A | 2 | 47.11 | 58.21 | 73.11 | 77.72 |
+| A | 4 | 46.11 | 70.79 | 142.10 | 156.56 |
+| B | 1 | 47.33 | 29.30 | 36.26 | 42.33 |
+| B | 2 | 45.92 | 59.87 | 75.88 | 80.04 |
+| B | 4 | 33.74 | 122.52 | 209.73 | 242.84 |

@@ -1500,3 +1500,24 @@ I23 review and remaining gaps
   return path. The prior table versions remain shared.
 - EXISTS / GAP. Derived metadata still infers a common type from the
   first field. Full column typing and recursive SQL remain outside I26.
+
+#### I25 — Bind named write destinations
+
+- EXISTS / HAVE. Reuse col_index, MERGE destination checks, native
+  mutation frames, prepared worker binding, WriteRules and existing
+  statement-level staging. Keep the prepared execution interval free
+  of per-row destination lookups.
+- COMPOSITION / GAP. Fail UPDATE binding on an unknown name, even for
+  a miss. Bind UPDATE FROM before scanning. Bind INSERT columns once
+  for VALUES, RETURNING and SELECT and for every ALL or FIRST branch.
+  Keep one destination journal per real table and address its slots
+  by branch. Validate before running the source or publishing peers.
+- Verify empty inputs, valid reordered columns, mixed valid and invalid
+  assignments, untaken branches, embedded PL/SQL, strict and ordinary
+  batch preparation, generation stability and crash recovery. Repeat
+  the prepared C comparison and allocation controls on both fixtures.
+- I25 COMPOSITION / HAVE. Both binders reject invalid destinations.
+  Verified peer rollback, empty sources, reordered columns, default
+  values, synonym constraints, restart and both replay controls.
+- EXISTS / GAP. Column arity validation, case-sensitive DML identifiers
+  and the other I24 grammar cases require separate coverage.

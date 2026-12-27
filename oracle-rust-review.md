@@ -1868,3 +1868,20 @@ Checked typed INSERT SELECT, MERGE, subquery and cursor consumers and
 the formatter. None retains the temporary catalog. Capture 72 shows
 the restored balance after another table changed. No additional
 publication defect found.
+
+### I25 — DML destination slots
+
+Reviewed the two prepared batch modes, standalone and procedural
+dispatch, native INSERT and UPDATE callbacks, SELECT consumers,
+RETURNING, UPDATE FROM, MERGE and conditional inserts. A missing
+slot returns the original identifier error before any worker runs.
+UPDATE collects the expressions in the same order without a second
+slot vector. INSERT SELECT moves owned values through the same row
+builder used by expression inputs. Named omissions remain distinct
+from explicit NULLs. Slots come from the target schema. Source SELECT
+runs with scoped catalog changes as established in I26. A short stored
+row yields ORA-00947 in UPDATE FROM. Multiple aliases of the same
+table share one destination, validated in source order. Publication
+only occurs after the last branch succeeds. Existing arity and
+case-folding semantics remain unchanged. Reviewed the HA failed
+transaction state and the generation and value checks across restart.

@@ -411,7 +411,8 @@ strings and use the current unmetered cost runner for borrowed output.
   skip the destination when lookup fails. Resolve all names at binding,
   including empty sources and untaken multitable destinations, and
   reject the statement before evaluating or publishing any row.
-- Resolved no. Check both batch modes, explicit transactions and restart.
+
+- Resolved yes for I25. Write binding now rejects an unknown destination even for empty input, untaken branches and both batch preparation APIs. Failed autocommit batches and explicit transactions preserved generation 5 and both original values after restart.
 
 ### I26, observed in M39ac2g — Shadowing a resident table
 
@@ -421,7 +422,6 @@ strings and use the current unmetered cost runner for borrowed output.
 - general_rows drops all matching tables on entry and again on exit.
   Scope materialization to this query and keep the original catalog
   intact on both success and failure.
-- Resolved no. Check nested scopes, existing views and durable writes.
 - Durable reproduction confirmed. Begin a transaction, run the shadowing
   SELECT, insert into an unrelated audit table, commit and kill the
   primary. Generation 5 recovers the audit row with ACCOUNTS missing.
@@ -431,3 +431,14 @@ strings and use the current unmetered cost runner for borrowed output.
   Explicit bindings precede view resolution and shadow synonyms locally.
   The live transaction recovered the committed audit row and balance
   100 after SIGKILL. Existing damaged snapshots need independent recovery.
+
+### I27, observed in M39ac2g and I25 — Slow last durable run
+
+- Run the two frozen independent-commit suites in order A then B,
+  each with one, two and four clients. The final run B/4 achieved
+  34.07 then 33.74 requests/s while the other runs exceeded 45.
+- Root cause open. Neither run reported a serialization conflict.
+  Seed, concurrency, run order and publication latency are confounded.
+- Repeat with the order reversed and trace snapshot, durable flush
+  and admission time separately before changing writer scheduling.
+- Resolved no. All recovered states and acknowledged replies matched.

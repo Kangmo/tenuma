@@ -711,3 +711,34 @@ fn failed_update_undo_skips_unpublished_cells_in_reordered_groups() {
         assert_eq!(read(&mut store), before, "workers={workers}");
     }
 }
+
+#[test]
+fn unknown_destination_stops_batch_binding_before_execution() {
+    let mut store = database();
+    for invalid in [
+        "update b set v=9,ghost=7 where id=1",
+        "insert into b(id,ghost) values(2,7)",
+        "insert into b(id,ghost) values(2,6+1)",
+    ] {
+        let sql = [parse("update a set v=v+1 where id=1"), parse(invalid)];
+        for workers in [1, 2] {
+            for strict in [false, true] {
+                let error = if strict {
+                    Batch::prepare_executable(&mut store, &sql, workers)
+                } else {
+                    Batch::prepare(&mut store, &sql, workers)
+                }
+                .err();
+                assert_eq!(
+                    error.as_deref(),
+                    Some("ORA-00904: invalid identifier: GHOST"),
+                    "{invalid}"
+                );
+            }
+        }
+    }
+    for name in ["a", "b"] {
+        let result = run_sql_with(&format!("select v from {name}"), &mut store);
+        assert_eq!(result.trim(), "1 rows selected.\nV\n20.000000000000000");
+    }
+}

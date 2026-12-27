@@ -445,3 +445,82 @@ fn derived_names_resolve_in_definition_order_and_leave_synonyms_intact() {
         .collect();
     assert_eq!(ids, [7., 55., 55., 19., 55., 22.], "{out}");
 }
+
+#[test]
+fn unknown_destination_rejects_all_update_forms() {
+    let (out, _) = execute(
+        "create table target(id int primary key,qty int)\n\
+         update target set ghost=9\n\
+         insert into target values(1,5)\n\
+         update target set qty=10,ghost=99 where id=1\n\
+         update target set ghost=88 where id=1\n\
+         update target set qty=20,ghost=1 where id=5\n\
+         begin update target set ghost=33,qty=30 where id=1; end;\n\
+         create table incoming(k int,v int)\n\
+         update target set qty=9,ghost=77 from incoming where target.id=incoming.k\n\
+         insert into incoming values(1,42)\n\
+         update target set qty=incoming.v,ghost=98 from incoming where target.id=incoming.k\n\
+         select qty from target\n",
+    );
+    assert_eq!(out.matches("ORA-00904").count(), 7, "{out}");
+    assert_eq!(out.matches("GHOST").count(), 7, "{out}");
+    assert!(out.trim_end().ends_with("QTY\n5.000000000000000"), "{out}");
+}
+
+#[test]
+fn unknown_destination_rejects_inserts_before_branch_selection() {
+    let (out, _) = execute(
+        "create table dest(id int primary key,qty int)\n\
+         create table incoming(k int,v int)\n\
+         create table audit(id int)\n\
+         insert into dest(id,ghost) values(1,50)\n\
+         insert into dest(id,ghost) values(2,60) returning id\n\
+         insert into dest(id,ghost) select k,v from incoming\n\
+         insert all into audit values(k) into dest(id,ghost) values(k+2,v) select k,v from incoming\n\
+         insert into incoming values(1,11)\n\
+         insert into dest(id,ghost) select k+2,v from incoming\n\
+         insert all into audit values(k) into dest(id,ghost) values(k+3,v) select k,v from incoming\n\
+         insert first when k=1 then into audit values(k+1) into dest(id,ghost) values(k+4,v) select k,v from incoming\n\
+         select count(*) from dest\n\
+         select count(*) from audit\n\
+         insert into dest(qty,id) select v,k from incoming\n\
+         select * from dest\n",
+    );
+    assert_eq!(
+        out.matches("ORA-00904: invalid identifier: GHOST").count(),
+        7,
+        "{out}"
+    );
+    assert_eq!(out.matches("COUNT(*)\n0\n").count(), 2, "{out}");
+    assert!(
+        out.trim_end()
+            .ends_with("ID | QTY\n1.000000000000000 | 11.000000000000000"),
+        "{out}"
+    );
+}
+
+#[test]
+fn bound_insert_slots_preserve_defaults_and_shared_target_constraints() {
+    let (out, _) = execute(
+        "create table dest(id int primary key,v int default 17)\n\
+         create synonym alias_dest for dest\n\
+         insert into dest(id) values(1)\n\
+         insert into alias_dest(v,id) values(null,2)\n\
+         insert into dest(v,id) select 35,3 from dual\n\
+         insert all into dest(id,v) values(k,v) into alias_dest(v,id) values(v+1,k+1) \
+             select 4 as k,40 as v from dual\n\
+         insert all into dest(id,v) values(k,v) into alias_dest(v,id) values(v,k) \
+             select 6 as k,60 as v from dual\n\
+         select * from dest order by id\n",
+    );
+    assert_eq!(out.matches("ORA-").count(), 1, "{out}");
+    assert!(out.contains("ORA-00001: unique constraint violated"), "{out}");
+    assert!(out.trim().ends_with(
+        "5 rows selected.\nID | V\n\
+         1.000000000000000 | 17.000000000000000\n\
+         2.000000000000000 | NULL\n\
+         3.000000000000000 | 35.000000000000000\n\
+         4.000000000000000 | 40.000000000000000\n\
+         5.000000000000000 | 41.000000000000000"
+    ), "{out}");
+}

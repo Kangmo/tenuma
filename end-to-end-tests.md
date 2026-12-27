@@ -116,3 +116,5 @@ The CLI has usage and startup, a local SQL session (line input, results/errors, 
 - [x] M39ac2g. Reject a late mixed cell and row write after appending, including worker order changes. Check recovery, generation, reply limits and index validity.
 - [x] I26. Shadow a real table, a view and a synonym in a CTE or inline view. Check failed materialization, dependent scopes and later reads.
 - [x] I26. Commit an unrelated audit write after a shadowing SELECT and recover both the original table and audit row after SIGKILL.
+- [x] I25. Reject missing UPDATE or INSERT targets in plain SQL, PL/SQL, UPDATE FROM, RETURNING, empty or populated SELECT and conditional multitable writes.
+- [x] I25. Reject a bad destination at both batch preparation APIs. Check peer rows and unchanged generation after autocommit, failed COMMIT, ROLLBACK, SIGKILL and restart.

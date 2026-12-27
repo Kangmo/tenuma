@@ -13,7 +13,7 @@ struct Frame<'a, 'b> {
     predicate: Option<PreparedExpr>,
     positions: &'a mut dyn Iterator<Item = usize>,
     index: usize,
-    columns: &'b [String],
+    columns: &'b [usize],
     rows: Option<&'b [Vec<Expr>]>,
     assignments: Vec<(usize, PreparedExpr)>,
     rules: &'a WriteRules,
@@ -116,8 +116,8 @@ fn compile(kind: Kind) -> Result<MachineCode<Mutation>, PlException> {
         Kind::Insert => code.call(done, |f: &mut Frame| {
             if let Some(rows) = f.rows {
                 let row = RowCtx::new(&f.table.cols, &[], &[]);
-                f.inserted
-                    .push(build_insert_row(f.table, f.columns, &rows[f.index], &row));
+                let values = rows[f.index].iter().map(|expr| eval(expr, &row));
+                f.inserted.push(build_insert_row(f.table, f.columns, values));
             }
             // Prepared literal rows are already in their final layout.
             // Only the validated prefix is visible to the next candidate.
@@ -243,10 +243,11 @@ pub(super) fn insert(
     columns: &[String],
     rows: &[Vec<Expr>],
 ) -> Result<Vec<Vec<Value>>, String> {
+    let slots = write_slots(table, columns.iter())?;
     let mut indices = 0..rows.len();
     let rules = WriteRules::bind(table);
     let mut frame = Frame::new(&store.db, table, &mut indices, &rules);
-    frame.columns = columns;
+    frame.columns = &slots;
     frame.rows = Some(rows);
     frame.inserted.reserve(rows.len());
     frame.execute(Kind::Insert)?;
@@ -259,21 +260,25 @@ pub(super) struct Insert<'a> {
 }
 
 impl<'a> Insert<'a> {
-    pub(super) fn bind(target: &Table, stmt: &'a Statement) -> Option<Self> {
+    pub(super) fn bind(target: &Table, stmt: &'a Statement) -> Result<Option<Self>, String> {
         let Statement::Insert(name, columns, rows) = stmt else {
-            return None;
+            return Ok(None);
         };
+        let slots = write_slots(target, columns.iter())?;
         // Batch::prepare excludes defaults. No SQL expression or write
         // may be executed while the statement is being bound.
         if !rows.iter().flatten().all(|e| matches!(e, Expr::Lit(_))) {
-            return None;
+            return Ok(None);
         }
         let schema = RowCtx::new(&target.cols, &[], &[]);
         let rows = rows
             .iter()
-            .map(|row| build_insert_row(target, columns, row, &schema))
+            .map(|row| {
+                let values = row.iter().map(|expr| eval(expr, &schema));
+                build_insert_row(target, &slots, values)
+            })
             .collect();
-        Some(Self { name, rows })
+        Ok(Some(Self { name, rows }))
     }
 
     pub(super) fn prepare(&self) -> Result<(), String> {
@@ -302,7 +307,7 @@ pub(super) fn update(
     let target = &store.db.tables[slot];
     let rules = WriteRules::bind(target);
     Update::bind(target, slot, assignments, condition, PreparedExpr::new)
-        .execute(store, &mut Undo::default(), &rules)
+        .and_then(|update| update.execute(store, &mut Undo::default(), &rules))
         .map_or_else(|error| error, |count| Kind::Update.reply(count))
 }
 
@@ -320,17 +325,17 @@ impl Update {
         assignments: &'a [(String, Expr)],
         condition: Option<&'a Expr>,
         mut prepare: impl FnMut(&'a Expr) -> PreparedExpr,
-    ) -> Self {
-        let assignments = assignments
-            .iter()
-            .filter_map(|(name, expr)| Some((col_index(target, name)?, prepare(expr))))
-            .collect();
-        Self {
+    ) -> Result<Self, String> {
+        let mut bound = Vec::with_capacity(assignments.len());
+        for (name, expr) in assignments {
+            bound.push((write_slot(target, name)?, prepare(expr)));
+        }
+        Ok(Self {
             slot,
             probe: condition.and_then(|expr| crate::store::Probe::bind(target, expr)),
             predicate: condition.map(prepare),
-            assignments,
-        }
+            assignments: bound,
+        })
     }
     pub(super) fn prepare(&mut self, schema: &RowCtx) -> Result<(), String> {
         kernel(Kind::Update)?;

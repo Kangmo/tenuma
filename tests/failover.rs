@@ -837,3 +837,38 @@ fn derived_names_cannot_replace_a_table_in_a_committed_snapshot() {
     recovered.check("select * from audit", "7.000000000000000");
     assert_eq!(recovered.sql("select * from accounts"), original);
 }
+
+#[test]
+fn unknown_destination_never_advances_the_generation() {
+    let dir = Cluster::new("unknown-destination");
+    let mut primary = dir.start("0");
+    let mut client = dir.primary("0", &mut primary);
+    for table in ["a", "b"] {
+        client.check(
+            &format!("create table {table}(id int primary key, v int)"),
+            "created",
+        );
+        client.check(&format!("insert into {table} values(1,5)"), "inserted");
+    }
+    let generation = client.sql("status");
+    for workers in [1, 2] {
+        let data = "update a set v=v+1 where id=1\nupdate b set v=9,ghost=7 where id=1";
+        let request = format!("@batch {workers} {}\n{data}", data.len() + 1);
+        client.check(&request, "ORA-00904");
+        assert_eq!(client.sql("status"), generation);
+    }
+    client.check("begin", "Begin");
+    client.check("update a set v=55", "1 row updated");
+    client.check("insert into b(id,ghost) values(2,9)", "ORA-00904");
+    client.check("commit", "ORA-02091");
+    client.check("rollback", "Rollback");
+    assert_eq!(client.sql("status"), generation);
+    drop(primary);
+    let mut restarted = dir.start("0");
+    let mut recovered = dir.primary("0", &mut restarted);
+    assert_eq!(recovered.sql("status"), generation);
+    for table in ["a", "b"] {
+        let rows = recovered.sql(&format!("select v from {table}"));
+        assert_eq!(rows.trim(), "1 rows selected.\nV\n5.000000000000000");
+    }
+}

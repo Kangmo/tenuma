@@ -222,7 +222,7 @@ impl<'a> Worker<'a> {
                         set,
                         condition.as_ref(),
                         &mut prepare,
-                    );
+                    )?;
                     if strict {
                         update.prepare(&schema)?;
                     }
@@ -237,7 +237,7 @@ impl<'a> Worker<'a> {
                         let output = update.execute(frame.store, undo, rules);
                         frame.affected(Kind::Update, output)
                     });
-                } else if let Some(insert) = Insert::bind(&store.db.tables[table], stmt) {
+                } else if let Some(insert) = Insert::bind(&store.db.tables[table], stmt)? {
                     if strict {
                         insert.prepare()?;
                     }

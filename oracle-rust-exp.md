@@ -910,3 +910,15 @@ WITH inputs before dependent inline views, replace bindings only there
 and let ownership end the scope. Verify the catalog after another
 statement commits and the process dies. A read-only autocommit test
 alone discarded the damaged session and missed this failure.
+
+### I25 — An ignored destination can publish peer changes
+
+A mixed UPDATE silently changed only the valid column and a named
+INSERT wrote NULL instead of reporting the missing destination.
+filter_map and conditional per-row lookup both dropped unknown names.
+Make destination binding fallible. Validate before entering any
+row loop, including empty sources and untaken FIRST branches. Keep
+a per-branch column order and share the pending rows by real table,
+so a synonym cannot evade uniqueness checks. Compare the generation
+and each affected table after killing the server. Matching row counts
+alone cannot detect a publication to the wrong destination.

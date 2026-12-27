@@ -957,55 +957,49 @@ pub fn combine_sets(op: &str, all: bool, l: Vec<Vec<Value>>, r: Vec<Vec<Value>>)
     }
 }
 
-/// `INSERT INTO t [(cols)] SELECT ...` — run the query, then map each result
-/// row onto the target columns (by column list when given, else positionally).
+fn write_slot(table: &Table, name: &str) -> Result<usize, String> {
+    col_index(table, name).ok_or_else(|| format!("ORA-00904: invalid identifier: {name}"))
+}
+
+fn write_slots<'a>(
+    table: &Table,
+    columns: impl Iterator<Item = &'a String>,
+) -> Result<Vec<usize>, String> {
+    columns.map(|name| write_slot(table, name)).collect()
+}
+
+// SELECT materializes derived names in a private catalog. These slots
+// therefore remain valid across execution of the source query.
+fn insert_target(store: &Store, name: &str, columns: &[String]) -> Result<(usize, Vec<usize>), String> {
+    let index = store.db.table_slot(name)
+        .ok_or_else(|| format!("ORA-00942: table or view does not exist ({name})"))?;
+    let slots = write_slots(&store.db.tables[index], columns.iter())?;
+    Ok((index, slots))
+}
+
+/// Bind the target once, then move the owned SELECT cells into insert rows.
 fn exec_insert_select(table: &str, cols: &[String], query: &Statement, store: &mut Store) -> String {
-    let (query_cols, query_rows) = match crate::mlir::select_rows(store, query) {
-        Ok(x) => x,
-        Err(e) => return e,
+    let (index, slots) = match insert_target(store, table, cols) {
+        Ok(binding) => binding,
+        Err(error) => return error,
     };
-    let target = match store.db.table(table) {
-        Some(t) => t,
-        None => return format!("ORA-00942: table or view does not exist ({})", table),
+    let (query_cols, query_rows) = match mlir::select_rows(store, query) {
+        Ok(result) => result,
+        Err(error) => return error,
     };
+    let target = &store.db.tables[index];
     if cols.is_empty() && !query_rows.is_empty() && query_cols.len() != target.cols.len() {
         return format!("ORA-00947: not enough values (query has {} columns, target has {})", query_cols.len(), target.cols.len());
     }
     let rules = WriteRules::bind(target);
     let mut new_rows = Vec::with_capacity(query_rows.len());
-    for query_row in &query_rows {
-        let mut full = vec![Value::Null; target.cols.len()];
-        let mut supplied = vec![false; target.cols.len()];
-        if cols.is_empty() {
-            for (i, v) in query_row.iter().enumerate() { if i < target.cols.len() { full[i] = v.clone(); supplied[i] = true; } }
-        } else {
-            for (ci, cn) in cols.iter().enumerate() {
-                if let Some(idx) = col_index(target, cn) {
-                    full[idx] = query_row.get(ci).cloned().unwrap_or(Value::Null);
-                    supplied[idx] = true;
-                }
-            }
-        }
-        apply_defaults(target, &mut full, &supplied);
+    for row in query_rows {
+        let full = build_insert_row(target, &slots, row.into_iter());
         let existing = target.rows.iter().chain(&new_rows);
         if let Err(e) = rules.validate_all(&store.db, target, &full, existing, None) { return e; }
         new_rows.push(full);
     }
-    let inserted = new_rows.len();
-    store.append_rows(table, new_rows);
-    if let Err(e) = store.finish_statement() { return storage_error(e); }
-    MutationKind::Insert.reply(inserted)
-}
-
-fn merge_slots<'a>(
-    table: &Table,
-    columns: impl Iterator<Item = &'a String>,
-) -> Result<Vec<usize>, String> {
-    columns
-        .map(|name| {
-            col_index(table, name).ok_or_else(|| format!("ORA-00904: invalid identifier: {name}"))
-        })
-        .collect()
+    insert_reply(publish_inserts(store, table, new_rows))
 }
 
 /// Execute a MERGE against a cloned copy of the target rows, then write the
@@ -1026,11 +1020,11 @@ fn exec_merge(merge: &Statement, store: &mut Store) -> String {
     // empty source or a branch that the current data never takes.
     let updates = matched.iter().flatten().map(|(name, _)| name);
     let inserts = not_matched.iter().flat_map(|(cols, _)| cols);
-    let update_slots = match merge_slots(&target_table, updates) {
+    let update_slots = match write_slots(&target_table, updates) {
         Ok(slots) => slots,
         Err(error) => return error,
     };
-    let insert_slots = match merge_slots(&target_table, inserts) {
+    let insert_slots = match write_slots(&target_table, inserts) {
         Ok(slots) => slots,
         Err(error) => return error,
     };
@@ -1253,22 +1247,24 @@ fn publish_inserts<'a>(
 }
 
 
-/// Build one full target row from VALUES expressions evaluated against
-/// `ctx` (the query row for INSERT ALL/FIRST), applying column defaults
-/// for columns the VALUES list did not supply.
-fn build_insert_row(target: &Table, cols: &[String], row_exprs: &[Expr], ctx: &RowCtx) -> Vec<Value> {
+/// An empty slot list means positional input. Named input can be
+/// reordered and must distinguish an explicit NULL from an omitted field.
+fn build_insert_row(
+    target: &Table,
+    slots: &[usize],
+    mut values: impl Iterator<Item = Value>,
+) -> Vec<Value> {
     let mut full = vec![Value::Null; target.cols.len()];
     let mut supplied = vec![false; target.cols.len()];
-    if cols.is_empty() {
-        for (i, e) in row_exprs.iter().enumerate() {
-            if i < target.cols.len() { full[i] = eval(e, ctx); supplied[i] = true; }
+    if slots.is_empty() {
+        for (index, value) in values.take(full.len()).enumerate() {
+            full[index] = value;
+            supplied[index] = true;
         }
     } else {
-        for (ci, cn) in cols.iter().enumerate() {
-            if let Some(idx) = col_index(target, cn) {
-                full[idx] = row_exprs.get(ci).map(|e| eval(e, ctx)).unwrap_or(Value::Null);
-                supplied[idx] = true;
-            }
+        for &slot in slots {
+            full[slot] = values.next().unwrap_or(Value::Null);
+            supplied[slot] = true;
         }
     }
     apply_defaults(target, &mut full, &supplied);
@@ -1280,44 +1276,56 @@ fn build_insert_row(target: &Table, cols: &[String], row_exprs: &[Expr], ctx: &R
 /// (FIRST stops after the first matching branch). Rows are validated
 /// against the live table plus rows already staged for that table, then
 /// appended per table in a single write.
-fn exec_insert_multi(first: bool, branches: &[crate::sql::ast::InsertMultiBranch], query: &Statement, store: &mut Store) -> String {
-    let (query_cols, query_rows) = match mlir::select_rows(store, query) {
-        Ok(x) => x,
-        Err(e) => return e,
-    };
-    let query_defs: Vec<Column> = query_cols.iter().map(|c| Column { name: c.clone(), ty: ColTy::Text, len: 0, ..Default::default() }).collect();
-    let query_tables: Vec<String> = vec![String::new(); query_cols.len()];
+fn exec_insert_multi(
+    first: bool,
+    branches: &[crate::sql::ast::InsertMultiBranch],
+    query: &Statement,
+    store: &mut Store,
+) -> String {
     struct Destination {
-        name: String,
+        table: usize,
         rules: WriteRules,
         rows: Vec<Vec<Value>>,
     }
+    // Validate even untaken branches. Synonyms of one table share
+    // constraints and all rows staged by earlier branches.
     let mut pending: Vec<Destination> = Vec::new();
+    let mut bindings = Vec::with_capacity(branches.len());
+    for branch in branches {
+        let (table, slots) = match insert_target(store, &branch.table, &branch.cols) {
+            Ok(binding) => binding,
+            Err(error) => return error,
+        };
+        let index = pending.iter().position(|dest| dest.table == table).unwrap_or_else(|| {
+            pending.push(Destination {
+                table,
+                rules: WriteRules::bind(&store.db.tables[table]),
+                rows: Vec::new(),
+            });
+            pending.len() - 1
+        });
+        bindings.push((branch, index, slots));
+    }
+    let (query_cols, query_rows) = match mlir::select_rows(store, query) {
+        Ok(result) => result,
+        Err(error) => return error,
+    };
+    let query_defs: Vec<_> = query_cols.into_iter().map(|name| Column {
+        name, ty: ColTy::Text, ..Default::default()
+    }).collect();
+    let query_tables = vec![String::new(); query_defs.len()];
     let mut total = 0usize;
     for query_row in &query_rows {
         let ctx = RowCtx::new(&query_defs, query_row, &query_tables);
-        for branch in branches {
-            let matched = match &branch.when {
-                Some(cond) => truthy(eval(cond, &ctx)),
-                None => true,
-            };
-            if !matched { continue; }
-            let target = match store.db.table(&branch.table) {
-                Some(t) => t,
-                None => return format!("ORA-00942: table or view does not exist ({})", branch.table),
-            };
-            for row_exprs in &branch.values {
-                let full = build_insert_row(target, &branch.cols, row_exprs, &ctx);
-                let index = pending.iter().position(|dest| dest.name.eq_ignore_ascii_case(&target.name))
-                    .unwrap_or_else(|| {
-                        pending.push(Destination {
-                            name: target.name.clone(),
-                            rules: WriteRules::bind(target),
-                            rows: Vec::new(),
-                        });
-                        pending.len() - 1
-                    });
-                let dest = &mut pending[index];
+        for (branch, index, slots) in &bindings {
+            if branch.when.as_ref().is_some_and(|cond| !truthy(eval(cond, &ctx))) {
+                continue;
+            }
+            let dest = &mut pending[*index];
+            let target = &store.db.tables[dest.table];
+            for expressions in &branch.values {
+                let values = expressions.iter().map(|expr| eval(expr, &ctx));
+                let full = build_insert_row(target, slots, values);
                 let existing = target.rows.iter().chain(&dest.rows);
                 if let Err(e) = dest.rules.validate_all(&store.db, target, &full, existing, None) {
                     return e;
@@ -1329,7 +1337,10 @@ fn exec_insert_multi(first: bool, branches: &[crate::sql::ast::InsertMultiBranch
         }
     }
     for dest in pending {
-        store.append_rows(&dest.name, dest.rows);
+        if !dest.rows.is_empty() {
+            let name = store.db.tables[dest.table].name.clone();
+            store.append_rows(&name, dest.rows);
+        }
     }
     if let Err(e) = store.finish_statement() { return storage_error(e); }
     MutationKind::Insert.reply(total)
@@ -1343,6 +1354,10 @@ fn exec_update_from(table: &str, assigns: &[(String, Expr)], from_tables: &[Stri
     let target = match store.db.table(table) {
         Some(t) => t,
         None => return format!("ORA-00942: table or view does not exist ({})", table),
+    };
+    let slots = match write_slots(target, assigns.iter().map(|(name, _)| name)) {
+        Ok(slots) => slots,
+        Err(error) => return error,
     };
     let (from_rows, from_cols, from_tabs) = match mlir::build_base(store, from_tables, joins) {
         Ok(x) => x,
@@ -1362,10 +1377,11 @@ fn exec_update_from(table: &str, assigns: &[(String, Expr)], from_tables: &[Stri
             let ctx = RowCtx::new(&combined_cols, &combined, &combined_tabs);
             if !matches!(cond, Some(c) if truthy(eval(c, &ctx))) { continue; }
             let mut candidate = rows[ri].clone();
-            for (colname, e) in assigns {
-                if let Some(idx) = col_index(target, colname) {
-                    candidate[idx] = eval(e, &ctx);
-                }
+            for (&slot, (_, expr)) in slots.iter().zip(assigns) {
+                let Some(cell) = candidate.get_mut(slot) else {
+                    return "ORA-00947: not enough values in stored row".into();
+                };
+                *cell = eval(expr, &ctx);
             }
             if let Err(e) = rules.validate_all(&store.db, target, &candidate, rows.iter(), Some(ri)) { return e; }
             rows[ri] = candidate;
