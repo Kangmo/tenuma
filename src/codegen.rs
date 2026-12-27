@@ -61,7 +61,7 @@ pub(crate) fn codegen_type(expr: &Expr) -> Option<NumType> {
         Expr::Call { name, args, .. } => match name.as_str() {
             "ABS" => { if args.len() == 1 { codegen_type(&args[0]) } else { None } }
             "FLOOR" | "CEIL" | "ROUND" => {
-                if args.len() == 1 || (name == "ROUND" && args.len() == 2) { codegen_type(&args[0])?; Some(NumType::Int) } else { None }
+                if args.len() == 1 { codegen_type(&args[0])?; Some(NumType::Int) } else { None }
             }
             "SQRT" => { if args.len() == 1 { codegen_type(&args[0])?; Some(NumType::Float) } else { None } }
             "POWER" => { if args.len() == 2 { codegen_type(&args[0])?; codegen_type(&args[1])?; Some(NumType::Float) } else { None } }
@@ -91,6 +91,9 @@ fn collect_vars(expr: &Expr, vars: &mut Vec<String>) {
 /// x86-64 emitter: stack-based evaluation. Each subexpression leaves its
 /// result in xmm0; operands are pushed/popped on the machine stack.
 struct Emitter {
+    // Values are private to one prepared evaluation. Code reads them after
+    // the column slots and can be reused for other bind values.
+    constants: Vec<f64>,
     bytes: Vec<u8>,
     /// Number of pushed operand values (for 16-byte stack alignment at calls).
     depth: usize,
@@ -102,16 +105,10 @@ impl Emitter {
     fn emit_u32(&mut self, value: u32) { self.bytes.extend_from_slice(&value.to_le_bytes()); }
     fn emit_u64(&mut self, value: u64) { self.bytes.extend_from_slice(&value.to_le_bytes()); }
 
-    fn load_double(&mut self, value: f64) {
-        self.emit_all(&[0x48, 0xB8]); // mov rax, imm64
-        self.emit_u64(value.to_bits());
-        self.emit_all(&[0x66, 0x48, 0x0F, 0x6E, 0xC0]); // movq xmm0, rax
-    }
-
-    fn load_int(&mut self, value: i64) {
-        self.emit_all(&[0x48, 0xB8]); // mov rax, imm64
-        self.emit_u64(value as u64);
-        self.emit_all(&[0xF2, 0x48, 0x0F, 0x2A, 0xC0]); // cvtsi2sd xmm0, rax
+    fn parameter(&mut self, columns: usize, value: f64) {
+        let index = columns + self.constants.len();
+        self.constants.push(value);
+        self.load_var(index);
     }
 
     fn load_var(&mut self, index: usize) {
@@ -143,21 +140,23 @@ impl Emitter {
     }
 
     fn call_libm(&mut self, address: usize) {
-        // Align rsp to 16 before the call (entry rsp is 8 mod 16; each push
-        // flips the parity).
-        let pad = self.depth % 2 == 0;
+        // rdi is caller-saved. Later instructions can still read the input
+        // frame after this call. The push also aligns an even-depth stack.
+        self.emit(0x57); // push rdi
+        let pad = self.depth % 2 != 0;
         if pad { self.emit_all(&[0x48, 0x83, 0xEC, 0x08]); }
         self.emit_all(&[0x48, 0xB8]);
         self.emit_u64(address as u64);
         self.emit_all(&[0xFF, 0xD0]); // call rax
         if pad { self.emit_all(&[0x48, 0x83, 0xC4, 0x08]); }
+        self.emit(0x5f); // pop rdi
     }
 
     fn emit_expr(&mut self, expr: &Expr, vars: &[String]) {
         match expr {
-            Expr::Lit(Value::Int(n)) => self.load_int(*n),
-            Expr::Lit(Value::Float(f)) => self.load_double(*f),
-            Expr::Lit(Value::Bool(b)) => self.load_double(if *b { 1.0 } else { 0.0 }),
+            Expr::Lit(Value::Int(n)) => self.parameter(vars.len(), *n as f64),
+            Expr::Lit(Value::Float(f)) => self.parameter(vars.len(), *f),
+            Expr::Lit(Value::Bool(b)) => self.parameter(vars.len(), if *b { 1.0 } else { 0.0 }),
             Expr::Col(name) => {
                 let index = vars.iter().position(|v| v.eq_ignore_ascii_case(name)).unwrap_or(0);
                 self.load_var(index);
@@ -193,17 +192,8 @@ impl Emitter {
                     "-" => self.emit_all(&[0xF2, 0x0F, 0x5C, 0xC1]), // subsd
                     "*" => self.emit_all(&[0xF2, 0x0F, 0x59, 0xC1]), // mulsd
                     "/" => self.emit_all(&[0xF2, 0x0F, 0x5E, 0xC1]), // divsd
-                    "%" => {
-                        // fmod takes both operands in xmm0/xmm1 (System V)
-                        self.emit_all(&[0x48, 0xB8]);
-                        self.emit_u64(fmod as usize as u64);
-                        self.emit_all(&[0xFF, 0xD0]);
-                    }
-                    "**" => {
-                        self.emit_all(&[0x48, 0xB8]);
-                        self.emit_u64(pow as usize as u64);
-                        self.emit_all(&[0xFF, 0xD0]);
-                    }
+                    "%" => self.call_libm(fmod as *const () as usize),
+                    "**" => self.call_libm(pow as *const () as usize),
                     "=" | "<>" | "<" | ">" | "<=" | ">=" => {
                         // comisd xmm0, xmm1; setcc al; movzx; cvtsi2sd
                         self.emit_all(&[0x66, 0x0F, 0x2F, 0xC1]);
@@ -239,7 +229,7 @@ impl Emitter {
                 }
                 "FLOOR" | "CEIL" | "ROUND" => {
                     self.emit_expr(&args[0], vars);
-                    let address = match name.as_str() { "FLOOR" => floor as usize, "CEIL" => ceil as usize, _ => round as usize };
+                    let address = match name.as_str() { "FLOOR" => floor as *const () as usize, "CEIL" => ceil as *const () as usize, _ => round as *const () as usize };
                     self.call_libm(address);
                 }
                 "POWER" => {
@@ -248,7 +238,7 @@ impl Emitter {
                     self.emit_expr(&args[1], vars);
                     self.emit_all(&[0xF2, 0x0F, 0x10, 0xC8]); // movsd xmm1, xmm0
                     self.pop_into_xmm0();
-                    self.call_libm(pow as usize);
+                    self.call_libm(pow as *const () as usize);
                 }
                 "MOD" => {
                     self.emit_expr(&args[0], vars);
@@ -256,7 +246,7 @@ impl Emitter {
                     self.emit_expr(&args[1], vars);
                     self.emit_all(&[0xF2, 0x0F, 0x10, 0xC8]);
                     self.pop_into_xmm0();
-                    self.call_libm(fmod as usize);
+                    self.call_libm(fmod as *const () as usize);
                 }
                 _ => {}
             },
@@ -267,16 +257,20 @@ impl Emitter {
 
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Cache::shared);
 
-fn lookup_compiled(expr: &Expr) -> Option<Arc<Code>> {
-    let key = format!("{expr:?}");
-    CACHE.lock().ok()?.get_or_compile(key, || {
-        let mut vars = Vec::new();
-        collect_vars(expr, &mut vars);
-        let mut emitter = Emitter { bytes: Vec::new(), depth: 0 };
-        emitter.emit_expr(expr, &vars);
-        emitter.emit(0xC3); // ret
-        (emitter.bytes, vars)
-    })
+fn lookup_compiled(expr: &Expr) -> Option<(Arc<Code>, Vec<f64>)> {
+    let mut vars = Vec::new();
+    collect_vars(expr, &mut vars);
+    let mut emitter = Emitter { bytes: Vec::new(), constants: Vec::new(), depth: 0 };
+    emitter.emit_expr(expr, &vars);
+    emitter.emit(0xC3); // ret
+    // Exact bytes determine all loads and operations. Include the variable
+    // layout because it is retained by Code and used by subsequent binders.
+    let key = bincode::serialize(&(&vars, &emitter.bytes)).ok()?;
+    let code = CACHE.lock().ok()?.get_or_compile(key, || (emitter.bytes, vars))?;
+    let mut frame = Vec::with_capacity(code.variables.len() + emitter.constants.len());
+    frame.resize(code.variables.len(), 0.0);
+    frame.extend(emitter.constants);
+    Some((code, frame))
 }
 
 /// Try to evaluate a numeric/boolean expression with generated machine code.
@@ -299,8 +293,7 @@ pub(crate) struct Prepared {
 impl Prepared {
     pub(crate) fn new(expr: &Expr) -> Option<Self> {
         let result_type = codegen_type(expr)?;
-        let compiled = lookup_compiled(expr)?;
-        let frame = Vec::with_capacity(compiled.variables.len());
+        let (compiled, frame) = lookup_compiled(expr)?;
         Some(Self { compiled, result_type, frame, slots: Vec::new() })
     }
 
@@ -311,20 +304,19 @@ impl Prepared {
     pub(crate) fn run(&mut self, row: &RowCtx) -> Option<Value> {
         let compiled = &self.compiled;
         let frame = &mut self.frame;
-        frame.clear();
         for (i, name) in compiled.variables.iter().enumerate() {
             if name.eq_ignore_ascii_case("ROWNUM") {
                 if row.rownum <= 0 { return None; }
-                frame.push(row.rownum as f64);
+                frame[i] = row.rownum as f64;
                 continue;
             }
             let slot = self.slots.get(i).copied().unwrap_or_else(|| row.slot(name))?;
-            frame.push(match row.vals.get(slot)? {
+            frame[i] = match row.vals.get(slot)? {
                 Value::Int(n) => *n as f64,
                 Value::Float(f) => *f,
                 Value::Bool(b) => if *b { 1.0 } else { 0.0 },
                 _ => return None,
-            });
+            };
         }
         // SAFETY: this cache contains only NumericFn code. The Arc owns the
         // mapping through the call, and the entire input frame is populated.
@@ -352,6 +344,35 @@ mod cache_tests {
     use super::*;
 
     #[test]
+    fn different_literal_bindings_share_a_kernel_and_keep_private_values() {
+        let expression = |n| Expr::Bin {
+            op: "+".into(),
+            left: Box::new(Expr::Call {
+                name: "POWER".into(), distinct: false,
+                args: vec![Expr::Lit(Value::Int(2)), Expr::Lit(Value::Int(3))],
+            }),
+            right: Box::new(Expr::Lit(Value::Int(n))),
+        };
+        let mut a = Prepared::new(&expression(4)).unwrap();
+        let mut b = Prepared::new(&expression(9)).unwrap();
+        let row = RowCtx::new(&[], &[], &[]);
+        assert!(matches!(a.run(&row), Some(Value::Float(12.0))));
+        assert!(matches!(b.run(&row), Some(Value::Float(17.0))));
+        assert!(matches!(a.run(&row), Some(Value::Float(12.0))));
+        assert!(Arc::ptr_eq(&a.compiled, &b.compiled));
+    }
+
+    #[test]
+    fn precision_round_uses_the_typed_kernel() {
+        let expr = Expr::Call {
+            name: "ROUND".into(), distinct: false,
+            args: vec![Expr::Lit(Value::Float(2.347)), Expr::Lit(Value::Int(2))],
+        };
+        let result = crate::sql::eval(&expr, &RowCtx::new(&[], &[], &[]));
+        assert!(matches!(result,Value::Float(v) if (v-2.35).abs()<1e-12),"{result:?}");
+    }
+
+    #[test]
     fn prepared_expression_survives_cache_eviction() {
         let expr = Expr::Lit(Value::Int(123));
         let mut prepared = Prepared::new(&expr).unwrap();
@@ -359,7 +380,8 @@ mod cache_tests {
         let held = Arc::downgrade(&prepared.compiled);
         // Publish more than one cache budget through the actual emitter.
         for n in 0..=2048 {
-            let _ = Prepared::new(&Expr::Lit(Value::Int(n + 10_000))).unwrap();
+            // Vary the layout since literal changes now share code.
+            let _ = Prepared::new(&Expr::Col(format!("column_{n}"))).unwrap();
         }
         assert!(matches!(prepared.run(&RowCtx::new(&[], &[], &[])), Some(Value::Int(123))));
         drop(prepared);

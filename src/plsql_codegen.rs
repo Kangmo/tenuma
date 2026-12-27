@@ -474,7 +474,7 @@ fn emit_program(program: &MirProgram) -> Vec<u8> {
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Cache::shared);
 
 fn lookup_compiled(block: &PlBlock, program: &MirProgram) -> Option<Arc<Code>> {
-    let key = format!("{block:?}");
+    let key = bincode::serialize(block).ok()?;
     CACHE.lock().ok()?.get_or_compile(key, || {
         (emit_program(program), program.variables.clone())
     })

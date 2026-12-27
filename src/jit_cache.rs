@@ -75,8 +75,8 @@ impl Drop for Code {
 
 #[derive(Default)]
 pub(crate) struct Cache {
-    entries: HashMap<Arc<str>, Arc<Code>>,
-    order: VecDeque<Arc<str>>,
+    entries: HashMap<Arc<[u8]>, Arc<Code>>,
+    order: VecDeque<Arc<[u8]>>,
     used: usize,
 }
 
@@ -87,10 +87,10 @@ impl Cache {
 
     pub(crate) fn get_or_compile(
         &mut self,
-        key: String,
+        key: Vec<u8>,
         emit: impl FnOnce() -> (Vec<u8>, Vec<String>),
     ) -> Option<Arc<Code>> {
-        if let Some(code) = self.entries.get(key.as_str()) {
+        if let Some(code) = self.entries.get(key.as_slice()) {
             return Some(Arc::clone(code));
         }
         let (bytes, variables) = emit();
@@ -102,7 +102,7 @@ impl Cache {
             let oldest = self.order.pop_front()?;
             self.used -= self.entries.remove(&oldest)?.size;
         }
-        let key: Arc<str> = key.into();
+        let key: Arc<[u8]> = key.into();
         self.order.push_back(Arc::clone(&key));
         self.entries.insert(key, Arc::clone(&code));
         self.used += code.size;
@@ -130,7 +130,7 @@ mod tests {
             .get_or_compile("second".into(), || (vec![0; CACHE_BYTES], vec![]))
             .unwrap();
         assert_eq!(cache.used, CACHE_BYTES);
-        assert!(!cache.entries.contains_key("first"));
+        assert!(!cache.entries.contains_key("first".as_bytes()));
         assert_ne!(first.entry(), second.entry());
         assert!(weak.upgrade().is_some());
         drop(first);

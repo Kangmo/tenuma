@@ -291,3 +291,6 @@ The same-DDL SQLite rate was lower, but the local engine builds automatic lookup
 - Both 4096-statement retention tests found one page over budget. Each new statement site owns a page in addition to the numeric cache. Budget for all owners, release cache locks before calls and keep the existing process-level regression bound.
 - The first ordered FETCH WITH TIES at limit zero panicked on subtraction. Skip cutoff access when the result is empty. The original CLI fixture now returns zero rows.
 - Rewriting a window or PRIOR syntax node for each candidate forces repeated lowering. Bind the projection or condition once and provide values in typed slots. Include the parent path when checking for cycles.
+
+## M35
+Changing a WHERE key allocated another executable mapping. Embedding every literal in code made the cache track literal cardinality. Put constants in the invocation frame and key kernels by the actual instructions and column layout. The check reduced 264 RX publications to 8. Preserve rdi across every libm call since later operands may now be frame loads. Test that two invocations sharing a mapping see their own values.
