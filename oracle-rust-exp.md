@@ -357,3 +357,13 @@ buckets as rows proves uniqueness only for an unassigned column. A missing
 row, NULL, mixed value, rounded collision or old version must not supply
 that proof. Use raw files to compare CLI responses across restarts because
 shell command substitution removes trailing newlines.
+
+## M39n
+Status and DATE expressions became typed constants after parsing, so the
+numeric-only binder discarded every matching template. The ordered NULL
+filter also captured literals in fresh native closures. Use typed inputs
+and private filter arguments, with full arity and column slots in the
+code key. The compiler emits one procedure per shape per table and the
+lookup maps are discarded before execution. The live worker trace can
+arrive in either order. Compare diagnostics as a set and SQL in input
+order. An initial probe exposed a separate nonprojected ordering gap, I11.

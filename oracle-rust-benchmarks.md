@@ -573,3 +573,35 @@ Including preparation they were 26,726 and 27,205. The corresponding
 indexed C execution rates were 955,235 and 910,238. The key optimization
 has little effect on this schema because the larger mutable tables have
 no declared primary key. No generalized speedup is inferred.
+
+## M39n — parameterized typed assignments and ordered filters
+
+The reference delivery loop supplies request values to one compiled routine.
+The SQL compiler now reuses typed-only scalar kernels and ordered predicate
+code within each table. Each invocation has separate input values. Ordinary
+and oversized predicates still use the same native emitter. The two seeded
+runs alternate the previous release, new SQL replay and the same Clang
+indexed binary for 15 rounds per worker count on CPUs 2 and 2–5. Medians
+are mixed operations/s with the preparation-inclusive rate in parentheses.
+
+| Seed | Workers | Prior SQL | Cached SQL | Indexed C |
+|---|---:|---:|---:|---:|
+| A | 1 | 50,711 (16,769) | 68,144 (19,013) | 1,416,735 (1,331,171) |
+| B | 1 | 51,172 (17,087) | 68,311 (19,112) | 1,403,650 (1,318,279) |
+| A | 4 | 67,681 (27,541) | 149,743 (34,063) | 912,199 (872,666) |
+| B | 4 | 67,160 (26,630) | 135,943 (33,644) | 916,443 (877,806) |
+
+The SQL change won all 60 execution pairs and all 60 preparation-inclusive
+pairs. Four-worker throughput more than doubled during execution. The C
+loop remains 6.1–6.7 times faster. It works with predecoded requests,
+specialized indexes, typed outputs and no SQL transaction rollback.
+These volatile rates exclude durable publication and do not measure tpmC.
+
+On A the one-worker binder now publishes 22 executable mappings instead
+of 121, and four workers publish 25 instead of 124. Execution publishes
+nine at either width, previously 207. For one worker, execution syscall
+entries fell from 716 to 23. With four workers, traced contention varies
+widely. The latest trace included 447 futex calls in execution. In the
+separate counter run, four-worker execution made 40,427 allocations and
+7,357 growth requests. Plain five-run median times were 7.36 ms parsing,
+5.15 ms binding and 3.93 ms executing. Preparing the batch now dominates.

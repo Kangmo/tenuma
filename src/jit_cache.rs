@@ -4,6 +4,10 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex};
 
+// Per-table batch binders discard these shape maps before execution.
+pub(crate) const MAX_SHAPES: usize = 64;
+pub(crate) const MAX_SYMBOLS: usize = 31;
+
 // Four scalar/block ABIs share 3 MiB. Reserve the remaining MiB of
 // retained code for statement sites, operator pipelines and row drivers.
 pub(crate) const CACHE_BYTES: usize = 3 * 1024 * 1024 / 4;

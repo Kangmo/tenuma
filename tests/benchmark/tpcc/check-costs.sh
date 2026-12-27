@@ -71,3 +71,20 @@ awk '
         exit 1
     }
 }' "${1:?expected profile log}"
+
+# The two seeded traces have 100 ordered delivery filters and 200 typed
+# assignments. Publication must scale with distinct shapes, not requests.
+awk '
+/^CALLS (bind|execute) / {
+    published = 0
+    for (i=3; i<=NF; ++i) {
+        split($i, field, "=")
+        if (field[1] == "publish") published = field[2]
+    }
+    if (published > 32) {
+        print "unexpected repeated native publication", $0
+        failed = 1
+    }
+}
+END { if (failed) exit 1 }
+' "${1:?expected profile log}"

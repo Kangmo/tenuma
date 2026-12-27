@@ -2,11 +2,9 @@
 //! parsed batch and is discarded before execution. No AST address is
 //! retained by either native ABI.
 use super::*;
+use crate::jit_cache::{MAX_SHAPES, MAX_SYMBOLS};
 use std::collections::HashMap;
 use std::mem::{discriminant, Discriminant};
-
-const MAX_SHAPES: usize = 64;
-const MAX_SYMBOLS: usize = 31;
 
 // Prefix notation with an explicit arity distinguishes (x+a)*b from
 // x+(a*b). Preserve literal type for the numeric and typed result ABIs.
@@ -19,7 +17,7 @@ enum Symbol<'a> {
 }
 
 struct Kernel {
-    numeric: Prepared,
+    numeric: Option<Prepared>,
     typed: Arc<Parameterized>,
 }
 
@@ -38,7 +36,7 @@ impl<'a> Templates<'a> {
         }
         match expr {
             Expr::Col(name) => self.key.push(Symbol::Column(name)),
-            Expr::Lit(value @ (Value::Int(_) | Value::Float(_) | Value::Bool(_))) => {
+            Expr::Lit(value) => {
                 self.key.push(Symbol::Literal(discriminant(value)));
                 self.literals.push(value.clone());
             }
@@ -68,10 +66,10 @@ impl<'a> Templates<'a> {
             if self.kernels.len() >= MAX_SHAPES {
                 return PreparedExpr::new(expr);
             }
-            let Some(mut numeric) = Prepared::new(expr) else {
-                return PreparedExpr::new(expr);
-            };
-            numeric.bind(schema);
+            let mut numeric = Prepared::new(expr);
+            if let Some(kernel) = &mut numeric {
+                kernel.bind(schema);
+            }
             let mut ir = expr::lower(expr);
             ir.bind(schema);
             // Both emitters visit the leaves of these unary/binary trees
@@ -93,10 +91,19 @@ impl<'a> Templates<'a> {
                 .or_insert(Kernel { numeric, typed })
         };
         PreparedExpr {
-            native: Some(kernel.numeric.instantiate(&self.literals)),
+            native: kernel
+                .numeric
+                .as_ref()
+                .map(|native| native.instantiate(&self.literals)),
             fallback: Fallback::Shared {
                 program: Arc::clone(&kernel.typed),
-                arguments: self.literals.clone(),
+                // Numeric slots are cheap to copy and keep our scratch capacity.
+                // Move owned text values directly into the statement instead.
+                arguments: if kernel.numeric.is_some() {
+                    self.literals.clone()
+                } else {
+                    std::mem::take(&mut self.literals)
+                },
             },
             scratch: Vec::new(),
         }
@@ -107,6 +114,31 @@ impl<'a> Templates<'a> {
 mod tests {
     use super::*;
     use crate::sql::ast::Column;
+
+    #[test]
+    fn text_and_null_kernels_survive_the_binder_and_own_private_inputs() {
+        let row = RowCtx::new(&[], &[], &[]);
+        let mut plans: Vec<_> = {
+            let input = ["a", "한글", "", "'"].map(|text| Expr::Bin {
+                op: "||".into(),
+                left: Box::new(Expr::Lit(Value::Text(text.into()))),
+                right: Box::new(Expr::Lit(Value::Text("!".into()))),
+            });
+            let null = Expr::Lit(Value::Null);
+            let mut cache = Templates::default();
+            let mut plans: Vec<_> = input.iter().map(|e| cache.bind(e, &row)).collect();
+            plans.push(cache.bind(&null, &row));
+            plans.push(cache.bind(&null, &row));
+            assert_eq!(cache.reused, 4);
+            plans
+        };
+        for index in [3, 2, 0, 1, 0] {
+            let text = plans[index].evaluate(&row).to_text();
+            assert_eq!(text, ["a!", "한글!", "!", "'!"][index]);
+        }
+        assert!(plans[4].evaluate(&row).is_null());
+        assert!(plans[5].evaluate(&row).is_null());
+    }
 
     #[test]
     fn cached_numeric_and_typed_sites_use_their_own_inputs() {

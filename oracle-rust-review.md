@@ -827,3 +827,17 @@ only valid indexes. Rollback cannot use a proof from another version.
 No unsafe code was added. A cold proof may build an index even when the
 residual filter later rejects all candidates. This is a memory and startup
 tradeoff within the existing bounded index count.
+
+## M39n
+Traced Worker::compile through Plan::bind_with, Templates::bind and
+Filter::bind_with. The binder borrows comparison names only during binding.
+Generated closures capture resolved offsets, flags and functions. Each
+site owns its argument vector. Full shape equality includes list ranges,
+operand positions, column identities and all negations. Partial filters
+omit both arguments and terms for absent columns. Each retained slot was
+populated before the corresponding instruction was emitted. Terms retain
+no pointers to argument storage. Bound code remains alive via Arc after
+the cache is dropped. Oversized shapes use the same native compiler
+without retention. Checked typed NULL/text kernels and numeric exits,
+including expression trees with repeated literals. No new unsafe code.
+The ordinary scan, partial join and batch use the same filter emitter.

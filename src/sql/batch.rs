@@ -5,7 +5,7 @@ use super::mutation::Update;
 use super::{ast::Expr, exec_stmt, plsql::PlException, Statement, Store};
 use super::{prepared::Templates, RowCtx};
 use crate::jit_emitter::{operations, Context, Emitter, MachineCode};
-use crate::mlir::direct::Plan;
+use crate::mlir::direct::{FilterTemplates, Plan};
 use crate::store::Partition;
 use std::collections::VecDeque;
 mod parallel;
@@ -155,12 +155,13 @@ impl<'a> Worker<'a> {
         for (table, indices) in groups {
             let schema = RowCtx::new(&store.db.tables[table].cols, &[], &[]);
             let mut templates = Templates::default();
+            let mut filters = FilterTemplates::default();
             let mut prepare = |expr| templates.bind(expr, &schema);
             tables.push(table);
             count += indices.len();
             for index in indices {
                 let stmt = &sql[index];
-                if let Some(plan) = Plan::bind_with(stmt, store, &mut prepare) {
+                if let Some(plan) = Plan::bind_with(stmt, store, &mut prepare, Some(&mut filters)) {
                     bindings.reads.push_back(plan);
                     emitter.call(done, move |frame: &mut Frame| {
                         let plan = frame.bindings.reads.pop_front().unwrap();
@@ -192,7 +193,7 @@ impl<'a> Worker<'a> {
                 }
                 emitter.if_false(done);
             }
-            reused += templates.reused;
+            reused += templates.reused + filters.reused;
         }
         if super::native::tracing() {
             eprintln!("sql-native: templates statements={count} reused={reused}");
@@ -302,7 +303,7 @@ impl<'a> Batch<'a> {
         self.workers.len()
     }
 
-    /// Number of scalar sites reusing a kernel bound within the same table.
+    /// Number of scalar and filter sites reusing a kernel bound within the same table.
     pub fn reused_expressions(&self) -> usize {
         self.workers.iter().map(|w| w.reused).sum()
     }

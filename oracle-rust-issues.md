@@ -170,3 +170,9 @@ I3 and the reload portion of I5 concern the legacy JSON path. The HA service per
 | M9 greeting checksum (ORA-12569) | M9 | Client-first framing + `nsck16` dual checksums, `ce1a556` (superseded by I1) |
 | SQL gaps verified missing (INSERT ALL/FIRST, CONNECT BY, PIVOT, SYNONYM, …) | M17a–f | Implemented and tested, 56/56 green |
 | Doc filename placeholders (`ooo-*`, then literal `subject-*`) | — | Renamed to `oracle-rust-*`, rule 10 pinned, `bc6a05a` |
+
+## I11 — ORDER BY of a source column absent from the projection (M39n)
+- Reproduce on t(id number, priority number) with SELECT id FROM t ORDER BY priority.
+- Cause. resolve_order only searches the projected column labels and reports ORA-00904.
+- Proposed solution. Bind eligible source expressions to hidden order slots and strip them at the output boundary while preserving DISTINCT and grouping rules.
+- Resolved no. Logged while preparing the independent ordered filter probe. Existing benchmark SQL projects the order keys.

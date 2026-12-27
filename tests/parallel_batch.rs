@@ -213,3 +213,43 @@ fn expression_templates_keep_parameters_and_schema_local() {
     assert!(batch.reused_expressions() >= 7);
     assert_eq!(batch.execute().unwrap(), expected);
 }
+
+#[test]
+fn typed_assignments_and_ordered_filters_share_code_without_sharing_values() {
+    let input = [
+        "create table t(id number, priority number, status varchar2(12))",
+        "insert into t values(1,2,null),(2,1,null),(3,3,'old')",
+        "create table u(id number, stamp date)",
+        "insert into u values(1,null),(2,null)",
+    ];
+    let sql = [
+        "select id,priority from t where priority>=1 and status is null order by priority fetch first 1 rows only",
+        "update t set status='확인' where id=2",
+        "select id,priority from t where priority>=2 and status is null order by priority fetch first 1 rows only",
+        "update t set status='done' where id=1",
+        "select id,status from t where id>0 order by id",
+        "update u set stamp=date '2026-12-27' where id=1",
+        "update u set stamp=date '2026-12-28' where id=2",
+        "select id,stamp from u where id>0 order by id",
+    ];
+    for workers in [1, 2] {
+        let mut db = Store::memory();
+        for statement in input {
+            assert!(!run_sql_with(statement, &mut db).starts_with("ORA-"));
+        }
+        let mut reference = Store::memory();
+        reference.db = db.db.clone();
+        let expected = sql.map(|s| run_sql_with(s, &mut reference));
+        assert!(expected.iter().all(|s| !s.starts_with("ORA-")));
+        assert!(expected[0].contains("2.000000000000000 | 1.000000000000000"));
+        assert!(expected[2].contains("1.000000000000000 | 2.000000000000000"));
+        assert!(expected[4].contains("확인"));
+        assert!(expected[7].contains("2026-12-28"));
+        let statements = sql.map(parse);
+        let plan = Batch::prepare(&mut db, &statements, workers).unwrap();
+        assert_eq!(plan.prebound_statements(), sql.len());
+        // Two numeric predicates, two typed assignments and one ordered filter.
+        assert_eq!(plan.reused_expressions(), 5);
+        assert_eq!(plan.execute().unwrap(), expected);
+    }
+}

@@ -283,3 +283,19 @@ M39m EXISTS / HAVE for unassigned singleton numeric keys proven distinct.
 GAP for other key shapes, validation of changed keys and cold index costs.
 M39n remains open for 200 typed assignment publications during execution
 and 100 ordered filter publications at bind time. M40d and M40e remain open.
+
+M39n. The C delivery method binds each request's date and district as
+data. Reuse native SQL code for typed literal assignments and ordered
+WHERE conjunctions within each table's batch. Use the existing scalar
+template key, parameterized typed IR and native filter emitter. Cache
+filter code by exact resolved column slots, comparison operators, flags,
+argument positions and arity. Keep actual values in private invocation
+storage. Bound retained shapes and widths, restore normal compilation
+on a miss outside the bounds and discard the lookup table after binding.
+Check NULLs, text, dates, varying predicates, different schemas, partial
+filters, bound code lifetime, cold recovery and measured code publications.
+
+M39n EXISTS / HAVE. Typed assignments and ordered native filters reuse
+compiled code on both workloads. M39o EXISTS / GAP for the now dominant
+parsing cost, 195,283 allocations and 15,655 growths at four workers.
+Investigate worker heap contention with the same paired oracle.
