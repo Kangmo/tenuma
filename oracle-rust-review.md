@@ -1802,3 +1802,16 @@ to row values. Nested queries finish with the enclosing alias scope
 restored. Quoted stars and star-shaped aliases bypass wildcard expansion.
 The ordinary generated expression and strict prepared entry points
 consume the resulting slots unchanged.
+
+Post-commit 912c62f. Indexed src and tests and traced 37 entries.
+The graph linked the local bind closure to WriteRules::bind. Source
+confirms the only external call to bind_projection is the SELECT
+parser, with recursive calls on child expressions during preparation.
+Checked lookup index, native numeric slot, typed program, filter, join,
+projection label and wildcard consumers. Identifier decoding borrows
+from the expression only during binding. Stored slot numbers outlive
+no replaced schema in the tested paths. The new key spelling does
+not expose a mapping or change acknowledgement order. Capture 70
+verifies the separate processes and the final CLI syscall counts.
+No additional defect found within I23. Wider name coverage remains
+in the I24 plan.
