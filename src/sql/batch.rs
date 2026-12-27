@@ -7,7 +7,7 @@ use super::{prepared::Templates, RowCtx, WriteRules};
 use crate::capacity::Capacity;
 use crate::jit_emitter::{operations, Context, Emitter, MachineCode};
 use crate::mlir::direct::{FilterTemplates, Plan};
-use crate::store::Partition;
+use crate::store::{Partition, Undo};
 use std::collections::VecDeque;
 use std::fmt::Write;
 mod parallel;
@@ -110,7 +110,7 @@ struct Frame<'a, 'b> {
     sql: &'b [Statement],
     bindings: Bindings<'b>,
     selected: Vec<usize>,
-    replacements: Vec<crate::store::Replacement>,
+    undo: &'a mut [Undo],
     replies: &'a mut Lane,
     budget: Option<&'a Capacity>,
     error: Option<String>,
@@ -146,13 +146,18 @@ struct Bindings<'a> {
     // One entry per table group, including read-only boundaries.
     rules: VecDeque<Option<WriteRules>>,
     reads: VecDeque<Plan<'a>>,
-    writes: VecDeque<Update<'a>>,
+    writes: VecDeque<Update>,
     inserts: VecDeque<Insert<'a>>,
+}
+
+struct Destination {
+    catalog_slot: usize,
+    point_cells: usize,
 }
 
 struct Worker<'a> {
     bindings: Bindings<'a>,
-    tables: Vec<usize>,
+    tables: Vec<Destination>,
     code: MachineCode<Program>,
     count: usize,
     reused: usize,
@@ -186,7 +191,10 @@ impl<'a> Worker<'a> {
             let mut templates = Templates::default();
             let mut filters = FilterTemplates::default();
             let mut prepare = |expr| templates.bind(expr, &schema);
-            tables.push(table);
+            // Partition::take preserves this worker's group order, which
+            // may differ from both the catalog and input statement order.
+            let local_slot = tables.len();
+            let mut point_cells = 0usize;
             count += indices.len();
             for index in indices {
                 let stmt = &sql[index];
@@ -206,10 +214,11 @@ impl<'a> Worker<'a> {
                         );
                         frame.reply(output)
                     });
-                } else if let Statement::Update(name, set, condition) = stmt {
+                } else if let Statement::Update(_, set, condition) = stmt {
+                    point_cells = point_cells.saturating_add(set.len());
                     let mut update = Update::bind(
                         &store.db.tables[table],
-                        name,
+                        local_slot,
                         set,
                         condition.as_ref(),
                         &mut prepare,
@@ -224,7 +233,8 @@ impl<'a> Worker<'a> {
                         let rules = frame.bindings.rules[0]
                             .as_ref()
                             .expect("bound update rules");
-                        let output = update.execute(frame.store, &mut frame.replacements, rules);
+                        let undo = &mut frame.undo[update.slot];
+                        let output = update.execute(frame.store, undo, rules);
                         frame.affected(Kind::Update, output)
                     });
                 } else if let Some(insert) = Insert::bind(&store.db.tables[table], stmt) {
@@ -263,6 +273,10 @@ impl<'a> Worker<'a> {
                 }
                 emitter.if_false(done);
             }
+            tables.push(Destination {
+                catalog_slot: table,
+                point_cells,
+            });
             bindings.rules.push_back(rules);
             reused += templates.reused + filters.reused;
         }
@@ -288,18 +302,19 @@ impl<'a> Worker<'a> {
 
     fn run(
         &mut self,
-        store: &mut Store,
+        partition: &mut Partition,
         sql: &'a [Statement],
         budget: Option<&Capacity>,
         replies: &mut Lane,
     ) -> Result<(), String> {
+        let store = &mut partition.store;
         replies.reset(self.count, store.reply_limit)?;
         let mut frame = Frame {
             store,
             bindings: std::mem::take(&mut self.bindings),
             sql,
             selected: Vec::new(),
-            replacements: Vec::new(),
+            undo: &mut partition.undo,
             replies,
             budget,
             error: None,
@@ -468,8 +483,9 @@ impl<'a> Batch<'a> {
             .map(|worker| {
                 let mut partition = Partition::default();
                 partition.store.reply_limit = limit;
-                for &i in &worker.tables {
-                    partition.take(slots[i].take().unwrap());
+                for dest in &worker.tables {
+                    let slot = slots[dest.catalog_slot].take().unwrap();
+                    partition.take(slot, dest.point_cells);
                 }
                 partition
             })
@@ -483,9 +499,7 @@ impl<'a> Batch<'a> {
                 .iter_mut()
                 .zip(&mut partitions)
                 .zip(&mut buffers.lanes),
-            |((worker, workspace), lane)| {
-                worker.run(&mut workspace.store, sql, budget.as_ref(), lane)
-            },
+            |((worker, workspace), lane)| worker.run(workspace, sql, budget.as_ref(), lane),
         )?;
         let result = self
             .order
@@ -526,7 +540,12 @@ fn native_worker_releases_indexes_at_table_boundaries() {
     let groups = vec![(0, vec![0, 2, 3]), (1, vec![1, 4])];
     let mut worker = Worker::compile(&store, &sql, groups, true).unwrap();
     let mut lane = Lane::default();
-    worker.run(&mut store, &sql, None, &mut lane).unwrap();
+    let mut partition = Partition::default();
+    for slot in &mut store.db.tables {
+        partition.take(slot, 0);
+    }
+    worker.run(&mut partition, &sql, None, &mut lane).unwrap();
+    let store = &partition.store;
     assert_eq!(lane.get(0), "1 rows selected.\nQTY\n8.000000000000000\n");
     assert_eq!(lane.get(1), "1 row updated");
     assert_eq!(lane.get(2), "1 rows selected.\nQTY\n9.000000000000000\n");

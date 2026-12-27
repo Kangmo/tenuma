@@ -30,14 +30,13 @@ fn exclusive_update_and_append_reuse_the_table() {
             assert!(store.distinct_numeric_column("u", 1));
         }
         let before = allocation(&store);
-        store.replace_rows(
-            "t",
-            &mut vec![Replacement::Cell {
-                row: 0,
-                column: 1,
-                value: Value::Int(2),
-            }],
-        );
+        let mut undo = Undo::default();
+        undo.changes.push(Replacement::Cell {
+            row: 0,
+            column: 1,
+            value: Value::Int(2),
+        });
+        store.replace_rows(0, &mut undo);
         let after_update = allocation(&store);
         store.append_rows("t", vec![vec![Value::Int(0), Value::Int(19)]]);
         assert_eq!(
@@ -129,10 +128,10 @@ fn group_order_proofs_are_bounded_and_version_local() {
 
     store.begin();
     let last = MIN_ROWS - 1;
-    store.replace_rows(
-        "t",
-        &mut vec![Replacement::Row(last, vec![Value::Int(0), Value::Int(-1)])],
-    );
+    let mut undo = Undo::default();
+    undo.changes
+        .push(Replacement::Row(last, vec![Value::Int(0), Value::Int(-1)]));
+    store.replace_rows(0, &mut undo);
     assert!(store.lookups.0[0].ordered.is_empty());
     let negative = "1 rows selected.\nV\n-1.000000000000000\n";
     assert_eq!(run_sql_with(&first(0), &mut store), negative);

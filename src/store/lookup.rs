@@ -1,6 +1,6 @@
 //! Lazy, in-memory access paths. The weak handle is a version token:
 //! Arc::make_mut invalidates it even when there are no live readers.
-use super::{Db, Replacement, Store};
+use super::{Db, Replacement, Store, Undo};
 use crate::sql::ast::{Expr, Table, Value};
 mod buckets;
 mod grid;
@@ -336,17 +336,22 @@ impl Lookups {
     }
 }
 
-impl Store {
+impl Lookups {
     /// Each row contributes at most one finite numeric key. Equality of
     /// these counts therefore proves that every row has a distinct value.
     /// Rounding collisions, NULLs and unsupported values refuse the proof.
-    pub(crate) fn distinct_numeric_column(&mut self, name: &str, column: usize) -> bool {
-        let Some(table) = self.db.version(name) else {
-            return false;
-        };
-        self.lookups
-            .lookup_index(table, column, None)
+    pub(crate) fn distinct_numeric_column(&mut self, table: &Arc<Table>, column: usize) -> bool {
+        self.lookup_index(table, column, None)
             .is_some_and(|index| index.buckets.len() == table.rows.len())
+    }
+}
+
+impl Store {
+    #[cfg(test)]
+    fn distinct_numeric_column(&mut self, name: &str, column: usize) -> bool {
+        self.db
+            .version(name)
+            .is_some_and(|table| self.lookups.distinct_numeric_column(table, column))
     }
 
     pub(crate) fn packed_values(
@@ -403,24 +408,18 @@ impl Store {
         }
     }
 
-    pub(crate) fn replace_rows(&mut self, name: &str, changes: &mut Vec<Replacement>) {
-        let detached = !self.lookups.0.is_empty()
-            && self.lookups.detach(self.db.version(name).unwrap(), changes);
-        let target = self.db.table_mut(name).unwrap();
-        let mut undo = self.undo.get_mut(&target.name);
-        if let Some(log) = &mut undo {
-            log.replaced.reserve(changes.len());
-        }
-        for change in changes.iter_mut() {
+    pub(crate) fn replace_rows(&mut self, slot: usize, undo: &mut Undo) {
+        let version = &mut self.db.tables[slot];
+        let changes = &mut undo.changes[undo.applied..];
+        let detached = !self.lookups.0.is_empty() && self.lookups.detach(version, changes);
+        let target = Arc::make_mut(version);
+        for change in changes {
             change.swap(target);
-        }
-        if let Some(log) = undo {
-            log.replaced.append(changes);
-        } else {
-            changes.clear();
+            // Even an unwind can only roll back completed swaps.
+            undo.applied += 1;
         }
         if detached {
-            self.lookups.refresh(self.db.version(name).unwrap(), None);
+            self.lookups.refresh(version, None);
         }
     }
 }

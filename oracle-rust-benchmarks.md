@@ -3543,3 +3543,95 @@ four recvfrom calls for 32 header bytes. It received **zero** SQL
 payload bytes via recvfrom. It still wrote the result to stdout and
 acknowledged each use of the mapping. The syscall run was excluded
 from the timings above.
+
+## Direct staging of prepared updates, 2026-12-27
+
+Each replay used 600 requests on frozen trace A or B (4,851 or 4,852
+statements). Compared 912c62f and the new release with the same fully
+optimized Clang scan and indexed implementations. All four programs
+ran in rotating order, 15 rounds per seed, worker count and placement.
+Each run checked reply values and all nine final tables. The CPU column
+is the first logical CPU of a consecutive group sized to the worker
+count. Rates are median requests/s for execution only. Each paired
+change compares the two SQL rates in the same round. These volatile
+runs exclude durable commits and IPC. They are not TPC-C scores.
+
+| Seed | Workers | CPU | Prior SQL | SQL | Paired change | Wins | Prepare ms | Execute ms | Scan C | Indexed C | Indexed / SQL |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 178,859 | 194,496 | +9.77% | 12/15 | 29.830 | 3.085 | 189,179 | 927,427 | 4.77× |
+| A | 1 | 44 | 232,356 | 256,852 | +10.04% | 14/15 | 22.479 | 2.336 | 222,587 | 1,202,265 | 4.68× |
+| A | 2 | 2 | 267,368 | 264,324 | +0.29% | 8/15 | 21.381 | 2.270 | 234,745 | 814,406 | 3.08× |
+| A | 2 | 44 | 322,558 | 326,329 | +2.63% | 12/15 | 16.302 | 1.839 | 298,892 | 1,039,651 | 3.19× |
+| A | 4 | 2 | 245,231 | 291,571 | +10.57% | 10/15 | 19.201 | 2.058 | 228,376 | 599,845 | 2.06× |
+| A | 4 | 44 | 571,841 | 588,249 | +2.25% | 10/15 | 11.557 | 1.020 | 325,011 | 983,476 | 1.67× |
+| B | 1 | 2 | 186,600 | 216,939 | +14.74% | 13/15 | 24.910 | 2.766 | 198,265 | 991,044 | 4.57× |
+| B | 1 | 44 | 230,468 | 253,333 | +10.92% | 15/15 | 22.763 | 2.368 | 218,253 | 1,193,664 | 4.71× |
+| B | 2 | 2 | 212,837 | 244,459 | +9.66% | 12/15 | 20.882 | 2.454 | 243,209 | 735,181 | 3.01× |
+| B | 2 | 44 | 321,302 | 318,548 | -1.33% | 6/15 | 16.323 | 1.884 | 304,575 | 1,061,864 | 3.33× |
+| B | 4 | 2 | 273,150 | 320,315 | +3.40% | 8/15 | 16.932 | 1.873 | 245,813 | 663,662 | 2.07× |
+| B | 4 | 44 | 562,801 | 585,540 | +3.35% | 12/15 | 11.705 | 1.025 | 328,909 | 881,865 | 1.51× |
+
+The pooled median gain was 6.51% with 132 wins in 180 pairs. Placement
+mattered. The four-worker gains on CPUs 44–47 were 2.25% and 3.35%.
+The two-worker B case on CPUs 44–45 regressed 1.33% with six wins.
+The indexed reference still led by 1.51–1.67× at four workers on 44–47.
+
+The C stock loop writes three cells directly. Prepared SQL now stages
+those cells in the partition journal and swaps them in place after
+validation. The 64/256/1,024 point controls went from 5/7/9 reallocations
+to zero. Requested bytes fell from 15,057/56,529/222,417 to
+9,824/35,936/140,384. On A, one-worker execution fell from 1,756
+allocations, 50 reallocations and 1,374,873 bytes to 1,745, 11 and
+1,102,628. Four workers went from 1,785, 50 and 1,526,733 to 1,774,
+10 and 1,254,924. The counters include allocation requests throughout
+execution and do not measure resident memory.
+
+### Shared memory across processes
+
+Repeated the local socket and shared mapping comparison in both orders.
+Each size has 96 paired observations across two placements. The 6,020
+byte reply stayed on the socket with a median paired change of +0.74%.
+The mapped client won 273 of 288 eligible pairs.
+
+| Bytes | Socket µs | Negotiated µs | Paired latency change | Socket payload µs | Mapped access µs |
+|---:|---:|---:|---:|---:|---:|
+| 96,036 | 94.08 | 79.33 | −16.72% | 23.14 | 0.32 |
+| 384,084 | 251.29 | 216.06 | −16.74% | 75.76 | 0.31 |
+| 1,536,277 | 881.73 | 675.59 | −21.46% | 311.07 | 0.33 |
+
+The client reads the shared mapping in place. The server still fills
+it from the response buffer. Time to access a mapping excludes the
+application's subsequent work to consume its contents.
+
+### Independent commits and crash recovery
+
+Each run used 400 separate committed writes and 200 reads over the
+local service. All recovered generation 402 and matched every one
+of the nine reference tables after SIGKILL. Publication remains the
+main cost for this workload.
+
+| Seed | Clients | Mixed requests/s | p50 ms | p95 ms | p99 ms |
+|---|---:|---:|---:|---:|---:|
+| A | 1 | 46.59 | 29.68 | 36.82 | 42.47 |
+| A | 2 | 46.53 | 58.48 | 75.88 | 82.03 |
+| A | 4 | 45.91 | 74.20 | 144.61 | 151.14 |
+| B | 1 | 47.17 | 29.21 | 37.23 | 41.56 |
+| B | 2 | 45.49 | 60.30 | 75.09 | 82.94 |
+| B | 4 | 34.07 | 94.48 | 214.62 | 742.40 |
+
+With four clients on seed B, the payment phase had p99 of 1,360 ms
+and a maximum of 1,465 ms. No conflicts were reported. This one run
+does not establish the source of the tail. Keep the durable path
+separate from in-memory executor rates.
+
+### Publication diagnostics
+
+Separately instrumented the prior and current sources. In 11 runs per
+seed and placement each STOCK group still performed 1,000 publications
+and 3,000 swaps. Journal transfers fell from 120,000 bytes to zero
+and growth events from 11 to zero. On CPUs 44–47 group medians went
+from 827 to 715 µs on A and 822 to 705 µs on B. In the detailed
+instrumentation, publication time fell from 189 to 115 µs and 190
+to 113 µs respectively. Both still detached 1,000 version tokens.
+These timers include probe overhead and were absent from the public
+release comparison.

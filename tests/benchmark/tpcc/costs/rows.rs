@@ -27,7 +27,8 @@ fn fixture(size: usize, key: bool) -> Store {
         .collect::<Vec<_>>()
         .join(",");
     let result = run_sql_with(&format!("insert into probe values {data}"), &mut store);
-    assert_eq!(result, format!("{size} rows inserted"));
+    let suffix = if size == 1 { "" } else { "s" };
+    assert_eq!(result, format!("{size} row{suffix} inserted"));
     store
 }
 
@@ -160,6 +161,23 @@ fn prepared_replies(size: usize) {
     }
 }
 
+// One fixed row isolates repeated write staging from index construction
+// and variable cardinality. Both assignments read the same old image.
+fn prepared_points(size: usize) {
+    let mut store = fixture(1, false);
+    let statement = parse("update probe set qty=qty+1,id=qty where id>=0");
+    let statements = vec![statement; size];
+    let mut buffers = ReplyBuffers::default();
+    let plan = Batch::prepare_executable(&mut store, &statements, 1).unwrap();
+    let sample = Sample::start("prepared_points", size, size);
+    let replies = plan.execute_into(&mut buffers).unwrap();
+    sample.finish();
+    assert_eq!(replies, vec!["1 row updated"; size]);
+    let row = &store.db.table("probe").unwrap().rows[0];
+    assert_eq!(row[0].to_text().parse::<f64>().unwrap(), size as f64);
+    assert_eq!(row[1].to_text().parse::<f64>().unwrap(), (size + 1) as f64);
+}
+
 fn prepared_updates(store: &mut Store, size: usize) {
     const STATEMENTS: usize = 16;
     let updates: Vec<_> = (0..STATEMENTS)
@@ -189,6 +207,7 @@ pub fn run() {
     sample.finish();
 
     for size in [64, 256, 1024] {
+        prepared_points(size);
         prepared_replies(size);
         prepared_lookups(size, 1, "prepared_dense");
         prepared_lookups(size, 4, "prepared_groups");

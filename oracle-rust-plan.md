@@ -1444,3 +1444,37 @@ I23 review and remaining gaps
 - M39ac2g and M40l remain open. Keep testing in-place clients and
   isolate the remaining cost of final publication without exposing
   speculative data.
+
+#### M39ac2g — Publish staged updates in the partition undo buffer
+
+- EXISTS / PARTIAL. Clang changes the three STOCK fields in place.
+  SQL must first evaluate every assignment from the old image and
+  verify the statement. Each replay currently copies 3,000 records
+  (120,000 bytes) from staging into undo and grows that log 11 times.
+  Reuse the existing Replacement swaps and scoped partition ownership.
+- COMPOSITION / GAP. The worker has one group for each table in the
+  same order as its partition. Bind its local table slot at preparation.
+  Set aside at most a bounded number of records using the assignment
+  count as a point-update estimate. Keep larger ranges dynamically
+  growable. Stage in that table's own vector. Track how many records
+  were swapped and ignore any unvalidated tail on error or unwind.
+  Reverse swapped cells and rows before truncating appends. Preserve
+  Weak token expiry, copy-on-write snapshots and lookup invalidation.
+- Check growth on 64, 256 and 1,024 prepared point updates, faults
+  during staging, mismatched worker and catalog order, repeated and
+  mixed writes and late constraint rejection. Compare the old and
+  new public releases against both C modes and both frozen seeds.
+  Distinguish execution from preparation and measure the worker groups.
+  Repeat the resident, shared client, durability and NUMA gates.
+- M39ac2g COMPOSITION / HAVE. The new point-update controls pass with
+  zero growth. Slot binding, the applied prefix and rollback pass the
+  reordered mixed-batch case. Preserve snapshot and key checks in the
+  next comparison.
+- M39ac2h EXISTS / GAP. Recheck the critical worker after direct staging.
+  Separate STOCK mutation and index token maintenance from worker
+  teardown and ORDER_LINE and ORDERS work. Retain the same C controls.
+- I25 EXISTS / GAP. Validate every named UPDATE and INSERT destination
+  before publication. Reuse MERGE column binding and check HA restart.
+- I26 EXISTS / GAP. Isolate derived table names from the resident
+  catalog. Check successful, failed and nested queries, plus a write
+  in the same durable transaction.

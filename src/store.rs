@@ -1,7 +1,7 @@
 // store.rs — resident tables with optional JSON persistence.
 mod lookup;
 mod partition;
-pub(crate) use partition::{Partition, Replacement};
+pub(crate) use partition::{Partition, Replacement, Undo};
 pub(crate) use lookup::{Lookups, Probe, ProbeGroup};
 use crate::sql::ast::*;
 use std::fs;
@@ -36,9 +36,12 @@ impl Db {
     pub fn table(&self, name: &str) -> Option<&Table> {
         self.version(name).map(Arc::as_ref)
     }
-    pub fn table_mut(&mut self, name: &str) -> Option<&mut Table> {
+    pub(crate) fn table_slot(&self, name: &str) -> Option<usize> {
         let resolved = self.resolve_name(name);
-        let pos = self.tables.iter().position(|t| t.name.eq_ignore_ascii_case(resolved))?;
+        self.tables.iter().position(|t| t.name.eq_ignore_ascii_case(resolved))
+    }
+    pub fn table_mut(&mut self, name: &str) -> Option<&mut Table> {
+        let pos = self.table_slot(name)?;
         Some(Arc::make_mut(&mut self.tables[pos]))
     }
     pub fn add_table(&mut self, t: Table) { self.tables.push(Arc::new(t)); }
@@ -55,7 +58,6 @@ pub struct Store {
     pub(crate) lookups: Lookups,
     // Local policy only. Never persisted in a database snapshot.
     pub(crate) reply_limit: Option<usize>,
-    undo: std::collections::HashMap<String, partition::Undo>,
     pub db: Db,
     /// None means volatile. No path, file access or JSON codec in this mode.
     pub root: Option<PathBuf>,

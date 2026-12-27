@@ -883,3 +883,19 @@ fix. The SELECT list is parsed before the FROM aliases are available.
 Bind its owners once after FROM, including expressions and qualified
 stars. Isolate inner and compound SELECT scopes. Verify the result
 with different values on both sides of a join.
+
+### M39ac2g — Journal only the completed swaps
+
+Prepared points had constant allocation counts but growing buffer
+traffic. The worker staged a new value, swapped it with the old one
+and moved the displaced record into a second growing vector. Compare
+requested bytes and reallocations as well as allocations. Write into
+the journal directly and bound the initial reservation for misses.
+A statement may fail after filling some slots. The length of the
+journal alone cannot distinguish a pending value from a before-image.
+Advance the applied prefix only on a successful swap and undo that
+prefix in reverse before discarding appended rows.
+
+The first one-row setup check expected a plural reply. The live
+server returns “1 row inserted”. Verify singular controls independently
+before attributing a test failure to the allocator.

@@ -37,7 +37,7 @@ END {
         require_sample("batch-1",batch[i],"batch")
         require_sample("batch-4",batch[i],"batch")
     }
-    split("count project text single_text format prepared_project prepared_reuse materialize prepared_first prepared_update prepared_dense prepared_groups prepared_replies update_none update_all update_one update_key", rows)
+    split("count project text single_text format prepared_project prepared_reuse materialize prepared_first prepared_points prepared_update prepared_dense prepared_groups prepared_replies update_none update_all update_one update_key", rows)
     for (i in rows)
         for (n=64; n<=1024; n*=4) require_sample("rows",rows[i],n)
 }' "${1:?expected profile log}"
@@ -206,3 +206,19 @@ awk '
         exit 1
     }
 }' "${1:?expected profile log}"
+
+# Single-hit UPDATE batches have a known upper bound in this fixture.
+# Neither the reply lane nor the undo buffer should grow after allocation.
+awk '
+/^COST phase=prepared_points .*meter=on/ {
+    for (i=2; i<=NF; ++i) {
+        split($i, field, "=")
+        values[field[1]] = field[2]
+    }
+    if (values["realloc"] != 0) {
+        print "prepared point buffers grew during execution", $0
+        failed = 1
+    }
+}
+END { if (failed) exit 1 }
+' "${1:?expected profile log}"

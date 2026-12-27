@@ -400,3 +400,30 @@ strings and use the current unmetered cost runner for borrowed output.
   carrying 10 and 55. SELECT now binds projection owners once FROM has
   established this query's aliases. The test returns 10, 55 and 65.
   General quoted table and DML case sensitivity remain partial.
+
+### I25, observed in M39ac2g — Unknown DML destinations
+
+- On a table with ID and QTY, run UPDATE SET qty=10,ghost=99. The
+  known assignment is applied. A mixed two-table batch advanced the HA
+  generation and retained both writes after a process kill. Named INSERT
+  into (id,ghost) also accepts a NULL in QTY. Empty inputs mask the error.
+- Update::bind filters out missing names. UPDATE FROM and INSERT paths
+  skip the destination when lookup fails. Resolve all names at binding,
+  including empty sources and untaken multitable destinations, and
+  reject the statement before evaluating or publishing any row.
+- Resolved no. Check both batch modes, explicit transactions and restart.
+
+### I26, observed in M39ac2g — Shadowing a resident table
+
+- Create ACCOUNTS with balance 100. Run WITH accounts AS (SELECT 42 AS
+  balance FROM dual) SELECT * FROM accounts. A subsequent SELECT from
+  ACCOUNTS returns ORA-00942.
+- general_rows drops all matching tables on entry and again on exit.
+  Scope materialization to this query and keep the original catalog
+  intact on both success and failure.
+- Resolved no. Check nested scopes, existing views and durable writes.
+- Durable reproduction confirmed. Begin a transaction, run the shadowing
+  SELECT, insert into an unrelated audit table, commit and kill the
+  primary. Generation 5 recovers the audit row with ACCOUNTS missing.
+  A registered view or synonym can also win over the temporary name.
+  parse_with appends WITH inputs after dependent inline views.

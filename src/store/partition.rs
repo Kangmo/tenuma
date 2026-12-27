@@ -27,25 +27,34 @@ impl Replacement {
     }
 }
 
-pub(super) struct Undo {
+// One journal per partition-local table. The prefix holds before-images
+// from completed swaps. The tail belongs to the statement being checked.
+#[derive(Default)]
+pub(crate) struct Undo {
     original_len: usize,
-    pub(super) replaced: Vec<Replacement>,
+    pub(crate) changes: Vec<Replacement>,
+    pub(super) applied: usize,
 }
 
 #[derive(Default)]
 pub(crate) struct Partition<'a> {
     pub store: Store,
+    pub undo: Vec<Undo>,
     destinations: Vec<&'a mut Arc<Table>>,
     pub publish: bool,
 }
 
 impl<'a> Partition<'a> {
-    pub fn take(&mut self, slot: &'a mut Arc<Table>) {
-        let undo = Undo {
+    pub fn take(&mut self, slot: &'a mut Arc<Table>, point_cells: usize) {
+        // Estimate one hit per UPDATE. Bound speculative space for misses.
+        // Range statements can still grow past the initial reservation.
+        const MAX_INITIAL_BYTES: usize = 1024 * 1024;
+        let capacity = point_cells.min(MAX_INITIAL_BYTES / size_of::<Replacement>());
+        self.undo.push(Undo {
             original_len: slot.rows.len(),
-            replaced: Vec::new(),
-        };
-        self.store.undo.insert(slot.name.clone(), undo);
+            changes: Vec::with_capacity(capacity),
+            applied: 0,
+        });
         self.store.db.tables.push(std::mem::take(slot));
         self.destinations.push(slot);
     }
@@ -53,20 +62,18 @@ impl<'a> Partition<'a> {
 
 impl Drop for Partition<'_> {
     fn drop(&mut self) {
-        for (slot, mut table) in self
+        for ((slot, mut table), mut undo) in self
             .destinations
             .drain(..)
             .zip(self.store.db.tables.drain(..))
+            .zip(self.undo.drain(..))
         {
-            if !self.publish {
-                let changes = self.store.undo.remove(&table.name).unwrap();
-                if !changes.replaced.is_empty() || table.rows.len() != changes.original_len {
-                    let table = Arc::make_mut(&mut table);
-                    for mut previous in changes.replaced.into_iter().rev() {
-                        previous.swap(table);
-                    }
-                    table.rows.truncate(changes.original_len);
+            if !self.publish && (undo.applied != 0 || table.rows.len() != undo.original_len) {
+                let table = Arc::make_mut(&mut table);
+                for previous in undo.changes[..undo.applied].iter_mut().rev() {
+                    previous.swap(table);
                 }
+                table.rows.truncate(undo.original_len);
             }
             *slot = table;
         }

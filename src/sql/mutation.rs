@@ -2,7 +2,7 @@
 //! the entire write set before exposing a change to the transaction.
 use super::*;
 use crate::jit_emitter::{operations, Context, Emitter, MachineCode};
-use crate::store::Replacement;
+use crate::store::{Replacement, Undo};
 use plsql::PlException;
 use std::{collections::HashMap, sync::OnceLock};
 
@@ -296,26 +296,27 @@ pub(super) fn update(
     assignments: &[(String, Expr)],
     condition: Option<&Expr>,
 ) -> String {
-    let Some(target) = store.db.table(name) else {
+    let Some(slot) = store.db.table_slot(name) else {
         return format!("ORA-00942: table or view does not exist ({name})");
     };
+    let target = &store.db.tables[slot];
     let rules = WriteRules::bind(target);
-    Update::bind(target, name, assignments, condition, PreparedExpr::new)
-        .execute(store, &mut Vec::new(), &rules)
+    Update::bind(target, slot, assignments, condition, PreparedExpr::new)
+        .execute(store, &mut Undo::default(), &rules)
         .map_or_else(|error| error, |count| Kind::Update.reply(count))
 }
 
-pub(super) struct Update<'a> {
-    name: &'a str,
+pub(super) struct Update {
+    pub(super) slot: usize,
     probe: Option<crate::store::Probe>,
     predicate: Option<PreparedExpr>,
     assignments: Vec<(usize, PreparedExpr)>,
 }
 
-impl<'a> Update<'a> {
-    pub(super) fn bind(
+impl Update {
+    pub(super) fn bind<'a>(
         target: &Table,
-        name: &'a str,
+        slot: usize,
         assignments: &'a [(String, Expr)],
         condition: Option<&'a Expr>,
         mut prepare: impl FnMut(&'a Expr) -> PreparedExpr,
@@ -325,7 +326,7 @@ impl<'a> Update<'a> {
             .filter_map(|(name, expr)| Some((col_index(target, name)?, prepare(expr))))
             .collect();
         Self {
-            name,
+            slot,
             probe: condition.and_then(|expr| crate::store::Probe::bind(target, expr)),
             predicate: condition.map(prepare),
             assignments,
@@ -345,42 +346,38 @@ impl<'a> Update<'a> {
     pub(super) fn execute(
         self,
         store: &mut Store,
-        replacements: &mut Vec<Replacement>,
+        undo: &mut Undo,
         rules: &WriteRules,
     ) -> Result<usize, String> {
-        replacements.clear();
+        let replacements = &mut undo.changes;
+        let start = replacements.len();
         let Self {
-            name,
+            slot,
             probe,
             predicate,
             assignments,
         } = self;
-        let Some(target) = store.db.version(name) else {
-            return Err(format!("ORA-00942: table or view does not exist ({name})"));
-        };
+        let target = &store.db.tables[slot];
         let mut pending_keys = Vec::new();
         // The current version remains exclusively borrowed until publication.
         // No staged row can change an unassigned key. All other constraints
         // still see earlier staged updates and skip just the current row.
         // An unrelated key proof can evict the probe index. Finish all
         // proofs before taking the slice used by the native loop.
-        let target = if !rules.keys.is_empty()
+        if !rules.keys.is_empty()
             && !matches!(store.lookups.probe(target, probe.as_ref()), Some([]))
         {
             for key in &rules.keys {
                 if let [column] = key.as_slice() {
                     if !assignments.iter().any(|(slot, _)| slot == column)
-                        && store.distinct_numeric_column(name, *column)
+                        && store.lookups.distinct_numeric_column(target, *column)
                     {
                         continue;
                     }
                 }
                 pending_keys.push(key.as_slice());
             }
-            store.db.version(name).expect("lookup retains the table")
-        } else {
-            target
-        };
+        }
         // Only NOT NULL checks remain when all uniqueness proofs succeeded
         // and no expression or reference needs a complete candidate.
         let width = assignments.len();
@@ -399,17 +396,17 @@ impl<'a> Update<'a> {
             frame.changed
         };
         let count = if use_cells {
-            replacements.len() / width
+            (replacements.len() - start) / width
         } else {
             replacements.extend(
                 changed
                     .into_iter()
                     .map(|(pos, row)| Replacement::Row(pos, row)),
             );
-            replacements.len()
+            replacements.len() - start
         };
         if count > 0 {
-            store.replace_rows(name, replacements);
+            store.replace_rows(slot, undo);
         }
         store.finish_statement().map_err(storage_error)?;
         Ok(count)

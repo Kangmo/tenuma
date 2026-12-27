@@ -674,3 +674,40 @@ fn bound_constraints_follow_staged_values_and_rollback_across_tables() {
         }
     }
 }
+
+#[test]
+fn failed_update_undo_skips_unpublished_cells_in_reordered_groups() {
+    for workers in [1, 2, 3] {
+        let mut store = Store::memory();
+        let names = ["a", "b", "c"];
+        for name in names {
+            let ddl =
+                format!("create table {name}(id int primary key, qty int not null, prev int)");
+            assert!(run_sql_with(&ddl, &mut store).contains("created"));
+            let insert = format!("insert into {name} values(1,5,0),(2,9,null)");
+            assert_eq!(run_sql_with(&insert, &mut store), "2 rows inserted");
+        }
+        let read = |store: &mut Store| {
+            names.map(|name| run_sql_with(&format!("select * from {name} order by id"), store))
+        };
+        let before = read(&mut store);
+        let mut statements = vec![parse("update b set qty=qty+1,prev=qty where id=1"); 64];
+        statements.extend(
+            [
+                "insert into a values(3,10,0)",
+                "update a set id=4 where id=3",
+                "update c set qty=0",
+                "update b set id=3 where id=1",
+                "update b set qty=qty+1 where id=3",
+                "update b set qty=prev",
+            ]
+            .map(parse),
+        );
+        let error = Batch::prepare_executable(&mut store, &statements, workers)
+            .unwrap()
+            .execute()
+            .unwrap_err();
+        assert!(error.starts_with("ORA-01400"), "{error}");
+        assert_eq!(read(&mut store), before, "workers={workers}");
+    }
+}

@@ -1815,3 +1815,24 @@ not expose a mapping or change acknowledgement order. Capture 70
 verifies the separate processes and the final CLI syscall counts.
 No additional defect found within I23. Wider name coverage remains
 in the I24 plan.
+
+### M39ac2g — Prepared publication and rollback
+
+Reviewed the reference STOCK writes, Worker::compile and run, the
+single-use Batch, standalone UPDATE, native mutation frame and
+WriteRules, version proofs, replacement swaps, partition transfer,
+Drop and the allocator fixtures. Slots are assigned in the same
+order as a worker takes its groups. The original catalog index only
+selects the source Arc. No partition can run DDL. Standalone binding
+resolves a synonym once. The vector reservation uses a saturating
+estimate capped at one MiB per table. Ordinary Vec growth handles
+a range. Staging reads an immutable table and uses just the current
+suffix for counts. Validation failure cannot apply the suffix.
+Detach checks only that suffix, preserving or expiring index tokens
+as before. External readers force copy-on-write. Each swap advances
+the applied prefix before another swap can occur. Drop unwinds that
+prefix before truncation, including a replaced appended row. The
+journal lives in the owning worker, and no raw pointer or manual
+memory ordering is involved. Reviewed the ordinary execution path
+and counters separately. The existing unresolved destination and
+derived-name defects I25 and I26 are independent of this change.
