@@ -35,3 +35,4 @@ The CLI has usage and startup, a local SQL session (line input, results/errors, 
 - [x] M39f. Parallel front end with odd partition sizes. Reject invalid input and worker limits. Verify ordered outputs and measure full latency.
 - [x] M40b. Durable native batch CLI. Publish one generation, reject duplicate keys without partial commit, leave read-only generation unchanged, kill during explicit transaction and validate new primary.
 - [x] M39g. Native dense filtered counts, lane boundaries, key and threshold changes, mutation, rollback, mixed values, selective lookups.
+- [x] M39h. Bound resident ordering, NULL placement, first tied row, column ordinals, multiple keys, WITH TIES, mixed values and invalid keys.

@@ -143,3 +143,24 @@ fn packed_counts_track_versions_thresholds_and_lane_boundaries() {
         "{trace}"
     );
 }
+
+#[test]
+fn ordered_resident_reads_preserve_nulls_ties_and_invalid_keys() {
+    let (out, trace) = execute(include_str!("fixtures/resident-ordered.sql"));
+    let ids: Vec<_> = out
+        .lines()
+        .filter_map(|line| {
+            let (id, _) = line.split_once(" | ")?;
+            id.parse::<f64>().ok().map(|n| n as i32)
+        })
+        .collect();
+    assert_eq!(ids, [71, 18, 90, 7, 71, 18, 71, 7, 90, 25], "{out}");
+    assert!(out.contains("WINNER | SCORE") && out.contains("0 rows selected."));
+    assert!(out.contains("ORA-00904: invalid identifier: 2"), "{out}");
+    assert_eq!(
+        trace.matches("sql-native: resident-order").count(),
+        6,
+        "{trace}"
+    );
+    assert_eq!(trace.matches("sql-native: pipeline").count(), 1, "{trace}");
+}

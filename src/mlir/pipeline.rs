@@ -304,35 +304,7 @@ impl Batch<'_, '_> {
         self.current.retain(|r| seen.insert(sqlmod::row_key(r)));
     }
     fn sort(&mut self, op: Op) {
-        self.current.sort_by(|a, b| {
-            for (idx, asc, nulls_first) in &op.order {
-                let av = a.get(*idx).cloned().unwrap_or(Value::Null);
-                let bv = b.get(*idx).cloned().unwrap_or(Value::Null);
-                if av.is_null() || bv.is_null() {
-                    if av.is_null() && bv.is_null() {
-                        continue;
-                    }
-                    // NULL placement is independent of ASC/DESC.
-                    return if av.is_null() {
-                        if *nulls_first {
-                            std::cmp::Ordering::Less
-                        } else {
-                            std::cmp::Ordering::Greater
-                        }
-                    } else if *nulls_first {
-                        std::cmp::Ordering::Greater
-                    } else {
-                        std::cmp::Ordering::Less
-                    };
-                }
-                let o = sqlmod::cmp_val(&av, &bv);
-                let o = if *asc { o } else { o.reverse() };
-                if o != std::cmp::Ordering::Equal {
-                    return o;
-                }
-            }
-            std::cmp::Ordering::Equal
-        });
+        order_rows(&mut self.current, &op.order, false);
     }
     fn limit(&mut self, op: Op) {
         if let Some(Expr::Lit(Value::Int(n))) = op.exprs.first() {
@@ -374,5 +346,62 @@ impl Batch<'_, '_> {
                 }
             }
         }
+    }
+}
+
+/// Use the same stable comparator for ordinary and fused ORDER BY. A
+/// homogeneous numeric top-one request uses a linear selection instead of sorting.
+pub(super) fn order_rows(
+    rows: &mut Vec<Vec<Value>>,
+    keys: &[(usize, bool, bool)],
+    first_only: bool,
+) {
+    let compare = |a: &Vec<Value>, b: &Vec<Value>| {
+        for (idx, asc, nulls_first) in keys {
+            let av = a.get(*idx).unwrap_or(&Value::Null);
+            let bv = b.get(*idx).unwrap_or(&Value::Null);
+            if av.is_null() || bv.is_null() {
+                if av.is_null() && bv.is_null() {
+                    continue;
+                }
+                // NULL placement is independent of ASC/DESC.
+                return if av.is_null() {
+                    if *nulls_first {
+                        std::cmp::Ordering::Less
+                    } else {
+                        std::cmp::Ordering::Greater
+                    }
+                } else if *nulls_first {
+                    std::cmp::Ordering::Greater
+                } else {
+                    std::cmp::Ordering::Less
+                };
+            }
+            let o = sqlmod::cmp_val(av, bv);
+            let o = if *asc { o } else { o.reverse() };
+            if o != std::cmp::Ordering::Equal {
+                return o;
+            }
+        }
+        std::cmp::Ordering::Equal
+    };
+    // Mixed types use the same stable sort as the general pipeline since
+    // pairwise coercion may not define a total order across three types.
+    if first_only
+        && rows.iter().all(|r| {
+            keys.iter().all(|&(i, _, _)| {
+                matches!(r.get(i), Some(Value::Null))
+                    || matches!(r.get(i), Some(Value::Float(n)) if n.is_finite())
+            })
+        })
+    {
+        if let Some(best) = (0..rows.len()).min_by(|&i, &j| compare(&rows[i], &rows[j])) {
+            rows.swap(0, best);
+        }
+    } else {
+        rows.sort_by(compare);
+    }
+    if first_only {
+        rows.truncate(1);
     }
 }

@@ -1,5 +1,5 @@
 //! Fuse a filtered resident scan with bound output slots or COUNT(*).
-//! Machine code depends only on output width. Column offsets, literals,
+//! Machine code depends on width and ordering. Column offsets, literals,
 //! candidates and results are local to the invocation, including after DDL.
 use super::*;
 use crate::codegen::packed::Filter;
@@ -8,11 +8,22 @@ use crate::sql::{plsql::PlException, PreparedExpr, RowCtx};
 use std::sync::OnceLock;
 
 const MAX_COLUMNS: usize = 16;
+enum Predicate {
+    Scalar(PreparedExpr),
+    Bound(super::filter::Filter),
+}
+
+struct OrderingPlan {
+    keys: Vec<(usize, bool, bool)>,
+    first_only: bool,
+}
+
 struct Direct;
 struct Frame<'a, 'b> {
     table: &'b Table,
     positions: &'a mut dyn Iterator<Item = usize>,
-    predicate: PreparedExpr,
+    predicate: Predicate,
+    ordering: Option<Box<OrderingPlan>>,
     slots: [usize; MAX_COLUMNS],
     position: usize,
     output: Vec<Vec<Value>>,
@@ -29,10 +40,13 @@ operations!(Direct, Frame);
 type Site = OnceLock<Result<MachineCode<Direct>, PlException>>;
 static SITES: [Site; MAX_COLUMNS + 1] = [const { Site::new() }; MAX_COLUMNS + 1];
 
-fn compile(width: usize) -> Result<MachineCode<Direct>, PlException> {
+static ORDERED: [Site; MAX_COLUMNS + 1] = [const { Site::new() }; MAX_COLUMNS + 1];
+
+fn compile(width: usize, ordered: bool) -> Result<MachineCode<Direct>, PlException> {
     let mut code = Emitter::<Direct>::new();
     let head = code.label();
     let done = code.label();
+    let finish = code.label();
     code.bind(head);
     code.call(done, |frame: &mut Frame| {
         let Some(index) = frame.positions.next() else {
@@ -41,11 +55,14 @@ fn compile(width: usize) -> Result<MachineCode<Direct>, PlException> {
         frame.position = index;
         Ok(true)
     });
-    code.if_false(done);
+    code.if_false(finish);
     code.call(done, |frame: &mut Frame| {
         let mut ctx = RowCtx::new(&frame.table.cols, &frame.table.rows[frame.position], &[]);
         ctx.rownum = frame.position as i64 + 1;
-        Ok(frame.predicate.matches(&ctx))
+        Ok(match &mut frame.predicate {
+            Predicate::Scalar(p) => p.matches(&ctx),
+            Predicate::Bound(p) => p.matches(ctx.vals),
+        })
     });
     code.if_false(head);
     if width == 0 {
@@ -75,6 +92,14 @@ fn compile(width: usize) -> Result<MachineCode<Direct>, PlException> {
         }
     }
     code.jump(head);
+    code.bind(finish);
+    if ordered {
+        code.call(done, |frame: &mut Frame| {
+            let order = frame.ordering.as_ref().unwrap();
+            super::pipeline::order_rows(&mut frame.output, &order.keys, order.first_only);
+            Ok(true)
+        });
+    }
     code.bind(done);
     code.finish()
 }
@@ -86,7 +111,8 @@ pub(crate) struct Plan<'a> {
     packed: Option<Filter>,
     slots: [usize; MAX_COLUMNS],
     width: usize,
-    predicate: PreparedExpr,
+    predicate: Predicate,
+    ordering: Option<Box<OrderingPlan>>,
 }
 
 impl<'a> Plan<'a> {
@@ -101,6 +127,8 @@ impl<'a> Plan<'a> {
             having,
             order,
             limit,
+            fetch_with_ties,
+            fetch_percent,
             distinct,
             for_update,
             derived,
@@ -124,8 +152,9 @@ impl<'a> Plan<'a> {
             || !group_by.is_empty()
             || !grouping_sets.is_empty()
             || having.is_some()
-            || !order.is_empty()
-            || limit.is_some()
+            || *fetch_with_ties
+            || *fetch_percent
+            || (limit.is_some() && (order.is_empty() || *limit != Some(1)))
             || offset.is_some()
             || *distinct
             || *for_update
@@ -145,14 +174,14 @@ impl<'a> Plan<'a> {
         {
             return None;
         }
-        // Numeric lowering excludes subqueries and volatile expressions. The
-        // prepared predicate still uses typed code for NULL and mixed-type rows.
-        crate::codegen::codegen_type(condition)?;
         let table = store.db.table(name)?;
         let schema = RowCtx::new(&table.cols, &[], &[]);
         let mut slots = [0; MAX_COLUMNS];
         let count = matches!(expressions.as_slice(), [Expr::Call {name,args,distinct:false}]
         if sqlmod::is_count_star(name,args));
+        if count && !order.is_empty() {
+            return None;
+        }
         let width = if count { 0 } else { expressions.len() };
         for (slot, expression) in slots.iter_mut().zip(&expressions[..width]) {
             let Expr::Col(column) = expression else {
@@ -164,6 +193,22 @@ impl<'a> Plan<'a> {
             *slot = schema.slot(column)?;
         }
 
+        let ordering = if order.is_empty() {
+            None
+        } else {
+            Some(Box::new(OrderingPlan {
+                keys: resolve_order(order, cols).ok()?,
+                first_only: limit.is_some(),
+            }))
+        };
+        let predicate = if crate::codegen::codegen_type(condition).is_some() {
+            Predicate::Scalar(PreparedExpr::new(condition))
+        } else if ordering.is_some() {
+            // Preserve the native comparison and NULL semantics of resident::scan.
+            Predicate::Bound(super::filter::Filter::bind(condition, &schema, false)?)
+        } else {
+            return None;
+        };
         Some(Self {
             name,
             columns: cols,
@@ -175,7 +220,8 @@ impl<'a> Plan<'a> {
             } else {
                 None
             },
-            predicate: PreparedExpr::new(condition),
+            predicate,
+            ordering,
         })
     }
 
@@ -196,9 +242,12 @@ impl<'a> Plan<'a> {
             slots,
             width,
             predicate,
+            ordering,
             ..
         } = self;
-        let code = match SITES[width].get_or_init(|| compile(width)) {
+        let ordered = ordering.is_some();
+        let sites = if ordered { &ORDERED } else { &SITES };
+        let code = match sites[width].get_or_init(|| compile(width, ordered)) {
             Ok(code) => code,
             Err(error) => return Err(error.to_ora_string()),
         };
@@ -212,6 +261,7 @@ impl<'a> Plan<'a> {
             table,
             positions: &mut positions,
             predicate,
+            ordering,
             slots,
             position: 0,
             output: Vec::new(),
@@ -220,10 +270,12 @@ impl<'a> Plan<'a> {
         };
         code.run(&mut frame);
         if sqlmod::native::tracing() {
-            eprintln!(
-                "sql-native: resident bytes={} width={width}",
-                code.byte_count
-            );
+            let kind = if ordered {
+                "resident-order"
+            } else {
+                "resident"
+            };
+            eprintln!("sql-native: {kind} bytes={} width={width}", code.byte_count);
         }
         if let Some(error) = frame.error {
             return Err(error.to_ora_string());

@@ -327,3 +327,6 @@ Per-statement client calls would make each write a separate durable commit. A si
 
 ## M39g
 A fast hash probe can still return the entire table. Stock quantity counts repeatedly evaluated two comparisons through the scalar ABI for each of 1,000 candidates. Reuse the validated equality group and compare a dense projection in generated SSE2 code. Distinguish the individual operation timing from overall parallel throughput because a different worker can dominate the batch.
+
+## M39h
+Ordered requests bypassed the resident loop and repeatedly bound a full operator pipeline. Column slots and sort keys can be bound at the same time. Keep NULL placement and tie order in a single comparator. Preserve the previous stable sort for mixed values because pairwise numeric and textual coercion can disagree across three values.

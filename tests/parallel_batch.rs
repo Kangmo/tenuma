@@ -92,7 +92,7 @@ fn prebound_programs_read_current_rows_and_keep_private_parameters() {
     let expected = sql.map(|q| run_sql_with(q, &mut reference));
     let stmts = sql.map(parse);
     let batch = Batch::prepare(&mut store, &stmts, 2).unwrap();
-    assert_eq!(batch.prebound_statements(), 6);
+    assert_eq!(batch.prebound_statements(), 7);
     assert_eq!(batch.execute().unwrap(), expected);
 }
 

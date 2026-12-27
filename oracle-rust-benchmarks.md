@@ -349,3 +349,34 @@ including SQL parsing, output and process exit. Across 21 alternating
 pairs on CPU 2 the median fell from 8.04 ms to 2.24 ms (3.59×). Every
 reply matched. This isolated operator benefit did not translate into a
 similar gain for the full parallel workload.
+
+## Ordered resident projection, 2026-12-27
+
+All 251 ordered reads in the replay used a compiled resident projection
+with resolved sort columns. Numeric top-one queries use linear selection,
+keeping the first matching row in a tie. Mixed values use the SQL
+comparator and stable sort. The implementation still projects candidates
+before selecting the first row. The C reference maintains specialized
+order indexes.
+
+| Workers | SQL execution | SQL including preparation | Clang scan execution | Clang indexed execution | Clang indexed including setup |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 39,587 | 12,216 | 256,738 | 1,464,350 | 1,366,164 |
+| 2 | 52,261 | 15,873 | 368,475 | 1,262,347 | 1,195,679 |
+| 4 | 58,157 | 20,212 | 279,444 | 892,605 | 859,118 |
+
+These are median mixed operations/s over 11 verified alternating runs with
+the same timing and workload limits as above. The four-worker SQL batch
+reached 1.47× its one-worker execution rate. Including preparation, it
+reached 1.18× the sequential text control of 17,116 operations/s. Indexed C
+was 15.3× faster during four-worker execution and 42.5× faster with setup.
+The SQL preparation median was 19.31 ms compared with 10.32 ms for execution.
+Each total rate comes from the sum of timings within the same trial.
+
+In 21 separate alternating pairs against ad9150b, four-worker execution
+rose from 48,866 to 58,499 operations/s (+19.7%). The corresponding rates
+with preparation were 19,351 and 20,737 (+7.2%). On the allocation probe
+the 351 order-status and delivery SELECTs used 51,059 allocations, down
+from 90,900. Their allocated bytes fell from 8,790,910 to 4,144,870.
+All five analytical outputs and all nine final tables matched the frozen
+baseline.
