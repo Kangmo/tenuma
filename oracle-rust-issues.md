@@ -744,3 +744,19 @@ strings and use the current unmetered cost runner for borrowed output.
   exceeded f7352eb by 1.21% in 96 matched triples, with 83 wins.
   Both placements gained. Resolved yes for the performance loss.
   The exact cause of the earlier 0.93% shift remains uncertain.
+
+### I37 — Separate ORDERS time, M39ac2w
+
+- Run the prior and revised single-worker table replays on both
+  seeds and CPUs 2 and 44, rotating all eight table orders. The 500
+  ORDERS statements took 4.63% longer in the revised link (1/64 wins).
+  HISTORY also took 2.94% longer (13/64 wins, tracked in I36).
+- Cause unknown. ORDERS has no eligible grouped count predicate.
+  Check the primary buckets, latest-order probes, sorting and
+  update costs against both links and an unchanged control. Keep
+  byte-for-byte reply and final-table checks. Resolved no.
+- Repeat all executions at a common pathname and use two copies
+  of the baseline in six orders. Of 96 comparisons ORDERS improved
+  only once, with a median 4.68% slowdown versus a 1.62% absolute
+  difference between controls. Filename variation does not account
+  for this result. The responsible operation is still unknown.

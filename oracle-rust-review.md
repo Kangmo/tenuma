@@ -2449,3 +2449,29 @@ is atomic, thread-local barrier counts start at zero, and the main
 thread does not use the instrumented stock accessor after the start
 barrier. A future change to multiple independent runs per process
 would need to reset all fixture globals between executions.
+
+### M39ac2w — Native range counts before release
+
+- The binder accepts a numeric equality group and a finite numeric
+  range with the column on the left. It prepares two SSE2 tails
+  and a prefix site before timed execution. A missing code page still
+  routes to the general prepared native projection.
+- The shared integer proof preserves signed zero and rejects wide
+  integers before conversion. Accepted values and thresholds have
+  magnitude below 2^53. The origin is the first integer minus 128.
+  Subtracting it, adding one and converting nonnegative offsets
+  cannot overflow the signed or unsigned 64-bit bounds. The largest
+  permitted group has 131,072 rows, safely below u32 capacity.
+- The kernel truncates toward zero then adds one for t greater than
+  the truncated value on strict cuts, or greater than or equal for
+  inclusive cuts. This yields ceil(t) or floor(t)+1 for both signs.
+  The signed lower and unsigned upper clamps precede both loads.
+  Prefix 0 is empty. Prefix 256 is the total. Greater comparisons
+  subtract a valid prefix from that total. The return through eax
+  is zero-extended to i64. Only caller-saved registers are touched.
+- The existing key and measure guard protects the one projection
+  per index. Changing a key drops the index. Editing another cell,
+  appending or rolling back detaches the projection or changes the
+  table version. Scoped workers release their group before switching
+  tables. A missed build returns to an existing native path without
+  exposing another group's data.

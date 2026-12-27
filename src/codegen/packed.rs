@@ -1,5 +1,5 @@
-//! SSE2 count over an indexed group of finite numbers. Generate one
-//! loop per comparison, independent of the key and threshold bindings.
+//! Native prefix and SSE2 counts over indexed groups of finite numbers.
+//! Kernels depend on the comparison, independently of keys and thresholds.
 use super::{Code, Emitter};
 use crate::sql::{ast::Expr, RowCtx};
 use std::sync::OnceLock;
@@ -81,7 +81,25 @@ impl Filter {
             .as_ref()
     }
 
+    fn prefix_kernel(&self) -> Option<&'static Code> {
+        static SITES: [OnceLock<Option<Code>>; 8] = [const { OnceLock::new() }; 8];
+        SITES[self.comparison as usize]
+            .get_or_init(|| compile_prefix(self.comparison))
+            .as_ref()
+    }
+
+    pub fn prefix_count(&self, first: i64, counts: &[u32]) -> Option<i64> {
+        let last = counts.len().checked_sub(1)?;
+        let code = self.prefix_kernel()?;
+        // SAFETY: the SysV kernel clamps the derived slot into 0..=last
+        // before loading either u32. Both addresses are inside this slice.
+        type Prefix = unsafe extern "C" fn(*const u32, i64, usize, f64) -> i64;
+        let count: Prefix = unsafe { std::mem::transmute(code.entry()) };
+        Some(unsafe { count(counts.as_ptr(), first, last, self.threshold) })
+    }
+
     pub fn prepare(&self) {
+        let _ = self.prefix_kernel();
         // Earlier writes may change parity. A missing optional kernel
         // selects the already compiled scalar scan.
         for tail in 0..=1 {
@@ -101,6 +119,40 @@ impl Filter {
         let count: Count = unsafe { std::mem::transmute(code.entry()) };
         Some(unsafe { count(values.as_ptr(), values.len() - tail, self.threshold) })
     }
+}
+
+// counts[i] is the number of keys below first+i. The strict cut is
+// ceil(t), the inclusive cut is floor(t)+1. Compare to trunc(t) to
+// handle negative fractions without requiring SSE4.1 rounding.
+fn compile_prefix(comparison: Comparison) -> Option<Code> {
+    let mut code = Emitter {
+        bytes: Vec::new(),
+        constants: Vec::new(),
+        depth: 0,
+    };
+    let increment = match comparison {
+        Comparison::Less | Comparison::GreaterEqual => 0x97, // seta
+        Comparison::LessEqual | Comparison::Greater => 0x93, // setae
+    };
+    code.emit_all(&[0xf2, 0x48, 0x0f, 0x2c, 0xc0]); // cvttsd2si rax,xmm0
+    code.emit_all(&[0xf2, 0x48, 0x0f, 0x2a, 0xc8]); // cvtsi2sd xmm1,rax
+    code.emit_all(&[0x66, 0x0f, 0x2e, 0xc1]); // ucomisd xmm0,xmm1
+    code.emit_all(&[0x0f, increment, 0xc1]); // setcc cl
+    code.emit_all(&[0x0f, 0xb6, 0xc9]); // movzx ecx,cl
+    code.emit_all(&[0x48, 0x01, 0xc8]); // add rax,rcx
+    code.emit_all(&[0x31, 0xc9]); // xor ecx,ecx
+    code.emit_all(&[0x48, 0x29, 0xf0]); // sub rax,rsi (first)
+    code.emit_all(&[0x48, 0x0f, 0x48, 0xc1]); // cmovs rax,rcx
+    code.emit_all(&[0x48, 0x39, 0xd0]); // cmp rax,rdx (last)
+    code.emit_all(&[0x48, 0x0f, 0x47, 0xc2]); // cmova rax,rdx
+    code.emit_all(&[0x8b, 0x04, 0x87]); // mov eax,[rdi+rax*4]
+    if matches!(comparison, Comparison::Greater | Comparison::GreaterEqual) {
+        code.emit_all(&[0x8b, 0x0c, 0x97]); // mov ecx,[rdi+rdx*4]
+        code.emit_all(&[0x29, 0xc1]); // sub ecx,eax
+        code.emit_all(&[0x89, 0xc8]); // mov eax,ecx
+    }
+    code.emit(0xc3);
+    Code::publish(&code.bytes, Vec::new())
 }
 
 fn compile(comparison: Comparison, tail: bool) -> Option<Code> {
@@ -166,6 +218,67 @@ mod tests {
                         })
                         .count() as i64;
                     assert_eq!(filter.count(slice), (len >= 2).then_some(expected));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn prefix_kernel_clamps_signed_and_fractional_thresholds() {
+        let values = [-3., -3., -1., 0., 0., 2.];
+        let counts = [0, 2, 2, 3, 5, 5, 6];
+        let limit = (1_i64 << f64::MANTISSA_DIGITS) - 1;
+        for comparison in [
+            Comparison::Less,
+            Comparison::LessEqual,
+            Comparison::Greater,
+            Comparison::GreaterEqual,
+        ] {
+            for threshold in [
+                -(limit as f64),
+                -3.5,
+                -3.,
+                -2.5,
+                -1.,
+                -0.125,
+                -0.,
+                0.,
+                0.25,
+                1.,
+                2.,
+                2.01,
+                3.,
+                limit as f64,
+            ] {
+                let filter = Filter {
+                    group: 0,
+                    key: 0,
+                    measure: 1,
+                    threshold,
+                    comparison,
+                };
+                filter.prepare();
+                let expected = values
+                    .iter()
+                    .filter(|&&value| match comparison {
+                        Comparison::Less => value < threshold,
+                        Comparison::LessEqual => value <= threshold,
+                        Comparison::Greater => value > threshold,
+                        Comparison::GreaterEqual => value >= threshold,
+                    })
+                    .count() as i64;
+                assert_eq!(filter.prefix_count(-3, &counts), Some(expected));
+                assert_eq!(filter.prefix_count(-3, &[]), None);
+                for origin in [-limit, limit - 1] {
+                    let equal = threshold == origin as f64;
+                    let less = (origin as f64) < threshold;
+                    let hit = match comparison {
+                        Comparison::Less => less,
+                        Comparison::LessEqual => less || equal,
+                        Comparison::Greater => !less && !equal,
+                        Comparison::GreaterEqual => !less,
+                    };
+                    assert_eq!(filter.prefix_count(origin, &[0, 1]), Some(i64::from(hit)));
                 }
             }
         }

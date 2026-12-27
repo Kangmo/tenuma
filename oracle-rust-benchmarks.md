@@ -6066,3 +6066,131 @@ The complete execution measurements above include both phases.
 A separate SQL trace still showed 100 packed scans of 1,000 values
 on each seed. Any SQL adaptation must respect live table versions,
 arbitrary numeric thresholds and NULLs.
+
+## Native SQL range counts, 2026-12-28
+
+[Stock Level](tests/benchmark/tpcc/warehouse-sql.md#sql-19) used to
+scan 100,000 packed values in 100 generated SSE2 loops. Both traces
+now build one projection of the 1,000 post-update quantities and use
+100 native range lookups. With 1,000 doubles the former projection
+occupied 8,000 payload bytes. The new prefix table uses 1,028 bytes.
+The 256 integer bins are centered on the group's first value, without
+relying on the fixture's particular thresholds. Each bucket holds a
+count below a cutoff. The JIT derives the cutoff from the comparison,
+rounds for either sign, clips both endpoints, and subtracts from the
+total for upper ranges. The regular SSE2 and general native paths
+remain available for ineligible data.
+
+### Prepared Stock Level counts
+
+Run all writes and check the final tables before the measurement.
+Select the first N actual quantity counts, skipping the interleaved
+district probes. Prepare each batch on a single worker, time execution
+through reply generation including index construction, validate every
+result against the frozen reads, and verify final tables again.
+Use 5 warmups then rotate the batch lengths across 40 samples per
+process. Each paired comparison uses the process medians, alternating
+old and new releases across both seeds and CPUs 2 and 44 in six rounds.
+
+| Counts in batch | Prior µs | Current µs | Paired time change | Faster runs |
+|---:|---:|---:|---:|---:|
+| 1 | 21.839 | 20.773 | −4.76% | 24/24 |
+| 2 | 21.967 | 20.770 | −5.29% | 24/24 |
+| 8 | 23.470 | 21.561 | −8.26% | 24/24 |
+| 32 | 29.226 | 24.096 | −17.48% | 24/24 |
+| 100 | 44.698 | 30.739 | −31.27% | 24/24 |
+
+The first candidate reduced time by 27.76% for 100 counts but cost
+3.91% for one. Its general SELECT routine reserved 1,272 stack bytes
+and copied 1,028 bytes into the index. In the revised executable the
+main routine reserves 408 bytes and the separate packed routine 136.
+Neither routine calls memcpy. The integer bucket proof tests integer
+cells directly, avoiding conversion to and from double.
+
+### Complete warehouse comparison
+
+The baseline executable is unchanged from 27841ef. Both C controls
+come from 74ace02. Same frozen data, exact read and table checks,
+timing boundaries and Clang settings as the preceding comparison.
+SQL also checks exact reply bytes. All 720 runs matched. Times in ms
+are medians for preparing and executing the current SQL. CPU denotes
+the start of the mask. Changes are medians of the 15 paired execution
+rate ratios. Rates count complete fixture requests per second.
+
+| Seed | Workers | CPU | Prior SQL | Current SQL | Change | Wins | SQL prep | SQL exec | Scan C | Indexed C | C/SQL |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 277,000 | 277,646 | +0.29% | 9/15 | 22.845 | 2.161 | 228,021 | 1,357,257 | 4.89× |
+| A | 1 | 44 | 278,866 | 281,251 | +0.42% | 10/15 | 22.633 | 2.133 | 226,945 | 1,372,721 | 4.88× |
+| A | 2 | 2 | 376,161 | 376,251 | -0.85% | 5/15 | 16.656 | 1.595 | 336,041 | 1,096,111 | 2.91× |
+| A | 2 | 44 | 379,518 | 376,324 | -0.62% | 4/15 | 16.423 | 1.594 | 317,204 | 1,073,149 | 2.85× |
+| A | 4 | 2 | 587,291 | 585,042 | +1.09% | 8/15 | 12.231 | 1.026 | 274,416 | 731,285 | 1.25× |
+| A | 4 | 44 | 684,946 | 681,579 | +1.36% | 8/15 | 11.542 | 0.880 | 321,618 | 1,010,016 | 1.48× |
+| B | 1 | 2 | 278,071 | 278,820 | +0.53% | 10/15 | 22.766 | 2.152 | 226,334 | 1,380,027 | 4.95× |
+| B | 1 | 44 | 278,920 | 280,723 | +0.71% | 13/15 | 22.656 | 2.137 | 230,557 | 1,371,463 | 4.89× |
+| B | 2 | 2 | 372,722 | 373,935 | +0.03% | 8/15 | 16.635 | 1.605 | 349,487 | 1,126,016 | 3.01× |
+| B | 2 | 44 | 377,734 | 375,451 | -0.76% | 4/15 | 16.413 | 1.598 | 311,105 | 1,104,846 | 2.94× |
+| B | 4 | 2 | 586,308 | 589,111 | +0.35% | 8/15 | 12.200 | 1.018 | 278,345 | 719,770 | 1.22× |
+| B | 4 | 44 | 681,493 | 669,688 | -1.54% | 5/15 | 11.530 | 0.896 | 336,300 | 983,041 | 1.47× |
+
+The paired median changed by +0.06% overall, with 92/180 wins.
+For a second control, rotate two byte-identical copies of the prior
+SQL release and one revised copy in all six orders twice per cell.
+Across 432 more executions, the median gain against the mean of
+the controls was +1.42%, +0.52% and −0.10% at 1, 2 and 4 workers.
+The two identical copies differed by a median absolute 2.55%, 1.51%
+and 3.75% respectively. There is no demonstrated overall speedup.
+
+To isolate the table groups, rotate the order of all eight groups,
+retaining the actual statements within each group and restoring the
+original reply order for verification. Alternate prior and current
+releases at one worker, two seeds and CPUs 2 and 44. Each row uses
+64 pairs. The changes below use paired time ratios.
+
+| Table | Prior µs | Current µs | Time change | Faster |
+|---|---:|---:|---:|---:|
+| STOCK | 532.79 | 510.75 | -4.14% | 64/64 |
+| ITEM | 332.48 | 321.01 | -3.16% | 56/64 |
+| ORDERS | 356.16 | 372.95 | +4.63% | 1/64 |
+| DISTRICT | 88.94 | 88.83 | -0.35% | 35/64 |
+| ORDER_LINE | 403.31 | 401.70 | -0.08% | 32/64 |
+| CUSTOMER | 205.26 | 203.23 | -0.59% | 38/64 |
+| HISTORY | 23.06 | 23.85 | +2.94% | 13/64 |
+| WAREHOUSE | 79.06 | 74.10 | -5.88% | 55/64 |
+
+Only STOCK has these count queries. It also includes 1,000 lookup
+and 1,000 update statements in each trace. ORDERS and HISTORY
+slowed in this comparison. Track them under I37 and I36. A group
+may use the shared integer bucket proof without using the new count
+kernel. Link placement and scheduling also affect these measurements.
+
+### Range-count correctness and recovery
+
+Checked 1,200 independent Decimal-based counts on each of the debug
+and release binaries. Inputs included groups of 511, 512 and 513 rows,
+deltas just outside the bins, negative and fractional values, NULLs,
+a second measure, both predicate orders and keys around 2^53. Each run
+used 572 prefix lookups and 220 packed scans. Other cases used the
+general native query path. The integration test additionally exercises
+append, replacement, group change, savepoint rollback and NULL fallback.
+
+On a 1,024-row table in a single Docker member pinned to node 0, a
+committed edit left 767 matching rows. A second writer edit yielded 766
+inside the open transaction. Another session still read 767. Killed
+the member with SIGKILL while the writer stayed connected and verified
+exit code 137. The restarted member returned 767 at generation 4 and
+rebuilt the prefix index. All five count probes used generated lookups.
+
+The allocation probe recorded 6,972 fewer bytes per execution for
+both seeds, with one and four workers. The number of allocations did
+not change. One worker still made 24 munmap calls per trace. Four
+workers made 89 system calls per trace including thread startup
+and teardown. The isolated 1,024-row count, projection, full and
+point update controls showed no system calls in their row loops.
+The local analytical smoke run completed without engine errors.
+
+The same-path control rotated two identical old executables and the
+new executable in all six orders over both seeds, masks and table
+offsets. The 288 verified replays confirmed STOCK at −4.51% time
+(96/96 wins) and ORDERS at +4.68% (1/96 wins). The median absolute
+difference between controls was 1.20% and 1.62%, respectively.
+HISTORY took 2.04% longer with a control difference of 2.79%.

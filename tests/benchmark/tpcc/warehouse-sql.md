@@ -2,7 +2,7 @@
 
 Each of the two frozen traces contains 600 requests. Trace A executes 4,851 SQL statements and trace B executes 4,852. The additional statement in B reads the lines of a matching order. This is a local TPC-C-style workload. The SQL below shows the first occurrence of each shape in trace A, with its actual literals. The examples include writes and come from different requests. Use the full trace for replay.
 
-The current sorting work covers **12, 13 and 14**. The separate smaller-reply test omits only the first selected column in those three statements. The timed Clang comparison keeps all output columns.
+The latest range-count optimization covers **[SQL 19](#sql-19)**. The earlier sorting work covers **12, 13 and 14**. The separate smaller-reply test omits only the first selected column in those three statements. The timed Clang comparison keeps all output columns.
 
 | # | Operation | SQL | Trace A | Trace B |
 |---:|---|---|---:|---:|
@@ -225,7 +225,12 @@ WHERE d_id = 6 AND d_w_id = 1;
 
 ### SQL 19
 
-Count low-stock items.
+Count low-stock items. Both traces issue 100 of these counts after the
+last stock update. The prepared SQL kernel uses cumulative counts for
+compact integer groups. It discards the index on a write. The indexed
+Clang control builds its counts after the New Order barrier. The scan
+control still reads all quantities. See the [prepared timing and full
+warehouse results](../../../oracle-rust-benchmarks.md#native-sql-range-counts-2026-12-28).
 
 ```sql
 SELECT COUNT(*) AS low_stock_count

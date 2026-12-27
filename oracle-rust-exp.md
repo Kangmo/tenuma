@@ -1161,3 +1161,16 @@ suppressed and prove rejection with an actual 64 KiB slot.
   full launch-to-join interval against the old executable. SQL can
   write a quantity between arbitrary counts, so the fixture's fixed
   phase boundary cannot serve as a database invalidation rule.
+
+### M39ac2w — Count-only work reached the general SELECT frame
+
+The first prefix implementation improved the 100-count probe but
+slowed one count and the complete fixture. Inspecting the linked
+Plan::run showed the stack frame had grown from 424 to 1,272 bytes.
+The optimizer had inlined the histogram builder and copied the
+finished array from the stack to the heap. Keep the packed path out
+of line, increment the final allocation directly and use the exact
+integer cell without floating conversion. Recheck every comparison
+at both numeric extremes. The 100-count time saving grew to 31.27%,
+and the one-count slowdown disappeared. Check each query group and
+the entire mixed workload before claiming an engine speedup.

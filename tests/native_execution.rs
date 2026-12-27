@@ -524,3 +524,42 @@ fn bound_insert_slots_preserve_defaults_and_shared_target_constraints() {
          5.000000000000000 | 41.000000000000000"
     ), "{out}");
 }
+
+#[test]
+fn native_prefix_counts_follow_edits_and_rollback() {
+    let rows = (0..1024)
+        .map(|i| format!("({i},7,{})", i % 16 - 8))
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut sql = format!(
+        "create table bins(id number,branch number,qty number)\ninsert into bins values {rows}\n"
+    );
+    let low = "select count(*) as low from bins where branch=7 and qty";
+    for predicate in [
+        "<4", "<=4", ">4.5", ">=4.5", "<0.25", "<=0.25", ">=1000", "<1000",
+    ] {
+        sql.push_str(&format!("{low}{predicate}\n"));
+    }
+    sql.push_str(&format!(
+        "savepoint edit\nupdate bins set qty=4.5 where id=0\n{low}<4\n\
+         rollback to edit\n{low}<4\ninsert into bins values (1024,7,2)\n{low}<4\n\
+         update bins set branch=8 where id=1\n{low}<4\n\
+         insert into bins values (1025,7,null)\n{low}<4\n"
+    ));
+    let (out, trace) = execute(&sql);
+    assert!(!out.contains("ORA-"), "{out}");
+    let counts = out
+        .split("LOW\n")
+        .skip(1)
+        .map(|s| s.lines().next().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        counts,
+        [
+            "768", "832", "192", "192", "576", "576", "0", "1024", "767", "768", "769", "768",
+            "768"
+        ]
+    );
+    assert_eq!(trace.matches("sql-native: packed-count").count(), 12);
+    assert_eq!(trace.matches("path=prefix").count(), 11, "{trace}");
+}

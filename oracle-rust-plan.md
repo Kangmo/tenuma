@@ -2132,3 +2132,39 @@ results and times query receipt through consumption and ACK.
   seed justify an adaptive range-count index in SQL. Preserve the
   native-only path, invalidation and arbitrary SQL numeric values.
   Remaining UPDATE copies and general production gates stay open.
+
+### M39ac2w — Native counts on compact integral groups
+
+- EXISTS / HAVE. Reviewed owner requirements, packed SSE2 filters,
+  numeric-key precision, bucket integer proofs, index invalidation,
+  the native emitter, current tests and C counts. Both seeds make
+  100 packed scans over 1,000 rows. The post-order quantities span
+  23–100 and 20–100. A live 1,024-row signed test made 12 packed
+  scans and one general native count after adding a NULL.
+- COMPOSITION / HAVE. Extend the one version-local projection per key
+  and measure. For groups of at least twice the 256-bin capacity,
+  try a cumulative index centered on the first exact integer. Keep
+  its size fixed. Preserve the SSE2 representation for wider and
+  fractional groups and scalar native handling of NULL or wide keys.
+  Reuse bucket proofs, invalidation, preparation and JIT publication.
+- NEW / HAVE. Generate an x86-64 lookup for each comparison. Derive
+  the integral cut from a finite threshold, clamp both ends before
+  reading and complement for greater predicates. Prepare both paths
+  because data may change. Test all fractional signs, exact limits,
+  duplicates, invalidation on edits, key changes, appends and rollback.
+  Inspect one-use cost and compare both traces before adoption.
+- COMPOSITION / HAVE. The initial release regressed despite the focused
+  count gain. Recheck the assembly after isolating the count builder,
+  using the final prefix allocation directly and passing eligible
+  integer cells through the existing bucket ID proof without a cast.
+  Repeat the one-use and complete workload controls.
+- EXISTS / HAVE. Verified generated counts in both normal and
+  strict prepared execution, 273 debug and release tests each,
+  2,400 independent counts and cold recovery while the writer
+  retained an uncommitted version. Both seeds match on every reply
+  and table. Four-worker throughput remains below indexed C.
+- COMPOSITION / GAP. Isolate costs for the 500 ORDERS statements
+  and 100 HISTORY inserts. Separate key build, ordering proof,
+  mutation and reply formatting before changing another hot path.
+  The remaining UPDATE copies, physical multi-node tests and
+  compatibility gaps still preclude a production-readiness claim.

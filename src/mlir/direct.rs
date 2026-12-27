@@ -425,16 +425,11 @@ impl<'a> Plan<'a> {
         // Only capacity is reused. Positions belong to this statement's version.
         selected.clear();
         if let Some(filter) = &self.packed {
-            if let Some(values) = store.packed_values(self.name, filter) {
-                if let Some(count) = filter.count(values) {
-                    if sqlmod::native::tracing() {
-                        eprintln!("sql-native: packed-count rows={}", values.len());
-                    }
-                    output
-                        .count(self.columns, count)
-                        .map_err(|e| e.to_ora_string())?;
-                    return Ok(());
-                }
+            if let Some(count) = store.packed_count(self.name, filter) {
+                output
+                    .count(self.columns, count)
+                    .map_err(|e| e.to_ora_string())?;
+                return Ok(());
             }
         }
         let width = self.width;

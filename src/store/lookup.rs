@@ -4,6 +4,8 @@ use super::{positions, Db, Hits, Positions, Replacement, Store, Undo};
 use crate::sql::ast::{Expr, Table, Value};
 mod buckets;
 mod grid;
+mod packed;
+use packed::Packed;
 use crate::sql::RowCtx;
 use grid::Grid;
 #[cfg(test)]
@@ -30,12 +32,6 @@ pub(crate) struct Lookups {
     // Strict batch workers own one table group at a time. All changes
     // pass through replace_rows or append_rows before its next probe.
     single_table: bool,
-}
-
-struct Packed {
-    key: u64,
-    measure: usize,
-    values: Vec<f64>,
 }
 
 struct Index {
@@ -380,15 +376,14 @@ impl Store {
             .is_some_and(|table| self.lookups.distinct_numeric_column(table, column))
     }
 
-    pub(crate) fn packed_values(
+    // Keep projection construction and count dispatch out of the
+    // main SELECT loop, which also serves point reads and ordered scans.
+    #[inline(never)]
+    pub(crate) fn packed_count(
         &mut self,
         name: &str,
         filter: &crate::codegen::packed::Filter,
-    ) -> Option<&[f64]> {
-        // Keep one contiguous projection per index. Smaller buckets already
-        // have cheap point probes. Bound extra storage to 1 MiB per index.
-        const MIN_GROUP: usize = 32;
-        const MAX_GROUP: usize = (1024 * 1024) / size_of::<f64>();
+    ) -> Option<i64> {
         let table = self.db.version(name)?;
         let index = self.lookups.lookup_index(table, filter.group, None)?;
         let key = filter.key;
@@ -399,20 +394,9 @@ impl Store {
             .is_some_and(|p| p.key == key && p.measure == measure)
         {
             let positions = index.buckets.get(key)?;
-            if !(MIN_GROUP..=MAX_GROUP).contains(&positions.len()) {
-                return None;
-            }
-            let mut values = Vec::with_capacity(positions.len());
-            for &i in positions {
-                values.push(f64::from_bits(table.rows[i].get(measure)?.narrow_key()?));
-            }
-            index.packed = Some(Packed {
-                key,
-                measure,
-                values,
-            });
+            index.packed = Some(Packed::build(table, positions, filter)?);
         }
-        Some(&index.packed.as_ref()?.values)
+        index.packed.as_ref()?.count(filter)
     }
 
     pub(crate) fn append_rows(&mut self, name: &str, rows: Vec<Vec<Value>>) {

@@ -38,8 +38,12 @@ fn integer(key: u64) -> Option<i64> {
     (number.abs() < EXACT_LIMIT && whole as f64 == number).then_some(whole)
 }
 
-fn id(row: &[Value], column: usize) -> Option<i64> {
-    integer(row.get(column)?.numeric_key()?)
+pub(super) fn id(row: &[Value], column: usize) -> Option<i64> {
+    let value = row.get(column)?;
+    if let Value::Int(n) = value {
+        return (!value.is_wide_integer()).then_some(*n);
+    }
+    integer(value.numeric_key()?)
 }
 
 fn extend_map(map: &mut Map, rows: &[Vec<Value>], start: usize, column: usize) -> Option<()> {
