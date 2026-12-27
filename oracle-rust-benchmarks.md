@@ -542,3 +542,34 @@ do not establish a repeatable throughput improvement. The C gap remains
 large. A separate service run on each seed checked every reply byte
 against the earlier binary, killed the writer and compared all restored
 tables with the earlier output.
+
+## M39m — unchanged numeric primary keys
+
+An UPDATE now binds key lists once and checks whether a current resident
+index proves an unassigned single-column key distinct. Nullable data with
+actual NULLs, nonnumeric values, rounded collisions, assigned keys and
+composite keys retain the comparison path. A cold update can build an index
+even when residual predicates eventually reject all candidates.
+
+Five untraced samples per warmed case on CPU 2. Median µs per SQL statement,
+including staging, validation and publication in the volatile store.
+
+| Rows | Change all payloads before | After | Change one by key before | After |
+|---:|---:|---:|---:|---:|
+| 64 | 99.67 | 15.17 | 2.18 | 1.94 |
+| 256 | 1,378.63 | 56.11 | 3.11 | 1.90 |
+| 1,024 | 21,451.29 | 219.35 | 6.91 | 1.89 |
+
+At 1,024 rows the primary-key case made 2,083 allocations (previously
+4,129), two more than the table without a key. A separate test committed
+all 1,024 updates, rolled back a second transaction after a duplicate,
+killed the writer with another update pending and checked every recovered
+row plus the committed generation.
+
+The earlier Clang comparison was repeated with the same trace files and
+15 alternating rounds. Four-worker execution rates on seeds A and B were
+67,724 and 68,099 mixed operations/s, previously 67,339 and 68,495.
+Including preparation they were 26,726 and 27,205. The corresponding
+indexed C execution rates were 955,235 and 910,238. The key optimization
+has little effect on this schema because the larger mutable tables have
+no declared primary key. No generalized speedup is inferred.

@@ -15,6 +15,7 @@ struct Frame<'a, 'b> {
     columns: &'b [String],
     rows: &'b [Vec<Expr>],
     assignments: Vec<(usize, PreparedExpr)>,
+    keys: Vec<Vec<usize>>,
     inserted: Vec<Vec<Value>>,
     changed: HashMap<usize, Vec<Value>>,
     deleted: Vec<usize>,
@@ -63,7 +64,7 @@ fn compile(kind: Kind) -> Result<MachineCode<Mutation>, PlException> {
             let row = RowCtx::new(&f.table.cols, &[], &[]);
             let full = build_insert_row(f.table, f.columns, &f.rows[f.index], &row);
             let existing = f.table.rows.iter().chain(&f.inserted);
-            validate_candidate(f.store, f.table, &full, existing, None)
+            validate_with_keys(f.store, f.table, &full, existing, None, &f.keys)
                 .map_err(|e| PlException::from_ora_message(&e))?;
             f.inserted.push(full);
             Ok(true)
@@ -81,8 +82,15 @@ fn compile(kind: Kind) -> Result<MachineCode<Mutation>, PlException> {
                 .iter()
                 .enumerate()
                 .map(|(i, v)| f.changed.get(&i).unwrap_or(v));
-            validate_candidate(f.store, f.table, &candidate, visible, Some(f.index))
-                .map_err(|e| PlException::from_ora_message(&e))?;
+            validate_with_keys(
+                f.store,
+                f.table,
+                &candidate,
+                visible,
+                Some(f.index),
+                &f.keys,
+            )
+            .map_err(|e| PlException::from_ora_message(&e))?;
             f.changed.insert(f.index, candidate);
             Ok(true)
         }),
@@ -110,6 +118,7 @@ impl<'a, 'b: 'a> Frame<'a, 'b> {
             columns: &[],
             rows: &[],
             assignments: Vec::new(),
+            keys: Vec::new(),
             inserted: Vec::new(),
             changed: HashMap::new(),
             deleted: Vec::new(),
@@ -147,6 +156,7 @@ pub(super) fn insert(
     let mut frame = Frame::new(store, table, &mut indices);
     frame.columns = columns;
     frame.rows = rows;
+    frame.keys = unique_keys(table);
     frame.inserted.reserve(rows.len());
     frame.execute(Kind::Insert)?;
     Ok(frame.inserted)
@@ -201,10 +211,26 @@ impl<'a> Update<'a> {
         let Some(target) = store.db.table(name) else {
             return format!("ORA-00942: table or view does not exist ({name})");
         };
+        let mut keys = unique_keys(target);
+        // The current version remains exclusively borrowed until publication.
+        // No staged row can change an unassigned key. All other constraints
+        // still see earlier staged updates and skip just the current row.
+        let target = if !keys.is_empty() && !hits.as_ref().is_some_and(Vec::is_empty) {
+            keys.retain(|key| match key.as_slice() {
+                [column] if !assignments.iter().any(|(slot, _)| slot == column) => {
+                    !store.distinct_numeric_column(name, *column)
+                }
+                _ => true,
+            });
+            store.db.table(name).expect("lookup retains the table")
+        } else {
+            target
+        };
         let mut positions = crate::store::positions(target.rows.len(), hits.as_deref());
         let mut frame = Frame::new(store, target, &mut positions);
         frame.predicate = predicate;
         frame.assignments = assignments;
+        frame.keys = keys;
         if let Err(e) = frame.execute(Kind::Update) {
             return e;
         }

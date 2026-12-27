@@ -52,3 +52,5 @@
 - M39k reviewed measurement lifetimes, allocator safety, normal replay isolation and syscall parsing. A missing update sample failed the completeness gate.
 - 52b81cd post-commit. Indexed measure and followed its callers through both sample boundaries and the allocator. Rechecked the staged mutation fixture, joined scopes and negative completeness test. No production meter.
 - M39l reviewed direct string output, numerical exactness and capacity bounds. Both seeds matched every byte of the previous replies and restored tables.
+- 3e3b131 post-commit. Indexed format_result and followed execute_select, Worker::compile, exec_stmt and Value::write_text. Confirmed empty, UTF-8, fixed decimal and NULL behavior in capture 31. No formatting overflow or recursion identified.
+- M39m reviewed candidate validation across all callers and index proof lifetime through staging, publication, import, rollback and restart. Cold validation may construct one extra index per eligible key.

@@ -268,3 +268,18 @@ seeds. Reject any change to emitted bytes.
 M39l EXISTS / HAVE. Exact fixed-precision output, one-buffer control,
 recovery and paired timing checks passed. Four-worker throughput gains
 remain inconclusive. M39m and M39n remain open.
+
+M39m. Reuse Store::lookup_index for an unchanged, single numeric UNIQUE
+or primary key. Exactly one numeric bucket per resident row proves there
+are no missing, NULL or duplicate keys. Rounded collisions can only refuse
+the proof. Snapshot invalidation uses the existing weak version handles.
+Keep ordinary validation for assigned keys, composite keys, small tables,
+missing or mixed values and duplicate data. Bind update key lists once
+per statement. Keep CHECK, NOT NULL and FK active. Verify the exact count
+of validation work and allocation scaling, stale version rejection, the
+same workload, commit recovery and CLI errors.
+
+M39m EXISTS / HAVE for unassigned singleton numeric keys proven distinct.
+GAP for other key shapes, validation of changed keys and cold index costs.
+M39n remains open for 200 typed assignment publications during execution
+and 100 ordered filter publications at bind time. M40d and M40e remain open.

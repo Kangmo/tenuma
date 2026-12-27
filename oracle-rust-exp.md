@@ -349,3 +349,11 @@ plus growth for precision formatting. Write through fmt::Write directly
 and reserve one bounded estimate. Numeric equality alone would lose the
 sign of negative zero. Test exact float bit round trips and compare to
 the unoptimized standard formatter around the integer precision boundary.
+
+## M39m
+An unchanged numeric key triggered one complete duplicate scan per changed
+row. Bind the key sets once. A current index with exactly as many numeric
+buckets as rows proves uniqueness only for an unassigned column. A missing
+row, NULL, mixed value, rounded collision or old version must not supply
+that proof. Use raw files to compare CLI responses across restarts because
+shell command substitution removes trailing newlines.

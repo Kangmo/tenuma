@@ -810,3 +810,20 @@ fields only. No recursive Display call. The f64 conversion compares exact
 round-trip bits below the consecutive integer bound and leaves negative
 zero to the existing standard formatter. Formatting has no dependency on
 thread-local state. No changes to native compilation or publication.
+
+## M39m
+Reviewed INSERT, UPDATE, MERGE, multi-insert and UPDATE FROM calls to
+candidate validation. Key discovery preserves column, primary and composite
+ordering. Missing columns decline a whole key set as before. Staged updates
+always validate changed keys against the staged view, exclude the current
+row and still enforce NOT NULL, CHECK and FK. In the unchanged singleton
+case, finite numeric buckets are distinct and nonempty when their count
+equals row count. Equal numeric values cannot hash to separate buckets.
+Negative zero is normalized. Rounding can only introduce false collisions.
+An invalid or stale proof falls back to the full comparison.
+Lookup construction never changes table storage. Version handles are weak,
+so mutable access disconnects obsolete indexes. Payload replacement reuses
+only valid indexes. Rollback cannot use a proof from another version.
+No unsafe code was added. A cold proof may build an index even when the
+residual filter later rejects all candidates. This is a memory and startup
+tradeoff within the existing bounded index count.

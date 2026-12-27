@@ -122,6 +122,17 @@ impl Store {
         }
     }
 
+    /// Each row contributes at most one finite numeric key. Equality of
+    /// these counts therefore proves that every row has a distinct value.
+    /// Rounding collisions, NULLs and unsupported values refuse the proof.
+    pub(crate) fn distinct_numeric_column(&mut self, name: &str, column: usize) -> bool {
+        let Some(table) = self.db.version(name) else {
+            return false;
+        };
+        Self::lookup_index(&mut self.lookups, table, column)
+            .is_some_and(|index| index.buckets.len() == table.rows.len())
+    }
+
     pub(crate) fn packed_values(
         &mut self,
         name: &str,
@@ -218,6 +229,78 @@ impl Store {
 mod tests {
     use super::*;
     use crate::sql::run_sql_with;
+
+    #[test]
+    fn numeric_proof_rejects_incomplete_and_colliding_columns() {
+        let mut store = Store::memory();
+        assert!(!store.distinct_numeric_column("T", 0));
+        run_sql_with("create table t (id int)", &mut store);
+        assert!(!store.distinct_numeric_column("T", 0));
+        store.db.table_mut("T").unwrap().rows =
+            (0..MIN_ROWS).map(|i| vec![Value::Int(i as i64)]).collect();
+        assert!(store.distinct_numeric_column("T", 0));
+        assert!(!store.distinct_numeric_column("T", 1));
+        for value in [
+            Value::Null,
+            Value::Float(-0.0),
+            Value::Float(f64::NAN),
+            Value::Float(f64::INFINITY),
+            Value::Text("other".into()),
+            Value::Int(0),
+        ] {
+            store.db.table_mut("T").unwrap().rows[1][0] = value;
+            assert!(!store.distinct_numeric_column("T", 0));
+        }
+        let rows = &mut store.db.table_mut("T").unwrap().rows;
+        rows[0][0] = Value::Int(1 << 53);
+        rows[1][0] = Value::Int((1 << 53) + 1);
+        assert!(!store.distinct_numeric_column("T", 0));
+    }
+
+    #[test]
+    fn payload_update_proves_keys_on_the_current_snapshot() {
+        let mut store = Store::memory();
+        run_sql_with(
+            "create table t (id int primary key, v int check(v>=0))",
+            &mut store,
+        );
+        let rows = (0..MIN_ROWS)
+            .map(|i| format!("({i},0)"))
+            .collect::<Vec<_>>()
+            .join(",");
+        run_sql_with(&format!("insert into t values {rows}"), &mut store);
+        let update = "update t set v=v+1 where v>=0";
+        assert_eq!(
+            run_sql_with(update, &mut store),
+            format!("{MIN_ROWS} rows updated")
+        );
+        assert!(
+            store
+                .lookups
+                .0
+                .iter()
+                .any(|index| { index.column == 0 && index.buckets.len() == MIN_ROWS }),
+            "missing resident key proof"
+        );
+
+        for (sql, error) in [
+            ("update t set id=2 where id=1", "ORA-00001"),
+            ("update t set id=null", "ORA-01400"),
+            ("update t set v=-1", "ORA-02290"),
+        ] {
+            assert!(run_sql_with(sql, &mut store).starts_with(error), "{sql}");
+        }
+        // Simulate a duplicate imported from an earlier snapshot. It must
+        // invalidate the previous proof even if no key is being assigned.
+        store.begin();
+        store.db.table_mut("T").unwrap().rows[1][0] = Value::Int(0);
+        assert!(run_sql_with(update, &mut store).starts_with("ORA-00001"));
+        store.rollback().unwrap();
+        assert_eq!(
+            run_sql_with(update, &mut store),
+            format!("{MIN_ROWS} rows updated")
+        );
+    }
 
     #[test]
     fn probe_reuses_positions_for_payload_updates_and_appends() {

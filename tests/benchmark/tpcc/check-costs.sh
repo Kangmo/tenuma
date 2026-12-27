@@ -54,3 +54,20 @@ awk '
         exit 1
     }
 }' "${1:?expected profile log}"
+
+# Updating payloads with an unchanged numeric key must not construct two
+# extra key vectors per row. Allow fixed statement and lookup overhead.
+awk '
+/^COST phase=update_(all|key) .*meter=on/ {
+    for (i=2; i<=NF; ++i) {
+        split($i, field, "=")
+        values[field[1]] = field[2]
+    }
+    size = values["size"]
+    requests = values["alloc"]/values["reps"]
+    if (values["phase"] == "update_all") base[size] = requests
+    else if (requests > base[size] + 8) {
+        print "per-row key allocation", $0
+        exit 1
+    }
+}' "${1:?expected profile log}"

@@ -156,3 +156,29 @@ fn membership_and_fused_expressions_preserve_sql_semantics() {
     let out = run_sql_with("select sum(seq.nextval), sum(seq.nextval) from t", &mut db);
     assert!(out.contains("36 | 45"), "{out}");
 }
+
+#[test]
+fn unchanged_primary_key_does_not_exempt_other_constraints() {
+    let mut db = Store::memory();
+    let ddl =
+        "create table t(id number, a number, b number, primary key(id), unique(a,b), check(b>0))";
+    assert!(!run_sql_with(ddl, &mut db).starts_with("ORA-"));
+    let data = (0..80)
+        .map(|i| format!("({i},1,{})", i + 1))
+        .collect::<Vec<_>>()
+        .join(",");
+    let insert = format!("insert into t values {data}");
+    assert_eq!(run_sql_with(&insert, &mut db), "80 rows inserted");
+    let original = run_sql_with("select * from t", &mut db);
+    for (sql, error) in [
+        ("update t set b=1 where id=2", "ORA-00001"),
+        ("update t set id=100 where id>75", "ORA-00001"),
+        ("update t set b=0 where id=2", "ORA-02290"),
+        ("update t set id=null where id=2", "ORA-01400"),
+        ("insert into t values(80,2,3),(80,2,4)", "ORA-00001"),
+    ] {
+        assert!(run_sql_with(sql, &mut db).starts_with(error), "{sql}");
+        assert_eq!(run_sql_with("select * from t", &mut db), original);
+    }
+    assert_eq!(run_sql_with("update t set a=2", &mut db), "80 rows updated");
+}

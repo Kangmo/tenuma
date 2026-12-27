@@ -527,3 +527,51 @@ fn malformed_literals_abort_open_transactions_before_publication() {
     session.count(1);
     session.check("select * from t", "1000.000000000000000 | 서울");
 }
+
+#[test]
+fn payload_update_checks_changed_keys_and_recovers_only_committed_rows() {
+    let dir = Cluster::new("resident-keys");
+    let mut primary = dir.start("0");
+    let mut client = dir.primary("0", &mut primary);
+    let input = (1..=1024)
+        .map(|id| format!("({id},0)"))
+        .collect::<Vec<_>>()
+        .join(",");
+    client.check("begin", "Begin");
+    client.check(
+        "create table t(id number primary key, qty number)",
+        "created",
+    );
+    client.check(
+        &format!("insert into t values {input}"),
+        "1024 rows inserted",
+    );
+    client.check("commit", "Commit");
+    let update = "update t set qty=qty+1 where qty>=0";
+    client.check("begin", "Begin");
+    client.check(update, "1024 rows updated");
+    client.check("commit", "Commit");
+    let query = "select id,qty from t where id>0 order by id";
+    let committed = client.sql(query);
+    assert_eq!(committed.lines().count(), 1026);
+    for (index, line) in committed.lines().skip(2).enumerate() {
+        assert_eq!(
+            line,
+            format!("{}.000000000000000 | 1.000000000000000", index + 1)
+        );
+    }
+
+    client.check("begin", "Begin");
+    client.check(update, "1024 rows updated");
+    client.check("update t set id=2 where id=1", "ORA-00001");
+    client.check("rollback", "Rollback");
+    assert_eq!(client.sql(query), committed);
+    client.check("begin", "Begin");
+    client.check(update, "1024 rows updated");
+    drop(primary);
+
+    let mut restarted = dir.start("0");
+    let mut recovered = dir.primary("0", &mut restarted);
+    recovered.check("status", "generation=3");
+    assert_eq!(recovered.sql(query), committed);
+}

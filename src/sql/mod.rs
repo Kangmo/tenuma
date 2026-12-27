@@ -1106,12 +1106,40 @@ fn apply_defaults(table: &Table, row: &mut [Value], supplied: &[bool]) {
     }
 }
 
+fn unique_keys(table: &Table) -> Vec<Vec<usize>> {
+    let mut keys = Vec::new();
+    for (index, column) in table.cols.iter().enumerate() {
+        if column.unique || column.primary_key {
+            keys.push(vec![index]);
+        }
+    }
+    let constraints = &table.constraints;
+    let primary = (!constraints.primary_key.is_empty()).then_some(&constraints.primary_key);
+    for names in primary.into_iter().chain(&constraints.unique_sets) {
+        if let Some(indices) = names.iter().map(|name| col_index(table, name)).collect() {
+            keys.push(indices);
+        }
+    }
+    keys
+}
+
 /// Validate a candidate row against NOT NULL, UNIQUE/PK, CHECK and FK
 /// constraints. `existing` holds the rows the candidate is compared with
 /// (skip `skip` when validating an UPDATE of that row in place).
 fn validate_candidate<'a>(
     store: &Store, table: &Table, candidate: &[Value],
     existing: impl Iterator<Item = &'a Vec<Value>> + Clone, skip: Option<usize>,
+) -> Result<(), String> {
+    validate_with_keys(store, table, candidate, existing, skip, &unique_keys(table))
+}
+
+fn validate_with_keys<'a>(
+    store: &Store,
+    table: &Table,
+    candidate: &[Value],
+    existing: impl Iterator<Item = &'a Vec<Value>> + Clone,
+    skip: Option<usize>,
+    key_sets: &[Vec<usize>],
 ) -> Result<(), String> {
     let ctx = RowCtx::new(&table.cols, candidate, &[]);
     for (i, col) in table.cols.iter().enumerate() {
@@ -1120,20 +1148,7 @@ fn validate_candidate<'a>(
             return Err(format!("ORA-01400: cannot insert NULL into ({})", col.name));
         }
     }
-    // Uniqueness: column-level UNIQUE / PK and table-level key sets.
-    let mut key_sets: Vec<Vec<usize>> = Vec::new();
-    for (i, col) in table.cols.iter().enumerate() {
-        if col.unique || col.primary_key { key_sets.push(vec![i]); }
-    }
-    if !table.constraints.primary_key.is_empty() {
-        let idxs: Vec<usize> = table.constraints.primary_key.iter().filter_map(|n| col_index(table, n)).collect();
-        if idxs.len() == table.constraints.primary_key.len() { key_sets.push(idxs); }
-    }
-    for set in &table.constraints.unique_sets {
-        let idxs: Vec<usize> = set.iter().filter_map(|n| col_index(table, n)).collect();
-        if idxs.len() == set.len() { key_sets.push(idxs); }
-    }
-    for idxs in &key_sets {
+    for idxs in key_sets {
         if idxs.iter().any(|&i| candidate.get(i).map(Value::is_null).unwrap_or(true)) { continue; } // NULLs never conflict
         for (ri, other) in existing.clone().enumerate() {
             if Some(ri) == skip { continue; }
@@ -1143,9 +1158,8 @@ fn validate_candidate<'a>(
         }
     }
     // CHECK constraints: only an explicit FALSE rejects (UNKNOWN passes).
-    let mut checks: Vec<&Expr> = table.cols.iter().filter_map(|c| c.check.as_ref()).collect();
-    checks.extend(table.constraints.checks.iter());
-    for check in checks {
+    let checks = table.cols.iter().filter_map(|column| column.check.as_ref());
+    for check in checks.chain(&table.constraints.checks) {
         if matches!(eval(check, &ctx), Value::Bool(false)) {
             return Err("ORA-02290: check constraint violated".to_string());
         }
