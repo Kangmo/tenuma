@@ -1520,3 +1520,14 @@ and size checks cannot protect against malicious local file replacement.
 Reusing a base does not repair a damaged replica. The data and metadata
 are compared under the current schema. A future Table field or format
 change must revisit the append proof and version compatibility.
+
+After 773be03, reindexed both trees and checked the two-hop graphs
+for 34 entry points. Confirmed calls from serve, Engine::commit and
+copy_snapshot to publish, from refresh to Image::load and from both
+image paths to the existing pair operations. The graph incorrectly
+linked iterator map to Slot::map, len to index buckets and fs::read
+and fs::write to benchmark methods. Verified these edges by hand,
+including serde tuple and struct ordering and bincode size limits.
+Checked client shutdown, standby lock takeover, damaged components,
+independent backup lifetime and the power guest barrier. Capture 62
+confirms the live upgrade, recovery and byte checks. No further defect.
