@@ -2,7 +2,8 @@
 //! Arc::make_mut invalidates it even when there are no live readers.
 use super::{Db, Replacement, Store};
 use crate::sql::ast::{Expr, Table, Value};
-use std::collections::HashMap;
+mod buckets;
+use buckets::Buckets;
 use std::sync::{Arc, Weak};
 
 const MIN_ROWS: usize = 64;
@@ -21,7 +22,7 @@ struct Index {
     packed: Option<Packed>,
     version: Weak<Table>,
     column: usize,
-    buckets: HashMap<u64, Vec<usize>>,
+    buckets: Buckets,
 }
 
 impl Index {
@@ -34,19 +35,6 @@ impl Index {
         let before = &table.rows[position][self.column];
         (before.is_null() && after.is_null())
             || (before.numeric_key().is_some() && before.numeric_key() == after.numeric_key())
-    }
-
-    fn extend(&mut self, rows: &[Vec<Value>], start: usize) -> Option<()> {
-        for (offset, row) in rows.iter().enumerate() {
-            let value = row.get(self.column)?;
-            if !value.is_null() {
-                self.buckets
-                    .entry(value.numeric_key()?)
-                    .or_default()
-                    .push(start + offset);
-            }
-        }
-        Some(())
     }
 }
 
@@ -108,7 +96,7 @@ impl Lookups {
     pub(crate) fn probe(&mut self, table: &Arc<Table>, probe: Option<&Probe>) -> Option<&[usize]> {
         let Probe { column, key } = probe?;
         let index = self.lookup_index(table, *column)?;
-        Some(index.buckets.get(key).map_or(&[], Vec::as_slice))
+        Some(index.buckets.get(*key).unwrap_or_default())
     }
 
     fn lookup_index(&mut self, table: &Arc<Table>, column: usize) -> Option<&mut Index> {
@@ -124,13 +112,12 @@ impl Lookups {
         if let Some(pos) = position {
             Some(&mut indexes[pos])
         } else {
-            let mut new = Index {
+            let new = Index {
                 version,
                 packed: None,
                 column,
-                buckets: HashMap::new(),
+                buckets: Buckets::build(&table.rows, column)?,
             };
-            new.extend(&table.rows, 0)?;
             if indexes.len() == MAX_INDEXES {
                 indexes.remove(0);
             }
@@ -171,7 +158,7 @@ impl Store {
             .as_ref()
             .is_some_and(|p| p.key == key && p.measure == measure)
         {
-            let positions = index.buckets.get(&key)?;
+            let positions = index.buckets.get(key)?;
             if !(MIN_GROUP..=MAX_GROUP).contains(&positions.len()) {
                 return None;
             }
@@ -208,7 +195,10 @@ impl Store {
             }
             index.packed = None;
             index.version = Arc::downgrade(next);
-            index.extend(&next.rows[start..], start).is_some()
+            index
+                .buckets
+                .append(&next.rows, start, index.column)
+                .is_some()
         });
     }
 
@@ -342,13 +332,19 @@ mod tests {
             store.lookups.probe(table, Some(probe))
         }
         assert_eq!(lookup(&mut store, &probe), Some(&[17][..]));
-        let bucket = |store: &Store| store.lookups.0[0].buckets[&17f64.to_bits()].as_ptr();
-        let original = bucket(&store);
+        let bucket = |store: &mut Store| {
+            store.lookups.0[0]
+                .buckets
+                .get(17f64.to_bits())
+                .unwrap()
+                .as_ptr()
+        };
+        let original = bucket(&mut store);
         let hits = lookup(&mut store, &probe).unwrap();
         assert_eq!(hits.as_ptr(), original, "copied index hits");
         run_sql_with("update sample set v=10 where id=17", &mut store);
         assert_eq!(lookup(&mut store, &probe), Some(&[17][..]));
-        assert_eq!(bucket(&store), original);
+        assert_eq!(bucket(&mut store), original);
         run_sql_with("insert into sample values(17,19)", &mut store);
         assert_eq!(lookup(&mut store, &probe), Some(&[17, MIN_ROWS][..]));
         run_sql_with("update sample set id=99 where id=17", &mut store);

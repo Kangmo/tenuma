@@ -225,6 +225,13 @@ The compiler rejects joins, session-dependent expressions, foreign keys,
 CHECK constraints, defaults and other unproven dependencies before launch. The ordinary SQL entry points
 support the broader syntax.
 
+Numeric equality probes check the current rows before choosing a layout.
+Consecutive integer IDs use direct offsets. Repeated IDs in a compact
+range share one array of matching positions in table order. Sparse and
+fractional numeric keys use hash buckets. Unsupported mixtures use a
+scan. Index building remains part of execution, and each candidate still
+passes the generated SQL predicate.
+
 When no uniqueness comparison, CHECK or foreign key needs a complete
 candidate, UPDATE stages only assigned cells. Expressions read the original
 row and all matches validate before any replacement. The batch keeps

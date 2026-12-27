@@ -432,3 +432,21 @@ M40g EXISTS / HAVE for the five mounted-filesystem publication failures.
 M40h EXISTS / GAP. Verify abrupt device or host power loss on an isolated
 test target. Host failure, storage loss and independent fault domains are
 outside the existing same-host failover guarantee.
+
+M39u design. Inspect actual column values when building a versioned
+numeric index, inside the execution timer. For strictly consecutive exact
+integers keep the first key, length and a single borrowed position. For
+other exact integer keys spanning at most the row count, use a prefix
+sum over counts and one ordered array of row positions. Bound allocation
+by cardinality, preserve duplicate order, count only occupied keys and
+represent empty buckets exactly. Reject fractional and inexact IDs before
+offset arithmetic. Retain the existing numeric hash and scan paths.
+Continue a consecutive append cheaply. On layout change convert once to
+the ordinary appendable index. Reuse version invalidation, packed groups
+and generated residual predicates. Test control probes, footprint, gaps,
+precision, NULLs, mixed values, append, key changes, rollback and all
+existing prepared warehouse and durability controls.
+
+M39u EXISTS / HAVE. Both seeds matched the prepared and durable oracles.
+The lookup index used 14 allocation or growth requests versus 5,472 on
+the original A trace. M39v remains open for version changes and replies.

@@ -899,3 +899,53 @@ three sizes. Growth calls were 25 / 27 / 45. The matching traces recorded
 on one worker made 24 munmap and two brk calls. Four workers recorded
 214 calls including 104 futex and three clone3 entries. There were no
 executable publications inside either execution interval.
+
+## Numeric equality layouts, 2026-12-27
+
+The C reference verifies consecutive item and stock IDs and uses a row
+offset. The SQL index now verifies the entire column at its first lookup.
+An exact sequence needs one mutable hit slot. Other compact integer ranges
+use prefix sums and a shared array of row positions. Each bucket retains
+input order. Numeric keys outside these layouts still use a hash index.
+Grouped appends and broken progressions transition to growable buckets.
+
+Using the [fully prepared procedure](#fully-prepared-execution-2026-12-27),
+the new release beat d77c965 in 82 of 90 pairs. These are 15 rounds for
+each seed and worker count. Each comparison alternated execution order,
+used the same prior replay and optimized Clang binaries and checked every
+reply, observed read and final table. Both durable whole-batch recovery
+controls passed separately. The clock includes the layout check,
+construction, worker launch, undo, responses and join. It excludes parsing,
+binding and native compilation.
+
+| Seed | Workers | SQL prepare ms | SQL execute ms | Prepared SQL ops/s | C scan ops/s | Indexed C ops/s | Paired SQL change |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 24.076 | 5.501 | 109,078 | 222,684 | 1,194,306 | +13.17% |
+| A | 2 | 17.865 | 3.834 | 156,490 | 317,062 | 1,030,312 | +14.10% |
+| A | 4 | 13.282 | 2.365 | 253,738 | 272,356 | 706,931 | +22.80% |
+| B | 1 | 24.085 | 5.496 | 109,172 | 225,300 | 1,190,965 | +12.05% |
+| B | 2 | 17.702 | 3.729 | 160,902 | 336,988 | 1,036,076 | +14.53% |
+| B | 4 | 13.999 | 2.525 | 237,607 | 266,732 | 695,996 | +19.53% |
+
+Indexed C was 2.79× and 2.93× faster with four workers. C also specializes
+the latest and pending order indexes and writes typed results. SQL builds
+text replies and supports rollback. These are adapted mixed operations per
+second on one physical NUMA node, outside the replicated commit path.
+
+On A the four-worker execution used 10,980 allocation or growth requests,
+down 33.20% from 16,438. Requested bytes fell 28.94% from 2,485,374 to
+1,766,062. One worker used 11,354 requests, down from 16,812. The separate
+one-worker stack capture recorded six group offset buffers, six position
+buffers and two growths of the index list. Previously 5,414 position
+vector and 56 hash growth requests were needed in addition to the two
+list growths. UPDATE reply formatting (3,600 requests) and table version
+changes (1,800) remain visible in the disassembly.
+
+A fresh prepared batch of 16 point counts includes the first index build.
+At 64 / 256 / 1,024 rows, consecutive integer keys used 28 allocations
+at every size, down from 98 / 292 / 1,062. With four matches per key the
+corresponding counts were 30 at every size, down from 48 / 98 / 292.
+Every sample also grew a buffer once. The consecutive case requested
+3,201 bytes at all sizes. The grouped case required 3,849 / 5,769 /
+13,449 bytes. All six syscall traces had only two munmap calls each.
+Neither full warehouse execution trace published executable code.

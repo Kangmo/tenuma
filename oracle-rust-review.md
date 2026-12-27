@@ -972,3 +972,27 @@ values after promotion rule out partial publication. Another commit and
 cold start check recovery with the next set of inactive slots. A fault
 after rename can expose the new state without acknowledgement. No
 production fault hooks, protocol changes or global process controls.
+
+### M39u — compact numeric equality candidates
+
+Checked the bound probe through both native selection paths, mutations,
+distinct numeric proof and packed counts. Each lookup must still use the
+current table's weak identity. Signed zero is normalized by numeric_key.
+Only whole values strictly inside ±2^53 use offsets, so differences fit
+i64. All other values keep the ordinary hash collision and residual rules.
+A sparse range aborts before allocation. A grouped range spans no more
+than the input length. The last prefix entry remains the row count, each
+backward scatter consumes an existing count and the resulting adjacent
+starts delimit a stable slice. Empty intervals yield misses. Only occupied
+groups contribute to distinct counts. Negative offsets and out-of-range
+keys yield empty hits. The borrowed result keeps its single direct hit
+stable through use. No new unsafe code or unchecked indexing.
+
+Consecutive appended rows preserve the direct offset. Any interruption
+or grouped append converts once to growable buckets. Unsupported data
+discards the index and falls back to the scan. Key-changing replacements
+discard stale layouts, and payload changes clear packed projections.
+The allocation probes build the index during execute, check all replies
+and include result allocation. The differential test checks 32 layouts
+against full scans. Revisited bounded numeric precision, aliasing, sparse
+key allocation, rollback, mixed data and duplicate order.

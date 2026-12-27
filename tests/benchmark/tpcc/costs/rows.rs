@@ -73,6 +73,40 @@ fn prepared_projection(store: &mut Store, size: usize, phase: &str, suffix: &str
     assert!(replies.iter().all(|reply| reply == &expected));
 }
 
+// Include the first build against a fresh version. Both shapes have the
+// same number of statements and return one count per lookup.
+fn prepared_lookups(size: usize, repeats: usize, phase: &str) {
+    const STATEMENTS: usize = 16;
+    let mut store = fixture(size, false);
+    let distinct = size / repeats;
+    for (position, row) in store
+        .db
+        .table_mut("probe")
+        .unwrap()
+        .rows
+        .iter_mut()
+        .enumerate()
+    {
+        row[0] = Value::Int((position % distinct) as i64);
+    }
+    let statements: Vec<_> = (0..STATEMENTS)
+        .map(|i| {
+            parse(&format!(
+                "select count(*) from probe where id={}",
+                i * distinct / STATEMENTS
+            ))
+        })
+        .collect();
+    let plan = Batch::prepare_executable(&mut store, &statements, 1).unwrap();
+    let sample = Sample::start(phase, size, STATEMENTS);
+    let replies = plan.execute().unwrap();
+    sample.finish();
+    assert_eq!(
+        replies,
+        vec![format!("1 rows selected.\nCOUNT(*)\n{repeats}\n"); STATEMENTS]
+    );
+}
+
 fn prepared_updates(store: &mut Store, size: usize) {
     const STATEMENTS: usize = 16;
     let updates: Vec<_> = (0..STATEMENTS)
@@ -101,6 +135,8 @@ pub fn run() {
     sample.finish();
 
     for size in [64, 256, 1024] {
+        prepared_lookups(size, 1, "prepared_dense");
+        prepared_lookups(size, 4, "prepared_groups");
         let reps = 65536 / size;
         let mut store = fixture(size, false);
         for (phase, column) in [("count", "count(*)"), ("project", "qty"), ("text", "label")] {

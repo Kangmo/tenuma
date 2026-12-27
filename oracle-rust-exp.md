@@ -423,3 +423,12 @@ root directory sync failure stopped the writer with the new state already
 visible. Inspect the recovered business keys before retrying. An injected
 syscall number alone is weak evidence because helper calls are counted
 per thread. Check the syscall and actual target in the trace as well.
+
+M39u. Fresh point lookups allocated a position vector for each distinct
+ID, even if every row could be found by subtracting the first ID. Actual
+keys in other tables repeat in compact ranges. Check the complete
+version before using offsets, cap the range by the input length and keep
+the original hash path for other numeric domains. Stable reverse scatter
+after prefix sums preserves input order without a vector per key. Growing
+a compact group on every insert would require repeated array rebuilds.
+Switch to appendable hash buckets on the first such insertion.

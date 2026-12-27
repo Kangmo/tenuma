@@ -37,7 +37,7 @@ END {
         require_sample("batch-1",batch[i],"batch")
         require_sample("batch-4",batch[i],"batch")
     }
-    split("count project text format prepared_project prepared_first prepared_update update_none update_all update_one update_key", rows)
+    split("count project text format prepared_project prepared_first prepared_update prepared_dense prepared_groups update_none update_all update_one update_key", rows)
     for (i in rows)
         for (n=64; n<=1024; n*=4) require_sample("rows",rows[i],n)
 }' "${1:?expected profile log}"
@@ -115,6 +115,22 @@ awk '
     }
     if (values["alloc"] > 4 * values["reps"] || values["realloc"] > 4 * values["reps"]) {
         print "per-row allocation in prepared update", $0
+        failed = 1
+    }
+}
+END { if (failed) exit 1 }
+' "${1:?expected profile log}"
+
+# Cold prepared point counts may allocate result strings and bounded
+# index buffers, never one allocation per distinct exact integer key.
+awk '
+/^COST phase=prepared_(dense|groups) .*meter=on/ {
+    for (i=2; i<=NF; ++i) {
+        split($i, field, "=")
+        values[field[1]] = field[2]
+    }
+    if (values["alloc"] + values["realloc"] > 4 * values["reps"]) {
+        print "per-key allocation in prepared lookup", $0
         failed = 1
     }
 }
