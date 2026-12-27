@@ -1108,3 +1108,30 @@ numbers, infinities and NaNs. Large floats keep standard fixed precision.
 Each digits or suffix write still checks the remaining bytes independently
 and propagates failure. A partially rendered string stays local to render
 or Plan::reply and never reaches a successful transaction response.
+
+### M39aa — Two numeric equality keys
+
+Traced the SQL pipeline, direct Plan and native Update through Probe,
+RowCtx::slot and Lookups::probe. The binder processes the full conjunction
+before allowing row skipping. It keeps two distinct equalities, with
+both operand orders supported. Every retained position is checked by the
+original native predicate. A previously built single-column index can
+still supply candidates for a two-column probe. A paired index cannot
+satisfy a different second column, a single-key uniqueness proof or a
+packed measure request.
+
+For each row Grid::build checks both cells, normalizes exact i32
+coordinates and computes differences in i64. Area multiplication and
+the directory length are checked. A coordinate outside either interval
+cannot alias a neighbor. The scratch coordinates are dropped after
+construction. Direct layout requires each position to equal its dense
+slot. Grouped storage counts and scatters from an immutable input in
+reverse, preserving original order. No unsafe code was introduced.
+
+Traced detach and refresh through append_rows and replace_rows. A key
+change on either coordinate drops the index, including replacement of
+a full row. Other changes preserve the proof on the new version. An
+append rebuilds primary hash buckets once and discards the rectangle.
+Subsequent reads still check every conjunct. Unsupported primary data
+discards the index. Snapshots and batch aborts continue to use the table
+version and undo machinery. Weak handles do not retain the source rows.

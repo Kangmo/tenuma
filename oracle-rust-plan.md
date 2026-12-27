@@ -580,3 +580,27 @@ versions on the paired 1,024-row cases. I12 is resolved for these
 fixtures. M39aa EXISTS / GAP for the first ORDER_LINE lookup and
 surplus residual checks. I13 remains open for signed INSERT values
 during strict preparation. M40d2 remains open for query resource limits.
+
+### M39aa — Compact equality lookups on two columns
+
+COMPOSITION / PARTIAL. The hand-coded reference uses the district
+and order together. Bind the first two different numeric equalities
+in a pure conjunction via RowCtx. Keep the original residual predicate
+and share the existing grouped and direct layouts. Pack two checked
+i32 coordinates during one pass over live rows. Use zero-based offsets
+within the observed rectangle only if its checked area is at most
+twice the row count. Outside that range, or for unsupported values,
+use the existing single-column path. Preserve source order for duplicate
+pairs. Invalidate on either coordinate change. On first append convert
+the retained index to the growable primary buckets. Never use a pair
+to prove uniqueness of a single column or to pack a single-key count.
+Check dense and sparse pairs, malformed rows, overflow, stable ties,
+either side of equality, fallback, updates, snapshots, append and
+rollback. Compare identical fully prepared workloads, cost probes,
+container kills, publication faults and cold recovery.
+
+M39aa EXISTS / HAVE for dense pairs and fallback. Residual candidates
+fell by 90% for order lines and customer lookups. M39ab EXISTS / GAP
+for signed numeric constants in strict prepared INSERT (I13). M39ac
+EXISTS / GAP for cold index construction, temporary coordinate storage
+and reuse after append. M40d2 and production qualification remain open.

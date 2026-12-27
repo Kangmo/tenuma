@@ -511,3 +511,17 @@ The numeric RETURNING recovery check initially expected generation 2.
 The initial empty database is already generation 1. Check initial STATUS
 before counting DDL and DML commits. The rejected reply must leave the
 preceding generation unchanged after a cold restart.
+
+### M39aa — Coordinate bounds and paired profiling
+
+A repeated primary value sent all districts to the predicate. Dense
+pairs allow a single offset and preserve duplicate order. Check each
+coordinate before flattening. A primary key one past the upper endpoint
+could otherwise address the next district. Use widened subtraction and
+checked multiplication for a rectangle spanning the full i32 domain.
+Keep single-key proofs independent, even if every pair is unique.
+
+One initial cold-build trace took over 600 µs. The same binary ran near
+400 µs when the host load changed. Alternate both diagnostic binaries
+on a fixed CPU and separate the first build from subsequent calls.
+The predicate savings are substantial. The first build remains costly.

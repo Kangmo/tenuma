@@ -3,6 +3,9 @@
 use super::{Db, Replacement, Store};
 use crate::sql::ast::{Expr, Table, Value};
 mod buckets;
+mod grid;
+use crate::sql::RowCtx;
+use grid::Grid;
 #[cfg(test)]
 mod versions;
 use buckets::Buckets;
@@ -21,6 +24,7 @@ struct Packed {
 }
 
 struct Index {
+    grid: Option<Grid>,
     packed: Option<Packed>,
     version: Weak<Table>,
     column: usize,
@@ -29,38 +33,85 @@ struct Index {
 
 impl Index {
     fn preserves_key(&self, table: &Table, change: &Replacement) -> bool {
-        let (position, after) = match change {
-            Replacement::Row(row, values) => (*row, &values[self.column]),
-            Replacement::Cell { row, column, value } if *column == self.column => (*row, value),
-            Replacement::Cell { .. } => return true,
+        let same = |column: usize| {
+            let (position, after) = match change {
+                Replacement::Row(row, values) => (*row, values.get(column)),
+                Replacement::Cell {
+                    row,
+                    column: slot,
+                    value,
+                } if *slot == column => (*row, Some(value)),
+                Replacement::Cell { .. } => return true,
+            };
+            let (Some(before), Some(after)) = (table.rows[position].get(column), after) else {
+                return false;
+            };
+            (before.is_null() && after.is_null())
+                || (before.numeric_key().is_some() && before.numeric_key() == after.numeric_key())
         };
-        let before = &table.rows[position][self.column];
-        (before.is_null() && after.is_null())
-            || (before.numeric_key().is_some() && before.numeric_key() == after.numeric_key())
+        same(self.column) && self.grid.as_ref().is_none_or(|grid| same(grid.column))
+    }
+
+    fn append(&mut self, table: &Table, start: usize) -> Option<()> {
+        // Appended coordinates may exceed either bound. Promote once to
+        // primary buckets and let the native residual check both columns.
+        if self.grid.take().is_some() {
+            self.buckets = Buckets::hashed(&table.rows, self.column)?;
+            Some(())
+        } else {
+            self.buckets.append(&table.rows, start, self.column)
+        }
+    }
+
+    fn positions(&mut self, probe: &Probe) -> Option<&[usize]> {
+        if let Some(grid) = &self.grid {
+            let slot = grid.offset(probe.first.key, probe.second?.key)?;
+            self.buckets.get_offset(slot)
+        } else {
+            self.buckets.get(probe.first.key)
+        }
     }
 }
 
-// Only skip evaluations of pure conjunctions. ROWNUM and sequence calls
-// must not change meaning. The full residual predicate checks every hit.
-fn equality(expr: &Expr) -> Option<Option<(&str, u64)>> {
+#[derive(Clone, Copy)]
+struct Equality {
+    column: usize,
+    key: u64,
+}
+
+// Bind at most two distinct columns, but validate the whole conjunction.
+// Only a pure predicate may skip rows. Every hit still runs the residual.
+fn equalities(expr: &Expr, schema: &RowCtx, keys: &mut [Option<Equality>; 2]) -> Option<()> {
     match expr {
-        Expr::Bin { op, left, right } if op == "and" => Some(equality(left)?.or(equality(right)?)),
+        Expr::Bin { op, left, right } if op == "and" => {
+            equalities(left, schema, keys)?;
+            equalities(right, schema, keys)
+        }
         Expr::Bin { op, left, right }
             if matches!(op.as_str(), "=" | "<>" | "<" | ">" | "<=" | ">=") =>
         {
-            let (column, value) = match (&**left, &**right) {
+            let (name, value) = match (&**left, &**right) {
                 (Expr::Col(name), Expr::Lit(value)) | (Expr::Lit(value), Expr::Col(name)) => {
                     (name, value)
                 }
                 _ => return None,
             };
-            if column.eq_ignore_ascii_case("ROWNUM") {
+            if name.eq_ignore_ascii_case("ROWNUM") {
                 return None;
             }
             let key = value.numeric_key()?;
-            Some((op == "=").then_some((column.as_str(), key)))
+            if op == "=" && keys[1].is_none() {
+                let column = schema.slot(name)?;
+                let term = Equality { column, key };
+                match keys[0] {
+                    None => keys[0] = Some(term),
+                    Some(first) if first.column != column => keys[1] = Some(term),
+                    _ => {}
+                }
+            }
+            Some(())
         }
-        Expr::IsNull { expr, .. } if matches!(&**expr, Expr::Col(_)) => Some(None),
+        Expr::IsNull { expr, .. } if matches!(&**expr, Expr::Col(_)) => Some(()),
         _ => None,
     }
 }
@@ -76,19 +127,18 @@ impl Db {
 
 /// Bound against the schema only. The current version is resolved at execution.
 pub(crate) struct Probe {
-    column: usize,
-    key: u64,
+    first: Equality,
+    second: Option<Equality>,
 }
 
 impl Probe {
     pub(crate) fn bind(table: &Table, condition: &Expr) -> Option<Self> {
-        let (column, key) = equality(condition)??;
-        let bare = column.rsplit('.').next()?;
-        let column = table
-            .cols
-            .iter()
-            .position(|c| c.name.eq_ignore_ascii_case(bare))?;
-        Some(Self { column, key })
+        let mut keys = [None; 2];
+        equalities(condition, &RowCtx::new(&table.cols, &[], &[]), &mut keys)?;
+        Some(Self {
+            first: keys[0]?,
+            second: keys[1],
+        })
     }
 }
 
@@ -125,41 +175,52 @@ impl Lookups {
                 return true;
             }
             index.version = Arc::downgrade(table);
-            appended_from.is_none_or(|start| {
-                index
-                    .buckets
-                    .append(&table.rows, start, index.column)
-                    .is_some()
-            })
+            appended_from.is_none_or(|start| index.append(table, start).is_some())
         });
     }
 
     /// None requires a scan. An empty slice is a proven index miss.
     /// A borrow prevents eviction or mutation until the last position is read.
     pub(crate) fn probe(&mut self, table: &Arc<Table>, probe: Option<&Probe>) -> Option<&[usize]> {
-        let Probe { column, key } = probe?;
-        let index = self.lookup_index(table, *column)?;
-        Some(index.buckets.get(*key).unwrap_or_default())
+        let probe = probe?;
+        let second = probe.second.map(|term| term.column);
+        let index = self.lookup_index(table, probe.first.column, second)?;
+        Some(index.positions(probe).unwrap_or_default())
     }
 
-    fn lookup_index(&mut self, table: &Arc<Table>, column: usize) -> Option<&mut Index> {
+    fn lookup_index(
+        &mut self,
+        table: &Arc<Table>,
+        column: usize,
+        second: Option<usize>,
+    ) -> Option<&mut Index> {
         if table.rows.len() < MIN_ROWS {
             return None;
         }
         let version = Arc::downgrade(table);
         let indexes = &mut self.0;
         indexes.retain(|index| index.version.strong_count() != 0);
-        let position = indexes
-            .iter()
-            .position(|i| i.version.ptr_eq(&version) && i.column == column);
+        let position = indexes.iter().position(|i| {
+            i.version.ptr_eq(&version)
+                && i.column == column
+                && i.grid
+                    .as_ref()
+                    .is_none_or(|grid| Some(grid.column) == second)
+        });
         if let Some(pos) = position {
             Some(&mut indexes[pos])
         } else {
+            let (grid, buckets) =
+                match second.and_then(|other| Grid::build(&table.rows, column, other)) {
+                    Some((grid, buckets)) => (Some(grid), buckets),
+                    None => (None, Buckets::build(&table.rows, column)?),
+                };
             let new = Index {
+                grid,
                 version,
                 packed: None,
                 column,
-                buckets: Buckets::build(&table.rows, column)?,
+                buckets,
             };
             if indexes.len() == MAX_INDEXES {
                 indexes.remove(0);
@@ -179,7 +240,7 @@ impl Store {
             return false;
         };
         self.lookups
-            .lookup_index(table, column)
+            .lookup_index(table, column, None)
             .is_some_and(|index| index.buckets.len() == table.rows.len())
     }
 
@@ -193,7 +254,7 @@ impl Store {
         const MIN_GROUP: usize = 32;
         const MAX_GROUP: usize = (1024 * 1024) / size_of::<f64>();
         let table = self.db.version(name)?;
-        let index = self.lookups.lookup_index(table, filter.group)?;
+        let index = self.lookups.lookup_index(table, filter.group, None)?;
         let key = filter.key;
         let measure = filter.measure;
         if !index
@@ -378,3 +439,6 @@ mod tests {
         assert_eq!(lookup(&mut store, &probe), None);
     }
 }
+
+#[cfg(test)]
+mod pairs;

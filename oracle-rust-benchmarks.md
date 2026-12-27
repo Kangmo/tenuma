@@ -1264,3 +1264,100 @@ all replies, reads and nine final tables. On A the two medians were
 they were 266,049 and 281,364 with a paired change of +5.77%. Each seed
 improved in 14 of 15 pairs. Use these direct pairs for the cumulative
 change. Individual runs have different baselines and should not be added.
+
+## Dense two-column equality groups, 2026-12-27
+
+The indexed Clang reference locates customers by district and ID and
+order lines by order position. The SQL engine now uses the first two
+distinct numeric equalities when their observed coordinate ranges are
+compact. Every hit still runs the original predicate. SQL builds its
+index on first execution. The specialized C program prepares its indexes
+separately. SQL also constructs textual replies and maintains rollback
+state.
+
+A separate diagnostic alternated nine runs of each version per seed on
+CPU 2, timing each already prepared native call and its index construction
+before logging. Every read, SQL reply and final table had to match. The
+counts below are the candidates presented to native predicates.
+
+| Work per trace | A before | A after | B before | B after |
+|---|---:|---:|---:|---:|
+| ORDER_LINE reads | 2,545 | 255 | 2,600 | 260 |
+| ORDER_LINE updates | 5,000 | 500 | 5,000 | 500 |
+| CUSTOMER reads and updates | 3,000 | 300 | 3,000 | 300 |
+| ORDERS updates | 1,000 | 100 | 1,000 | 100 |
+| ORDERS by customer | 653 | 65 | 718 | 64 |
+
+The first ORDER_LINE index build took 408.12 and 405.45 µs before
+and 406.13 and 400.68 µs after. Construction remains expensive. The
+sum of the separate read and update medians outside construction fell
+from 587.19 to 256.40 µs on A and 590.82 to 261.91 µs on B. The paired
+diagnostic is more useful than the earlier unpaired cold samples of
+618 and 643 µs, which ran under different host load.
+
+The uninstrumented runs below repeat the same 600 mixed
+operations and include worker launch and join. Both Clang binaries
+are byte-identical to the earlier optimized C comparison. The prepared
+SQL timer starts after parsing, binding and compilation of every
+statement. Each row uses 15 alternating pairs with 5a77882. Replays
+verify all replies, reads and nine final tables outside the clock.
+The initial run used the established CPU masks 2, 2–3 and 2–5.
+
+| Seed | Workers | SQL prepare ms | SQL execute ms | Prepared SQL ops/s | C scan ops/s | Indexed C ops/s | Paired SQL change |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 29.569 | 4.917 | 122,022 | 194,374 | 958,399 | +18.89% |
+| A | 2 | 23.668 | 3.875 | 154,844 | 210,231 | 804,102 | +9.63% |
+| A | 4 | 17.283 | 3.086 | 194,445 | 247,625 | 697,575 | +9.23% |
+| B | 1 | 30.444 | 5.598 | 107,175 | 171,052 | 848,958 | +11.31% |
+| B | 2 | 20.462 | 3.488 | 172,017 | 241,224 | 835,409 | +24.13% |
+| B | 4 | 17.966 | 3.445 | 174,170 | 251,873 | 685,283 | -3.15% |
+
+The initial run won 70 of 90 SQL pairs. Its four-worker gain differed
+by seed in both size and sign. A later five-second mpstat sample
+observed 8–31% utilization on the original four logical CPUs, with
+additional sibling activity. This suggests variable load. It cannot establish
+the interference during any specific timed run.
+
+An independent allocation probe on A counted 6,754 allocation and
+growth requests on one worker and 6,779 on four. Each increased by
+four, with 201,448 and 201,608 additional requested bytes respectively.
+This includes temporary coordinate vectors and changed sizes of index
+directories. Requested bytes are cumulative and do not measure peak RSS.
+strace saw 26 and 192 calls during execution including worker management,
+with no executable publication.
+
+For a control, a second run interleaved the original CPU masks with
+44, 44–45 and 44–47. Those four cores share one L3 cache. Their group
+was chosen before timing by the lowest total sampled activity across
+all four cores and their SMT siblings. The original four cores cross
+an L3 boundary. Neither configuration reserves CPUs exclusively.
+Each mask, seed and worker count again has 15 alternating pairs.
+
+**Repeated original masks**
+
+| Seed | Workers | SQL prepare ms | SQL execute ms | Prepared SQL ops/s | C scan ops/s | Indexed C ops/s | Paired SQL change |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 24.222 | 4.096 | 146,486 | 216,806 | 1,200,951 | +14.13% |
+| A | 2 | 17.561 | 2.667 | 224,989 | 276,850 | 1,016,281 | +15.44% |
+| A | 4 | 13.407 | 1.778 | 337,411 | 251,517 | 757,736 | +19.67% |
+| B | 1 | 24.487 | 4.119 | 145,679 | 229,560 | 1,203,316 | +14.27% |
+| B | 2 | 17.591 | 2.673 | 224,467 | 300,447 | 1,068,085 | +15.27% |
+| B | 4 | 13.288 | 1.775 | 338,059 | 286,810 | 721,172 | +20.51% |
+
+**Single-cache masks**
+
+| Seed | Workers | SQL prepare ms | SQL execute ms | Prepared SQL ops/s | C scan ops/s | Indexed C ops/s | Paired SQL change |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 24.050 | 4.047 | 148,263 | 221,980 | 1,224,350 | +14.94% |
+| A | 2 | 17.342 | 2.646 | 226,746 | 258,664 | 1,042,318 | +15.80% |
+| A | 4 | 13.049 | 1.768 | 339,342 | 314,338 | 950,093 | +18.28% |
+| B | 1 | 24.062 | 4.054 | 147,993 | 223,453 | 1,210,075 | +15.20% |
+| B | 2 | 17.283 | 2.647 | 226,705 | 288,927 | 1,028,110 | +15.77% |
+| B | 4 | 12.724 | 1.754 | 342,016 | 291,162 | 886,101 | +19.92% |
+
+The original masks won 88 of 90 rerun pairs and the single-cache masks
+won 90 of 90. In this control, the four-worker gains were 18.28–20.51%.
+The initial mixed result remains relevant when the host is busy. The
+C results are also sensitive to placement. The measured four-worker
+rates are for volatile adapted traces and cannot establish published
+TPC-C throughput, replicated commit cost or physical NUMA scaling.

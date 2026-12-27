@@ -54,6 +54,10 @@ impl Buckets {
         if let Some(index) = Self::compact(rows, column) {
             return Some(index);
         }
+        Self::hashed(rows, column)
+    }
+
+    pub(super) fn hashed(rows: &[Vec<Value>], column: usize) -> Option<Self> {
         let mut map = Map::new();
         extend_map(&mut map, rows, 0, column)?;
         Some(Self::Hashed(map))
@@ -83,10 +87,21 @@ impl Buckets {
         }
 
         let span = (high - low) as usize + 1;
-        let mut starts = vec![0usize; span + 1];
+        Self::grouped(low, span, rows.len(), |i| {
+            Some((id(&rows[i], column)? - low) as usize)
+        })
+    }
+
+    pub(super) fn grouped(
+        first: i64,
+        span: usize,
+        count: usize,
+        slot_of: impl Fn(usize) -> Option<usize>,
+    ) -> Option<Self> {
+        let mut starts = vec![0usize; span.checked_add(1)?];
         let mut distinct = 0;
-        for row in rows {
-            let slot = (id(row, column)? - low) as usize;
+        for position in 0..count {
+            let slot = slot_of(position)?;
             distinct += usize::from(starts[slot] == 0);
             starts[slot] += 1;
         }
@@ -95,14 +110,14 @@ impl Buckets {
         for i in 1..=span {
             starts[i] += starts[i - 1];
         }
-        let mut positions = vec![0; rows.len()];
-        for (position, row) in rows.iter().enumerate().rev() {
-            let slot = (id(row, column)? - low) as usize;
+        let mut positions = vec![0; count];
+        for position in (0..count).rev() {
+            let slot = slot_of(position)?;
             starts[slot] -= 1;
             positions[starts[slot]] = position;
         }
         Some(Self::Grouped {
-            first: low,
+            first,
             starts,
             positions,
             distinct,
@@ -118,27 +133,30 @@ impl Buckets {
     }
 
     pub(super) fn get(&mut self, key: u64) -> Option<&[usize]> {
+        let first = match self {
+            Self::Direct { first, .. } | Self::Grouped { first, .. } => *first,
+            Self::Hashed(map) => return map.get(&key).map(Vec::as_slice),
+        };
+        self.get_offset(usize::try_from(integer(key)? - first).ok()?)
+    }
+
+    pub(super) fn get_offset(&mut self, slot: usize) -> Option<&[usize]> {
         match self {
-            Self::Direct { first, count, hit } => {
-                let position = usize::try_from(integer(key)? - *first).ok()?;
-                if position >= *count {
+            Self::Direct { count, hit, .. } => {
+                if slot >= *count {
                     return None;
                 }
-                *hit = position;
+                *hit = slot;
                 Some(std::slice::from_ref(hit))
             }
             Self::Grouped {
-                first,
-                starts,
-                positions,
-                ..
+                starts, positions, ..
             } => {
-                let slot = usize::try_from(integer(key)? - *first).ok()?;
                 let start = *starts.get(slot)?;
                 let end = *starts.get(slot + 1)?;
                 (start < end).then(|| &positions[start..end])
             }
-            Self::Hashed(map) => map.get(&key).map(Vec::as_slice),
+            Self::Hashed(_) => None,
         }
     }
 
@@ -163,9 +181,7 @@ impl Buckets {
         }
         // A broken progression or mutable group needs growable buckets.
         // Convert once. Subsequent appends visit only their new rows.
-        let mut map = Map::new();
-        extend_map(&mut map, rows, 0, column)?;
-        *self = Self::Hashed(map);
+        *self = Self::hashed(rows, column)?;
         Some(())
     }
 }
