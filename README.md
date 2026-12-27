@@ -158,7 +158,8 @@ The script verifies the live kernel masks, standby generation, SQL results and e
 
 ## Parallel SQL batches
 
-For a closed list of parsed SQL statements, call
+For a closed list of SQL strings, parse them with
+`oracle_rust::sql::batch::parse_batch(&sql, workers)`. Then call
 `oracle_rust::sql::batch::Batch::prepare(&mut store, &statements, workers)`
 and then `execute()`. Use 1 to 64 workers on a resident store. The plan
 splits table-local reads, inserts and updates across scoped workers and

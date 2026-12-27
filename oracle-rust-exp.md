@@ -318,3 +318,6 @@ ORDER_LINE was slow despite a small number of statements. First write cloned all
 
 ## M40a
 Copying a live HA directory can mix generations when the writer recycles slots. Use the publication lock and existing validated refresh before releasing the lock. Republish the resulting state into two fresh replicas. A no-replace rename closes the race between preflight and installation.
+
+## M39f
+Throughput measured after preparation overstated the benefit of the first parallel implementation for a one-off workload. Record per-run preparation plus execution and then take the median. Interleave old and new executables against the same immutable input when unrelated host load changes.

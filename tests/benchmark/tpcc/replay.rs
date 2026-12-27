@@ -35,12 +35,15 @@ fn main() {
         .map(|n| n.parse::<usize>().unwrap());
     let parsed = match mode.as_str() {
         "text" => None,
-        _ if mode == "parsed" || workers.is_some() => Some(
+        _ if workers.is_some() => {
+            Some(oracle_rust::sql::batch::parse_batch(&sql, workers.unwrap()).unwrap())
+        }
+        "parsed" => Some(
             sql.iter()
                 .map(|s| Parser::new(Lexer::new(s).tokens()).parse())
                 .collect::<Vec<_>>(),
         ),
-        _ => panic!("expected text or parsed"),
+        _ => panic!("expected text, parsed or batch-N"),
     };
     let batch = workers.map(|n| {
         let plan = Batch::prepare(&mut store, parsed.as_ref().unwrap(), n).unwrap();

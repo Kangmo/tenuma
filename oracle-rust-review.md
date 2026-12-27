@@ -775,3 +775,6 @@ Traced exclusive Store borrow → scoped table partitions → native statement w
 
 ## M40a
 Traced startup option validation, source lock acquisition, typed snapshot decoding, two-copy publication, cold readback, atomic no-replace rename and parent directory sync. Source acquisition opens an existing lock read-only and never creates a source directory. File drop releases the shared publication lock. Destination staging is private and outside the source. No cleanup targets a pre-existing directory. A failed parent sync after rename requires checking the new path. File permissions, checksums and locks assume trusted local storage. Checksums detect accidental corruption. They do not authenticate a backup supplied by an untrusted party.
+
+## M39f
+Reviewed parse_batch, worker limits, chunk sizing, Worker::compile and Batch::execute. The parser uses independent token buffers and non-overlapping result slices. Statement position is preserved for uneven chunk sizes. A worker-limit or syntax error is reported before execution. A single scoped helper now drives all three stages. The caller runs the first lane. Any spawned threads are joined before returning a normal error. A worker spawn failure cannot publish a partial batch. The locality check is still authoritative for supported statements. Thread-local routine calls are outside this API.

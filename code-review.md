@@ -34,3 +34,5 @@
 - M39e reviewed partition ownership, failure unwinding, undo order, append rollback and the lifetime of other readers. Verified after sequential and parallel writes against the frozen data.
 - d400f8c post-commit. Indexed Partition::take and inspected the guard's Drop invocation and restore path. Each table slot is uniquely taken once. No earlier reader's Arc is modified.
 - M40a reviewed lock lifetimes, typed restore, checked staging, race-free no-replace installation and parent sync. Six concurrent restores published exactly one 0700 target. Debug and release crash and restore checks passed.
+- bc5a0e5 post-commit. Traced copy_snapshot through 25 callees and verified the release screenshot against generation 1 with only row 1. Source read and destination publication use separate file handles and independent state.
+- M39f reviewed scoped parser, compiler and execution lanes plus total time reporting. All 4,851 statements and remaining checks matched after fresh export. One core remains active on the caller. Error results are collected in lane order.

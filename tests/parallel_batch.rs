@@ -129,3 +129,31 @@ fn batch_keeps_untouched_rows_and_undoes_writes_across_workers() {
     assert_eq!(snapshot.table("a").unwrap().rows[0][1].to_text(), "20");
     assert!(run_sql_with("select v from a where id=1", &mut store).contains("46."));
 }
+
+#[test]
+fn parallel_front_end_preserves_input_order_and_rejects_invalid_limits() {
+    use oracle_rust::sql::batch::parse_batch;
+    let statements: Vec<_> = (0..131)
+        .map(|i| format!("insert into a values({}, {})", i + 2, i * 2))
+        .collect();
+    let input: Vec<_> = statements.iter().map(String::as_str).collect();
+    for n in [1, 2, 4] {
+        let mut store = database();
+        let parsed = parse_batch(&input, n).unwrap();
+        assert_eq!(parsed.len(), input.len());
+        Batch::prepare(&mut store, &parsed, n)
+            .unwrap()
+            .execute()
+            .unwrap();
+        let table = store.db.table("a").unwrap();
+        for (i, row) in table.rows.iter().skip(1).enumerate() {
+            assert_eq!(row[0].to_text(), (i + 2).to_string());
+            assert_eq!(row[1].to_text(), (i * 2).to_string());
+        }
+    }
+    for n in [0, 65] {
+        assert!(parse_batch(&input, n).is_err());
+    }
+    assert!(parse_batch(&[], 4).is_err());
+    assert!(parse_batch(&["select v from a", "select unknown_func(3) from b"], 2).is_err());
+}

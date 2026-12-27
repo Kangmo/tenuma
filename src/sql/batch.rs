@@ -6,10 +6,35 @@ use super::{ast::Expr, exec_stmt, plsql::PlException, Statement, Store};
 use crate::jit_emitter::{operations, Context, Emitter, MachineCode};
 use crate::mlir::direct::Plan;
 use crate::store::Partition;
-use std::{collections::VecDeque, thread};
+use std::collections::VecDeque;
+mod parallel;
 
 const MAX_WORKERS: usize = 64;
 const NOT_LOCAL: &str = "ORA-02070: batch requires independent resident table operations";
+
+/// Parse independent SQL inputs for Batch::prepare. Each input is a whole
+/// statement. The binder checks table dependencies before execution.
+pub fn parse_batch(sql: &[&str], workers: usize) -> Result<Vec<Statement>, String> {
+    parallel::check_limits(sql.len(), workers)?;
+    let chunk = sql.len().div_ceil(workers);
+    let mut parsed = Vec::with_capacity(sql.len());
+    parsed.resize_with(sql.len(), || Statement::Empty);
+    parallel::run(
+        sql.chunks(chunk).zip(parsed.chunks_mut(chunk)),
+        |(text, slots)| {
+            for (sql, slot) in text.iter().zip(slots) {
+                let tokens = super::lexer::Lexer::new(sql).tokens();
+                let statement = super::parser::Parser::new(tokens).parse();
+                if let Statement::Error(error) = statement {
+                    return Err(error);
+                }
+                *slot = statement;
+            }
+            Ok(())
+        },
+    )?;
+    Ok(parsed)
+}
 
 // Restrict the dependency proof to expressions with no session state,
 // subqueries or external calls. Everything else uses the ordinary SQL API.
@@ -210,9 +235,7 @@ impl<'a> Batch<'a> {
         sql: &'a [Statement],
         workers: usize,
     ) -> Result<Self, String> {
-        if !(1..=MAX_WORKERS).contains(&workers) || sql.is_empty() {
-            return Err("ORA-00096: expected nonempty batch and 1..64 workers".into());
-        }
+        parallel::check_limits(sql.len(), workers)?;
         let tables = &store.db.tables;
         if store.root.is_some()
             || !store.db.synonyms.is_empty()
@@ -254,10 +277,7 @@ impl<'a> Batch<'a> {
             *load += queue.1.len();
             groups.push(queue);
         }
-        let workers = lanes
-            .into_iter()
-            .map(|(_, groups)| Worker::compile(store, sql, groups))
-            .collect::<Result<_, _>>()?;
+        let workers = parallel::run(lanes, |(_, groups)| Worker::compile(store, sql, groups))?;
         Ok(Self {
             store,
             sql,
@@ -293,23 +313,10 @@ impl<'a> Batch<'a> {
             })
             .collect();
         let sql = self.sql;
-        let completed = thread::scope(|scope| {
-            let mut jobs = Vec::new();
-            let mut lanes = self.workers.iter_mut().zip(&mut partitions);
-            let (first, main) = lanes.next().unwrap();
-            for (worker, workspace) in lanes {
-                jobs.push(
-                    thread::Builder::new()
-                        .spawn_scoped(scope, move || worker.run(&mut workspace.store, sql))
-                        .map_err(|e| e.to_string())?,
-                );
-            }
-            let mut outputs = vec![first.run(&mut main.store, sql)?];
-            for job in jobs {
-                outputs.push(job.join().map_err(|_| "ORA-00600: batch worker failed")??);
-            }
-            Ok::<_, String>(outputs)
-        })?;
+        let completed = parallel::run(
+            self.workers.iter_mut().zip(&mut partitions),
+            |(worker, workspace)| worker.run(&mut workspace.store, sql),
+        )?;
         let mut result = vec![String::new(); sql.len()];
         for (index, reply) in completed.into_iter().flatten() {
             result[index] = reply;

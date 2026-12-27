@@ -258,3 +258,30 @@ The timed SQL batch scaled 1.48× from one to four workers. Indexed C
 remained 23.8× faster at four workers. Sequential SQL text in the same
 rounds reached 14,554 operations/s. Adding SQL preparation to execution
 still costs more than running the SQL text once.
+
+Including parsing, binding and execution in each sample, the M39e
+one/two/four-worker medians were 10,935 / 11,925 / 12,529 operations/s.
+These rates use the median of per-sample totals.
+
+### Parallel parsing and compilation
+
+After parallelizing both stages, 21 alternating four-worker pairs against
+the preceding build improved the median including preparation from 11,618
+to 16,273 operations/s (+40.1%). The following separate 11-round comparison
+runs all modes with the same CPU masks and the verified Clang reference.
+
+| Workers | SQL prepare ms | SQL execution ms | SQL ops/s | SQL with preparation | Clang indexed ops/s | Clang with preparation |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 34.204 | 24.970 | 24,029 | 10,144 | 1,238,250 | 1,114,999 |
+| 2 | 30.012 | 17.019 | 35,254 | 12,786 | 1,059,584 | 1,000,627 |
+| 4 | 21.330 | 16.209 | 37,016 | 16,315 | 871,734 | 809,854 |
+
+The sequential SQL text control was 10,328 operations/s. The four-worker
+SQL batch reached 1.58× this rate including preparation. The corresponding
+indexed C reference was 23.5× faster during execution and 49.6× faster
+including the measured setup. Both modes exclude fixture loading. The C
+program starts with typed requests, creates threads outside the timer and
+has no rollback service. SQL starts with text, includes scoped thread
+creation and can roll back the full batch. Neither rate measures durable
+commit throughput. Higher worker counts did not benefit indexed C on this
+small fixture. Host scheduling affects the sub-millisecond measurements.
