@@ -687,3 +687,20 @@ The historical owned update lost all pairs against 728d127 while the
 borrowed update beat the recent releases. The older runner calls execute
 and the newer runner calls execute_into. Compare like ownership first.
 Use both entry points within one executable to isolate the remaining gap.
+
+### M40i — Autocommit write contention
+
+The durable benchmark repeated hundreds of successful SQL executions
+because another writer had advanced CURRENT by commit time. In a blocked
+publication probe only 18 of 60 writes committed without resubmission.
+Queue complete standalone DML and writing batches before taking the
+snapshot. Keep the original stale-generation check for explicit
+transactions and request paths whose writes are only known afterward.
+
+The first queue implementation passed the contention test but a
+two-worker read still received ORA-00020 with one extra worker allowed.
+The blocked batch kept the parser's reservation even after all its
+workers had exited. Confirmed the two waits with Linux wchan and
+reproduced the reservation leak in a unit test. Release that capacity
+before waiting, then reserve it again before execution. Do not hold
+the queue state mutex while waiting, computing, syncing or waking a peer.

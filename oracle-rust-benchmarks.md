@@ -2496,3 +2496,125 @@ pair against 728d127, even though the borrowed update improved against
 both recent releases. Rebuilding the caller changes both the output
 ownership and the executable layout. Isolate those before attributing
 the difference. I17 remains slower on both CPUs against b1c292d.
+
+## Autocommit writer admission, 2026-12-27
+
+The resident service publishes a single committed generation. Under
+contention, writers formerly made private copies and computed complete
+replies against a generation that another writer would replace. On
+trace A, four clients encountered 314 conflicts in NewOrder, 232 in
+Payment and 225 in Delivery. The two read phases had none. Each conflict
+forced a new request from the client. No file sync could make a stale
+snapshot eligible to commit.
+
+A writing batch now parses before admission, gives up its extra parsing
+threads, waits in FIFO order and takes a new snapshot after admission.
+It must reserve the requested workers again before execution. Standalone
+autocommit INSERT, UPDATE, DELETE and MERGE statements also acquire
+a turn before selecting a snapshot. Explicit transactions continue
+on their original snapshot and can still conflict at commit. The
+single publisher and two-copy file protocol are unchanged.
+
+### Contention and recovery probes
+
+- A disposable server held the publication lock while six clients issued
+  ten requests each. Half updated one table and half updated two in a
+  batch. With the previous binary the workload returned 42 serialization
+  errors without retries. The new binary completed all 60 requests and
+  returned totals of 60 and 30. A stale explicit writer still received
+  ORA-08177. The automated test additionally rejects a duplicate key
+  after an update, commits one more write and checks 61 and 30 after a
+  cold restart at generation 66.
+- With one extra worker allowed, a concurrent two-worker SELECT returned
+  the original values while one writer was waiting on the publication
+  lock and a second on admission. Killing the primary then closed both
+  connections without a reply. The standby served generation 5, preserved
+  both original values and published a new transaction at generation 6.
+- A client left a 72,518-byte mapped reply unacknowledged at generation
+  4. A second connection published generation 5. The original connection
+  acknowledged its reply and saw all three rows. All three live probes
+  passed in debug and release.
+
+### Durable client results
+
+The same frozen input files and driver schedules were used as in the
+[prior durable test](#independent-durable-retest). Every configuration
+executes 400 separate writes and 200 reads. Timing includes admission,
+commits and any serialization retries. The test checks replies against
+the serial oracle, starts one additional uncommitted update, kills the
+primary and verifies all nine tables at generation 402 on the promoted
+standby and again on cold restart. It now also fails if any request
+needed a serialization retry. Each cell is one run. Storage latency
+varies between runs, so use the conflict counts as the direct measure
+of avoided work. These are derived requests per second, outside any
+audited TPC-C measurement.
+
+| Seed | Clients | Before req/s | Now req/s | Before conflicts | Now conflicts | Before p99 ms | Now p99 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 45.73 | 45.01 | 0 | 0 | 44.7 | 43.7 |
+| A | 2 | 43.50 | 44.47 | 315 | 0 | 261.8 | 83.2 |
+| A | 4 | 42.83 | 44.20 | 771 | 0 | 550.3 | 157.9 |
+| B | 1 | 44.16 | 44.17 | 0 | 0 | 45.7 | 48.7 |
+| B | 2 | 37.13 | 35.22 | 309 | 0 | 345.5 | 132.6 |
+| B | 4 | 30.87 | 29.89 | 845 | 0 | 615.9 | 246.4 |
+
+Both seeds completed without retries at every client count. At four
+clients the longest observed request fell from 2,247 to 161 ms on A
+and from 1,480 to 344 ms on B. FIFO scheduling also moved more waiting
+time into the middle of the distribution. Median latency rose from
+35.9 to 75.7 ms on A and from 47.1 to 144.1 ms on B. Throughput rose
+3.2% on A and fell 3.2% on B. There is no consistent throughput gain.
+Durable publication remains serial, and a long-running writer can delay
+following writers. The socket timeout covers inactivity during I/O,
+not execution deadlines or queue waits.
+
+### Volatile control
+
+Compared the same 4f76f99 replay and the updated release on both
+frozen workloads. The SQL clock starts after preparation, measures
+all replies and includes launch and join. The queue only serves HA
+clients and is outside this path. The unchanged Clang -O3 native,
+full LTO and profile-guided C controls also include launch and join,
+return typed reads and omit SQL formatting and undo. These are the
+same 15 rotating rounds and four executables per configuration as in
+the prior comparison. Throughput is mixed requests/s. Ratio is indexed
+C throughput divided by prepared SQL throughput. These controls cannot
+be used to compare durable throughput with volatile C.
+
+| Seed | Workers | CPU | Previous SQL | Current SQL | Change | Wins | Prepare ms | Execute ms | Scan C | Indexed C | Ratio |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 207,921 | 207,473 | +0.15% | 9/15 | 23.168 | 2.892 | 224,518 | 1,188,790 | 5.73× |
+| A | 1 | 44 | 209,875 | 209,056 | +0.01% | 8/15 | 23.079 | 2.870 | 227,128 | 1,187,045 | 5.68× |
+| A | 2 | 2 | 295,822 | 298,648 | +0.72% | 10/15 | 16.937 | 2.009 | 323,203 | 1,029,935 | 3.45× |
+| A | 2 | 44 | 298,916 | 299,736 | +0.65% | 9/15 | 16.691 | 2.002 | 325,050 | 1,017,113 | 3.39× |
+| A | 4 | 2 | 496,444 | 481,002 | -2.72% | 4/15 | 12.617 | 1.247 | 259,144 | 746,206 | 1.55× |
+| A | 4 | 44 | 520,426 | 514,078 | -0.84% | 5/15 | 11.820 | 1.167 | 312,215 | 967,396 | 1.88× |
+| B | 1 | 2 | 207,614 | 207,269 | -0.21% | 6/15 | 23.269 | 2.895 | 223,837 | 1,176,872 | 5.68× |
+| B | 1 | 44 | 209,358 | 208,940 | -0.22% | 5/15 | 23.109 | 2.872 | 226,104 | 1,187,536 | 5.68× |
+| B | 2 | 2 | 297,659 | 295,551 | -0.77% | 4/15 | 16.839 | 2.030 | 317,162 | 1,041,739 | 3.52× |
+| B | 2 | 44 | 296,388 | 296,680 | +0.24% | 10/15 | 16.630 | 2.022 | 302,543 | 1,057,131 | 3.56× |
+| B | 4 | 2 | 498,348 | 497,557 | +1.21% | 10/15 | 12.542 | 1.206 | 261,985 | 700,176 | 1.41× |
+| B | 4 | 44 | 519,131 | 516,712 | -0.47% | 6/15 | 11.789 | 1.161 | 350,348 | 926,936 | 1.79× |
+
+The new release won 86 of 180 pairs. The median paired difference was
+−0.08%. Four-worker SQL reached 481,002–516,712 mixed requests/s and
+indexed C reached 700,176–967,396. The volatile control shows no
+consistent effect from changing durable writer scheduling.
+
+### Remaining storage work
+
+Traced the first NewOrder in isolation on both seeds with strace,
+including all sync workers. Checked the 1,648-byte request and the
+579-byte result against the frozen transaction boundaries. Both
+releases advanced generation 2 to 3. Every trace had eleven file writes,
+fourteen fsync calls and one manifest rename. Application write sizes
+were identical across releases, 1,350,426 bytes on A and 1,350,354 on B.
+These are bytes passed to file writes, not device traffic.
+
+On A, each replica received 985 bytes for DISTRICT, 47,151 for STOCK,
+63,582 for ORDERS, 563,386 for ORDER_LINE and 100 for the catalog.
+CURRENT.next used 18 bytes. The two ORDER_LINE copies account for
+83.4% of the total for five appended lines. All ten data and catalog
+files were synced before the two replica directories, staging manifest,
+rename and parent directory sync. Admission avoids redoing failed SQL
+but leaves the cost of a successful durable commit intact.

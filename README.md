@@ -67,8 +67,9 @@ SELECT * FROM accounts ORDER BY id
 SQL
 ```
 
-- One statement per line, up to 16 MiB including newline. Statements autocommit outside `BEGIN`. Inside a transaction, `SAVEPOINT name`, `ROLLBACK TO name`, `ROLLBACK` and `COMMIT` operate on the session's private version. Disconnect discards unfinished work. A SQL error aborts the transaction. Use `ROLLBACK` to clear the error. HA sequences share the same transaction boundary, including last value. This differs from Oracle sequences and Oracle's implicit DDL commits.
-- Readers use a stable snapshot. Concurrent writers based on an older generation fail with ORA-08177. Retry the entire transaction on that error. This coarse conflict check serializes writes even to different tables. The existing SQL subset and constraint checks apply. Parent references are rechecked at commit.
+- One statement per line, up to 16 MiB including newline. Statements autocommit outside `BEGIN`. Inside a transaction, `SAVEPOINT name`, `ROLLBACK TO name`, `ROLLBACK` and `COMMIT` operate on the session's private version. Disconnect discards an open transaction without a submitted commit. A complete queued autocommit request can still publish after disconnect. A SQL error aborts the transaction. Use `ROLLBACK` to clear the error. HA sequences share the same transaction boundary, including last value. This differs from Oracle sequences and Oracle's implicit DDL commits.
+- Readers use a stable snapshot and can read the last committed generation during publication. Standalone autocommit INSERT, UPDATE, DELETE and MERGE statements and writing batches queue in arrival order at writer admission. Each takes a fresh snapshot when its turn starts. A slow write can delay every following writer. The turn ends before socket output or a shared-memory acknowledgement.
+- Explicit transactions retain their original snapshot. They join the writer queue at commit. Other statements with side effects, including sequence changes from a SELECT, also join at publication. A stale writer receives ORA-08177 even for changes to different tables. Retry the whole transaction only on a definite abort. A disconnect leaves the outcome uncertain. The existing SQL subset and constraint checks apply. Parent references are rechecked at commit.
 - The writer syncs changed tables and the typed catalog to both `copy0` and `copy1`, then atomically publishes and syncs `CURRENT` before acknowledging. A changed table is copied and encoded in full. Batch writes in one transaction. Reserve RAM for private versions and serialization. The two alternating slots per table, checksums and format tag support recovery with this binary version. Keep backups and do not edit the files. Both copies share a device unless mounted separately.
 - The standby refreshes from committed storage on a 25 ms polling interval. After losing a process, the survivor takes the kernel writer lock and reconciles the published generation before listening. Restart a dead member with its prior ID to rejoin. After both exit, either can recover first. Reconnect after a lost connection and check business keys before replaying any writes. A lost commit response can mean the commit already succeeded.
 - Use trusted local clients, a directory accessible only to the service account and a filesystem with reliable file locks, atomic rename and fsync. No network election, host redundancy, recovery from destroyed shared storage or protection against a hung writer. The shared commit marker is required for recovery. A corrupt replica can be read from the other copy. Restore damaged storage before relying on redundancy again. Both copies failing validation stops startup.
@@ -137,8 +138,11 @@ Invalid settings fail startup before any database files are created.
 
 A batch requesting four workers runs on its session thread plus three
 reserved threads. Capacity is reserved before parsing and released when
-execution finishes. Each batch still accepts 1–64 workers. Excess requests
-fail with ORA-00020 and abort any open transaction. Issue `ROLLBACK`
+execution finishes. Autocommit writing batches release the parser's
+reservation before writer admission so waiting clients leave capacity for
+other sessions. They reserve again before execution. Each batch accepts
+1–64 workers. If either reservation fails, the request returns ORA-00020
+before modifying data and aborts any open transaction. Issue `ROLLBACK`
 before reusing that session. A full listener closes new connections and
 attempts to send ORA-00018. A client may see a disconnect if it writes
 during rejection.
@@ -403,4 +407,6 @@ available CPUs and budget memory for private copies of modified HA tables.
 For the opt-in durable warehouse test, run `bash tests/benchmark/tpcc/check.sh`
 and pass its trace directory to `bash tests/benchmark/tpcc/commits.sh DIR`.
 This creates disposable local processes, kills them and verifies recovery
-with 1, 2 and 4 clients. See [durable measurements](oracle-rust-benchmarks.md#independent-durable-transactions-2026-12-27).
+with 1, 2 and 4 clients. Every autocommit request in these traces must
+complete without a serialization retry. Explicit transaction conflicts
+are checked separately. See [durable measurements](oracle-rust-benchmarks.md#autocommit-writer-admission-2026-12-27).

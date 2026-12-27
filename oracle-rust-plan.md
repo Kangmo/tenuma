@@ -1053,3 +1053,57 @@ retained helper no longer costs an additional call per numeric row.
   EXISTS / GAP for the owned full update and standalone formatter.
   Compare owned and borrowed execution in the same binary before
   deciding whether to change reply ownership.
+
+#### M40i — Avoid stale autocommit write snapshots
+
+- EXISTS / GAP. A live six-session test blocked the publication file
+  lock on a disposable database. The separate reader completed, but
+  42 of 60 concurrent autocommit requests failed with ORA-08177.
+  The four-client durable driver saw 771 and 845 retries in 600 requests.
+- COMPOSITION / GAP. Reuse the complete-frame parser, ordinary SQL
+  lexer, batch dependency proof, worker admission and publication
+  protocol. Admit standalone INSERT, UPDATE, DELETE and MERGE before
+  taking the snapshot. Parse independent batches first and admit writes
+  before creating their private store. Keep explicit statements on their
+  original snapshot. Explicit and other implicit writers join the same
+  queue at commit and must still validate their original generation.
+  Hold no turn during client I/O, mapped acknowledgements or explicit
+  transaction think time. Preserve reader progress during publication.
+- NEW / GAP. Bound waiters by admitted sessions. Use a short mutex
+  around FIFO handoff, one standard OnceLock wakeup per waiting writer,
+  no allocation when idle and a drop guard for errors and unwinding.
+  Keep the fail-stop publication boundary independent of scheduling.
+  Neither an SQL statement nor a failed commit may be silently replayed.
+- EXISTS / GAP. Verify concurrent mixed writes with exact returning
+  values, read isolation, rejected stale writes, guard release after a
+  failed statement, budget and parser rejection, and cold recovery.
+  Use both frozen workloads at 1/2/4 clients. Require zero serialization
+  retries for the independent autocommit batch workload. Verify all
+  original reads and all nine tables. Recheck the prior prepared volatile
+  SQL and Clang results separately from durable client rates.
+- M40i admission correction. A live probe with one extra worker
+  reproduced ORA-00020 on a concurrent two-worker reader. Release the
+  parser reservation before waiting and reacquire it before binding.
+  Require the rejected writer to leave no private change, release its
+  turn and let the next writer continue. Keep mapped delivery outside
+  writer admission and test it with a deliberately delayed ACK.
+
+M40i EXISTS / HAVE for FIFO admission, fresh autonomous snapshots,
+worker release, read progress, error cleanup and explicit conflicts.
+Both independent client traces passed without serialization retries.
+Queueing increased median latency. Keep throughput, p99 and median as
+separate acceptance measures.
+
+- M40j COMPOSITION / GAP. The first NewOrder wrote 1.35 MB through
+  eleven file writes. Isolate copy-on-write cost, table encoding and
+  directory barriers. Evaluate bounded append persistence for the
+  ORDER_LINE pattern using the same general table machinery. Require
+  consistent backup, fallback from a corrupt copy, compatible restart,
+  publication fault injection and power recovery. No barrier may be
+  removed without crash-safety evidence.
+- M40d2 COMPOSITION / GAP. Bound intermediate and retained snapshot
+  memory, queue waiting and execution time. A complete autocommit
+  request can publish after its connection closes.
+- M39ac2c EXISTS / GAP. Continue prepared SQL work on staging, undo,
+  full updates and standalone formatting. Physical multi-socket
+  validation, host loss and PL/SQL coverage remain open.

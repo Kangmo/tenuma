@@ -731,3 +731,6 @@ mod publication;
 
 #[path = "failover/replies.rs"]
 mod replies;
+
+#[path = "failover/writers.rs"]
+mod writers;

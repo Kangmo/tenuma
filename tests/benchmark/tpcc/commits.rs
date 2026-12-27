@@ -188,5 +188,9 @@ fn exercise(fixture: &Fixture, count: usize) {
         report(count, phase, &times[range], duration);
     }
     report(count, "all", &times, elapsed);
+    assert!(
+        times.iter().all(|sample| sample.conflicts == 0),
+        "autocommit batch lanes retried a stale snapshot"
+    );
     println!("PASS clients={count} commits=400 reads=200 generation=402 recovered_tables=9");
 }

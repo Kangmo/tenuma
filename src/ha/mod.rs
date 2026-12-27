@@ -4,6 +4,7 @@ mod admission;
 mod backup;
 mod shared;
 mod wire;
+mod writers;
 pub use backup::copy_snapshot;
 pub use wire::{connect, connect_batch, connect_shared};
 mod storage;
@@ -28,6 +29,7 @@ struct Engine {
     member: u8,
     storage: Storage,
     committed: RwLock<Arc<Snapshot>>,
+    writers: writers::Writers,
     publication: Mutex<File>,
 }
 
@@ -36,7 +38,15 @@ impl Engine {
         self.committed.read().unwrap().clone()
     }
 
-    fn commit(&self, base: u64, state: State) -> Result<(), String> {
+    fn commit(
+        &self,
+        base: u64,
+        state: State,
+        turn: Option<writers::Turn<'_>>,
+    ) -> Result<(), String> {
+        // Explicit transactions and statements with implicit side effects
+        // join here. Never re-enter a turn already held from snapshot time.
+        let _turn = turn.unwrap_or_else(|| self.writers.enter());
         let guard = self.publication.lock().unwrap();
         let previous = self.snapshot();
         if previous.generation != base {
@@ -125,6 +135,7 @@ pub fn serve(root: &Path, member: u8) -> io::Result<()> {
         member,
         storage,
         committed: RwLock::new(Arc::new(current)),
+        writers: writers::Writers::default(),
         publication: Mutex::new(publication),
     });
     for stream in listener.incoming() {

@@ -1443,3 +1443,35 @@ ROWNUM, wide values, early exits and the Arc lifetime through Code::entry.
 Compared the two earlier helper calls with the direct generated entry in
 the release caller, also present in the live capture. No new correctness
 issue found. The historical update and formatting controls remain open.
+
+### M40i pre-commit
+
+- Reviewed handle, with_batch, Session::execute and batch, complete,
+  Transaction::finish, Engine::commit, Storage::publish and mapped sends.
+  Ordinary tokens use the lexer's first normalized identifier for DML
+  admission. Parsing sees routines from the chosen snapshot. An explicit
+  transaction keeps its private snapshot and acquires no writer turn
+  while waiting on client commands. Statements with sequence or routine
+  effects still check their original generation on publication.
+- The batch is parsed before choosing its autonomous snapshot. Input
+  errors still abort open transactions. Worker counts are checked before
+  subtraction, single-lane batches start no threads, and all parser
+  threads have joined before the admission wait. The failed worker-limit
+  test exposed a held reservation. The fix drops that reservation and
+  requires fresh capacity after admission. No write can precede that
+  second check. The reservation covers preparation and execution, ending
+  before durable publication.
+- The writer turn is held through private validation and the existing
+  publication mutex, file lock, replica syncs and generation replacement.
+  It is moved through the normal result path once. Every error or unwind
+  releases it. Read-only operations hold no turn. Commit contention on
+  an explicit transaction still checks the original base. Reply writes
+  and mapped ACK waits run after the turn drops.
+- Writers::enter publishes a single private OnceLock to a FIFO under a
+  short mutex. Turn::drop pops exactly one waiter and keeps the busy
+  flag set across handoff. A signal before wait is retained. The final
+  owner clears the flag under the same mutex. No user code is called
+  under the queue mutex. At most one waiter per admitted connection.
+  No new unsafe operations, pointer arithmetic or storage format changes.
+  A long or stuck writer can still delay later writers. Socket timeouts
+  do not cancel execution.

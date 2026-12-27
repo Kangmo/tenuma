@@ -1,5 +1,10 @@
-use super::{Engine, Snapshot, State};
-use crate::sql::{self, ast::Statement, lexer::Lexer, parser::Parser};
+use super::{writers::Turn, Engine, Snapshot, State};
+use crate::sql::{
+    self,
+    ast::Statement,
+    lexer::{Lexer, Tok},
+    parser::Parser,
+};
 use crate::store::{Lookups, Store};
 
 struct Transaction {
@@ -65,7 +70,12 @@ impl Transaction {
         Ok(reply)
     }
 
-    fn finish(self, engine: &Engine, lookups: &mut Lookups) -> Result<(), String> {
+    fn finish(
+        self,
+        engine: &Engine,
+        lookups: &mut Lookups,
+        turn: Option<Turn<'_>>,
+    ) -> Result<(), String> {
         *lookups = self.store.lookups;
         if !self.dirty {
             return Ok(());
@@ -86,6 +96,7 @@ impl Transaction {
                 db,
                 sequences: self.sequences,
             },
+            turn,
         )
     }
 }
@@ -129,16 +140,22 @@ impl Session {
         }
 
         let explicit = self.transaction.is_some();
+        let tokens = Lexer::new(line).tokens();
+        // The SQL parser uses routine names from the chosen snapshot. Use
+        // the lexer's normalized keyword before selecting that snapshot.
+        let dml = matches!(tokens.first(), Some(Tok::Ident(keyword))
+            if matches!(keyword.as_str(), "INSERT" | "UPDATE" | "DELETE" | "MERGE"));
+        let turn = (!explicit && dml).then(|| engine.writers.enter());
         let mut tx = self
             .transaction
             .take()
             .unwrap_or_else(|| Transaction::new(&engine.snapshot(), &mut self.lookups));
         sql::plsql::restore_routine_names(&tx.store.db.routines);
-        let stmt = Parser::new(Lexer::new(line).tokens()).parse();
+        let stmt = Parser::new(tokens).parse();
         match stmt {
             Statement::Commit => {
                 return tx
-                    .finish(engine, &mut self.lookups)
+                    .finish(engine, &mut self.lookups, turn)
                     .map_or_else(|e| e, |_| "Commit".into())
             }
             Statement::Rollback => return "Rollback".into(),
@@ -149,7 +166,7 @@ impl Session {
         }
         tx.store.reply_limit = Some(engine.limits.reply_bytes);
         let result = tx.apply(&stmt);
-        self.complete(engine, tx, explicit, result, String::len)
+        self.complete(engine, tx, explicit, turn, result, String::len)
             .unwrap_or_else(|error| error)
     }
 
@@ -164,11 +181,8 @@ impl Session {
             return Err("ORA-02091: transaction rolled back, issue ROLLBACK".into());
         }
         let explicit = self.transaction.is_some();
-        let mut tx = self
-            .transaction
-            .take()
-            .unwrap_or_else(|| Transaction::new(&engine.snapshot(), &mut self.lookups));
-        let result = (|buffers: &'r mut sql::batch::ReplyBuffers| {
+        let mut turn = None;
+        let input = (|| {
             // Bound the number of parsed statements as well as the wire bytes.
             const MAX_STATEMENTS: usize = 16_384;
             let lines: Vec<_> = body
@@ -183,21 +197,43 @@ impl Session {
             sql::batch::check_limits(lines.len(), workers)?;
             // The calling session handles the first lane. Parsing, binding
             // and execution join all additional threads between stages.
-            let _threads = engine
-                .limits
-                .batch_threads
-                .reserve(workers - 1)
-                .ok_or("ORA-00020: batch worker capacity exceeded")?;
+            let reserve = || {
+                if workers == 1 {
+                    return Ok(None);
+                }
+                engine
+                    .limits
+                    .batch_threads
+                    .reserve(workers - 1)
+                    .map(Some)
+                    .ok_or("ORA-00020: batch worker capacity exceeded")
+            };
+            let mut threads = reserve()?;
             let parsed = sql::batch::parse_batch(&lines, workers)?;
+            let writes = parsed
+                .iter()
+                .any(|s| !matches!(s, Statement::Select { .. }));
+            if !explicit && writes {
+                // Parsing has joined its workers. Do not hold their slots
+                // while another session runs SQL or syncs its replicas.
+                drop(threads);
+                turn = Some(engine.writers.enter());
+                threads = reserve()?;
+            }
+            Ok::<_, String>((parsed, threads, writes))
+        })();
+        let mut tx = self
+            .transaction
+            .take()
+            .unwrap_or_else(|| Transaction::new(&engine.snapshot(), &mut self.lookups));
+        let result = input.and_then(|(parsed, _threads, writes)| {
             tx.store.reply_limit = Some(engine.limits.reply_bytes);
             let plan = sql::batch::Batch::prepare(&mut tx.store, &parsed, workers)?;
             let replies = plan.execute_into(buffers)?;
-            tx.dirty |= parsed
-                .iter()
-                .any(|s| !matches!(s, Statement::Select { .. }));
+            tx.dirty |= writes;
             Ok(replies)
-        })(buffers);
-        self.complete(engine, tx, explicit, result, |rows| {
+        });
+        self.complete(engine, tx, explicit, turn, result, |rows| {
             super::wire::batch_len(rows)
         })
     }
@@ -207,6 +243,7 @@ impl Session {
         engine: &Engine,
         tx: Transaction,
         explicit: bool,
+        turn: Option<Turn<'_>>,
         result: Result<T, String>,
         length: impl FnOnce(&T) -> usize,
     ) -> Result<T, String> {
@@ -228,7 +265,7 @@ impl Session {
                 self.transaction = Some(tx);
                 Ok(reply)
             }
-            Ok(reply) => tx.finish(engine, &mut self.lookups).map(|_| reply),
+            Ok(reply) => tx.finish(engine, &mut self.lookups, turn).map(|_| reply),
         }
     }
 }
