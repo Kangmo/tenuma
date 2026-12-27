@@ -1531,3 +1531,41 @@ including serde tuple and struct ordering and bincode size limits.
 Checked client shutdown, standby lock takeover, damaged components,
 independent backup lifetime and the power guest barrier. Capture 62
 confirms the live upgrade, recovery and byte checks. No further defect.
+
+### M40k — Directory lifetime, before commit
+
+Traced publication from Engine::commit, serve and copy_snapshot.
+The initial and backup snapshots start without evidence of durable
+slot names. Refresh replaces the in-memory snapshot only once all
+components load. A loaded snapshot carries no local proof, even when
+the last writer already synced both directories. A standby holds the
+publication lock while refreshing and refreshes again at election.
+It can never inherit the previous writer's proof. A failed publication
+stops the writer before a later commit could reuse partial work.
+
+A previous successful local publication permits open_slot to truncate
+existing inactive files without creating names. ENOENT sets a sticky
+flag for the rest of this publication. Later opens can create files
+because both directories will sync. A partial flush frees handles only
+after sync and never clears the flag. A failed open other than descriptor
+exhaustion, a failed write or a failed sync exits through the existing
+error path. The new helper retries just the exhausted open after flushing
+its own outstanding handles. A zero-handle group cannot release capacity.
+
+finish drains all file syncs before either directory opens. The existing
+scoped helper joins all started work, falling back to caller execution
+on thread exhaustion. At most nine helpers are active at once. The
+manifest cannot start until both required syncs finish successfully.
+Only a successful rename and parent sync yield the next local proof.
+No wire, table, manifest or backup layout changes. No new unsafe code.
+External namespace mutation while the database is live remains outside
+the private-directory contract.
+
+Reviewed the path-filtered fault harness and delayed trace. Each
+injection checks the failed syscall and its descriptor path or both
+rename arguments. A cold read after one successful follow-up commit
+verifies the recovery decision. The slot recreation test moves only a
+disposable inactive file. The guest blocks on a FIFO after the required
+barriers, before the staging write. Both original and reused-slot
+interruptions preserve prior ledger entries. Acknowledged generations
+4 and 8 recovered with the expected balances.

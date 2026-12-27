@@ -729,3 +729,35 @@ Removing the client copy did not guarantee faster responses. The
 1.54 MB client slowdown on CPU 44 reproduced on the previous build.
 Repeat with the order reversed and compare the same response sizes
 before attributing a transport timing change to storage. See I19.
+
+### M40k — Replica directory synchronization
+
+The two directory calls overlapped by nearly 6 ms but together still
+occupied about 12 ms on the host device. The second call itself took
+nearly 12 ms. The overlap-only release also lost six of eight pairs on
+the repeated NewOrder control. Count the calls in the full workload.
+Use a prior successful directory barrier for existing names, keep
+every file sync and force both directory barriers on first publication
+after election and on any missing name. Never infer durable creation
+from existence after a previous process died.
+
+The rename fault returned a successful commit when filtered on CURRENT.
+A minimal strace probe showed that the source path controls filtering.
+Use CURRENT.next and verify both arguments. A merged trace puts the
+closing parenthesis of an interrupted call on its resumed line.
+Check descriptor paths through the closing angle bracket and require
+both completions before staging the manifest.
+
+A trial boot loop reached all four original marks but bash failed at
+its final echo. The on-disk test script had been expanded while the
+earlier process still had it open. Its saved offset pointed into a
+quoted string. Freeze live scripts until their readers exit and run
+the new suite from its beginning. A script syntax check alone cannot
+verify what a process that is already running will read.
+
+The traced directory calls looked much more expensive than the gain
+in the untraced workload. Independent sampling showed relatively few
+old directory waits and many waits on changed data, the manifest and
+the root. Keep syscall ordering evidence separate from latency tests.
+The nominal SQL releases also showed different timings despite being
+identical files. Check the executable before diagnosing code generation.

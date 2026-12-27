@@ -61,6 +61,24 @@ acknowledge() {
 1 row inserted
 Commit'
 }
+# A write-only FIFO open blocks after file and required directory syncs,
+# before writing or renaming the staging manifest.
+block_before_publish() {
+    mkfifo "$root/CURRENT.next"
+    transfer "$@" | sql >/pending &
+    client=$!
+    for attempt in $(seq 1 160); do
+        if grep -qx wait_for_partner /proc/"$server"/task/*/wchan 2>/dev/null; then break; fi
+        sleep 0.05
+    done
+    grep -qx wait_for_partner /proc/"$server"/task/*/wchan
+    kill -0 "$client"
+    test "$(cat /pending)" = 'Begin
+1 row updated
+1 row updated
+1 row inserted'
+    echo 'BLOCKED before manifest publication'
+}
 case "$phase" in
     open)
         padding=$(head -c 40000 /dev/zero | tr '\000' x)
@@ -102,23 +120,8 @@ PRIMARY member=0 generation=2'
         acknowledge 75 225 2
         check 3 75 225 2
         test -s "$root/copy0/append-1.0"
-        # A write-only FIFO open blocks after both replica directory
-        # barriers, before the manifest is written or renamed.
-        mkfifo "$root/CURRENT.next"
-        transfer 25 275 3 | sql >/pending &
-        client=$!
-        for attempt in $(seq 1 160); do
-            if grep -qx wait_for_partner /proc/"$server"/task/*/wchan 2>/dev/null; then break; fi
-            sleep 0.05
-        done
-        grep -qx wait_for_partner /proc/"$server"/task/*/wchan
-        kill -0 "$client"
-        test "$(cat /pending)" = 'Begin
-1 row updated
-1 row updated
-1 row inserted'
+        block_before_publish 25 275 3
         test -s "$root/copy1/append-1.1"
-        echo 'BLOCKED before manifest publication'
         ;;
     acknowledged)
         check 3 75 225 2
@@ -126,6 +129,19 @@ PRIMARY member=0 generation=2'
         ;;
     recovered)
         check 4 80 220 3
+        # Establish the directory state after restart, then reuse slots.
+        acknowledge 70 230 4
+        acknowledge 60 240 5
+        check 6 60 240 5
+        block_before_publish 50 250 6
+        ;;
+    reused)
+        check 6 60 240 5
+        acknowledge 55 245 6
+        acknowledge 45 255 7
+        ;;
+    final)
+        check 8 45 255 7
         ;;
     *) exit 2;;
 esac

@@ -5,21 +5,22 @@ use super::*;
 #[test]
 #[ignore = "requires Linux strace syscall fault injection"]
 fn publication_boundaries() {
-    // strace counts calls per thread. The session syncs one file itself,
-    // then the replica directories, temporary manifest and root. Verify the
-    // actual target as well so a change to this sequence fails the test.
-    for (fault, target, published) in [
-        ("fsync:error=EIO:when=2", "copy0", false),
-        ("fsync:error=EIO:when=3", "copy1", false),
-        ("fsync:error=EIO:when=4", "CURRENT.next", false),
-        ("rename:error=EIO:when=1", "CURRENT", false),
-        ("fsync:error=EIO:when=5", ".", true),
+    // A worker's first fsync may target either a data file or directory.
+    // Filter by path before injecting, and verify the actual syscall below.
+    for (operation, target, published) in [
+        ("fsync", "copy0", false),
+        ("fsync", "copy1", false),
+        ("write", "CURRENT.next", false),
+        ("fsync", "CURRENT.next", false),
+        ("rename", "CURRENT.next", false),
+        ("fsync", ".", true),
     ] {
-        exercise(fault, target, published);
+        exercise(operation, target, published);
     }
+    check_directory_overlap();
 }
 
-fn exercise(fault: &str, target: &str, published: bool) {
+fn exercise(operation: &str, target: &str, published: bool) {
     let dir = Cluster::new("publication-fault");
     {
         let mut initial = dir.start("0");
@@ -38,7 +39,8 @@ fn exercise(fault: &str, target: &str, published: bool) {
     let marker = dir.0.join("CURRENT");
     let previous = fs::read(&marker).unwrap();
     let root = dir.0.canonicalize().unwrap();
-    let mut writer = traced_writer(&root, fault);
+    let fault = format!("{operation}:error=EIO:when=1");
+    let mut writer = traced_writer(&root, &fault, &[target]);
     let mut client = dir.primary("0", &mut writer);
     let mut standby = dir.standby_at(2);
     client.check("begin", "Begin");
@@ -46,7 +48,10 @@ fn exercise(fault: &str, target: &str, published: bool) {
     client.check("update u set v=9", "1 row updated");
     client.check("insert into events values(2,'new')", "inserted");
     client.expect_failed_commit(&mut writer);
-    verify_fault(&root, target);
+    verify_fault(&root, operation, target);
+    if matches!(target, "copy0" | "copy1") {
+        assert!(!root.join("CURRENT.next").exists());
+    }
     assert!(root.join("copy0/append-2.0").exists());
     assert_eq!(fs::read(&marker).unwrap() != previous, published);
 
@@ -72,7 +77,7 @@ fn exercise(fault: &str, target: &str, published: bool) {
     check_values(&mut client, t + 1, u);
     assert_eq!(client.sql("select count(*) from events"), events);
     println!(
-        "PASS fault={target} no reply, promoted generation={generation}, cold generation={}",
+        "PASS fault={operation} on {target} no reply, promoted generation={generation}, cold generation={}",
         generation + 1
     );
 }
@@ -86,22 +91,34 @@ fn check_values(client: &mut Client, t: u32, u: u32) {
     }
 }
 
+fn target_path(root: &Path, target: &str) -> PathBuf {
+    if target == "." {
+        root.to_owned()
+    } else {
+        root.join(target)
+    }
+}
+
 // -D keeps the database process as our child so Member can always reap it.
-fn traced_writer(root: &Path, fault: &str) -> Member {
+fn traced_writer(root: &Path, fault: &str, targets: &[&str]) -> Member {
+    let mut command = Command::new("strace");
+    command.args([
+        "-D",
+        "-f",
+        "-y",
+        "-qq",
+        "-s",
+        "4096",
+        "-e",
+        "trace=write,fsync,rename",
+        "-e",
+    ]);
+    command.arg(format!("inject={fault}"));
+    for target in targets {
+        command.arg("-P").arg(target_path(root, target));
+    }
     Member(
-        Command::new("strace")
-            .args([
-                "-D",
-                "-ff",
-                "-y",
-                "-qq",
-                "-s",
-                "4096",
-                "-e",
-                "trace=fsync,rename",
-                "-e",
-            ])
-            .arg(format!("inject={fault}"))
+        command
             .arg("-o")
             .arg(root.join("trace"))
             .arg(ORACLE)
@@ -113,40 +130,89 @@ fn traced_writer(root: &Path, fault: &str) -> Member {
     )
 }
 
-fn verify_fault(root: &Path, target: &str) {
-    let mut failures = Vec::new();
-    for entry in fs::read_dir(root).unwrap() {
-        let entry = entry.unwrap();
-        if entry.file_name().as_encoded_bytes().starts_with(b"trace.") {
-            let text = fs::read_to_string(entry.path()).unwrap();
-            failures.extend(
-                text.lines()
-                    .filter(|line| line.contains("INJECTED"))
-                    .map(str::to_owned),
-            );
-        }
-    }
-    assert_eq!(failures.len(), 1, "{failures:?}");
-    let (call, result) = failures[0].split_once(" = -1 EIO ").expect("missing EIO");
-    assert!(result.contains("INJECTED"));
-    if target == "CURRENT" {
-        assert_eq!(
-            call,
-            format!(
+fn verify_fault(root: &Path, operation: &str, target: &str) {
+    let trace = fs::read_to_string(root.join("trace")).unwrap();
+    let mut failures = trace.lines().filter(|line| line.contains("INJECTED"));
+    let failure = failures.next().expect("missing fault");
+    assert!(failures.next().is_none(), "{trace}");
+    let (call, _) = failure.split_once(" = -1 EIO ").expect("missing EIO");
+    if operation == "rename" {
+        assert!(
+            call.ends_with(&format!(
                 "rename({:?}, {:?})",
                 root.join("CURRENT.next"),
                 root.join("CURRENT")
-            )
+            )),
+            "{call}"
         );
     } else {
-        let path = if target == "." {
-            root.to_owned()
-        } else {
-            root.join(target)
-        };
-        assert!(
-            call.starts_with("fsync(") && call.ends_with(&format!("<{}>)", path.display())),
-            "wrong sync target for {target}: {call}"
+        let path = target_path(root, target);
+        let args = call
+            .split_once(&format!("{operation}("))
+            .expect("wrong syscall")
+            .1;
+        assert_eq!(
+            args.split_once('<').unwrap().1.split_once('>').unwrap().0,
+            path.to_str().unwrap(),
+            "{call}"
         );
     }
+}
+
+fn check_directory_overlap() {
+    let dir = Cluster::new("directory-overlap");
+    {
+        let mut initial = dir.start("0");
+        let mut client = dir.primary("0", &mut initial);
+        client.check("create table t(id int)", "created");
+        client.check("insert into t values (1)", "1 row inserted");
+    }
+    let root = dir.0.canonicalize().unwrap();
+    let mut writer = traced_writer(
+        &root,
+        "fsync:delay_enter=250ms",
+        &["copy0", "copy1", "CURRENT.next"],
+    );
+    let mut client = dir.primary("0", &mut writer);
+    let mut offset = 0;
+    for id in 2..=4 {
+        if id == 4 {
+            // Only replica 1 lost its inactive slot. This write must
+            // establish the recreated directory entry before publication.
+            fs::rename(root.join("copy1/table-0.0"), root.join("saved-slot")).unwrap();
+        }
+        client.check(&format!("insert into t values ({id})"), "1 row inserted");
+        client.count(id);
+        let trace = fs::read_to_string(root.join("trace")).unwrap();
+        check_directory_trace(&trace[offset..], id != 3);
+        offset = trace.len();
+    }
+    drop(writer);
+    let mut cold = dir.start("0");
+    dir.primary("0", &mut cold).count(4);
+    println!("PASS concurrent directory syncs after restart and recreation, reuse between them");
+}
+
+fn check_directory_trace(trace: &str, expect_sync: bool) {
+    let (before, write) = trace.split_once("write(").expect("missing manifest write");
+    assert!(
+        write.lines().next().unwrap().contains("/CURRENT.next>"),
+        "{trace}"
+    );
+    if !expect_sync {
+        assert!(
+            !before.contains("fsync("),
+            "unexpected directory sync on reuse: {trace}"
+        );
+        return;
+    }
+    // The merged trace marks a call unfinished if another thread enters
+    // before it returns. Delayed entry makes this overlap observable.
+    for replica in ["copy0", "copy1"] {
+        assert!(before.contains(&format!("/{replica}>")), "{trace}");
+    }
+    assert_eq!(before.matches("fsync(").count(), 2, "{trace}");
+    assert!(before.contains("<unfinished ...>"), "{trace}");
+    assert!(before.contains("<... fsync resumed>"), "{trace}");
+    assert_eq!(before.matches("(DELAYED)").count(), 2, "{trace}");
 }

@@ -170,11 +170,20 @@ full message before the final size check.
 
 Each writer may also use up to nine temporary file sync threads and ten
 file handles during publication, independently of the SQL worker budget.
-The writer waits for the whole group before syncing the next group or
-the replica directories. If a helper cannot start, the writer syncs that
-file itself. If opening a file hits a descriptor limit, the writer first
-syncs and closes pending files and retries that open once. A publication
-error stops the writer. Inspect the recovered generation before retrying.
+The writer waits for the whole group before syncing the next group.
+After the last file group, it syncs both replica directories concurrently
+on its first publication and whenever it creates a slot. This includes
+the first commit after restart or takeover, when inactive files may
+remain from an interrupted commit. Later overwrites open existing slots
+without creating names. Each changed file, the temporary manifest and
+the root directory after rename still sync on every commit.
+
+Keep both replica directories private to the service. Never replace,
+rename or edit their files behind a running writer. If a helper cannot
+start, the writer syncs that file itself. If opening a file or directory
+hits a descriptor limit, the writer first syncs and closes pending handles
+and retries that open once. A publication error stops the writer.
+Inspect the recovered generation before retrying.
 
 A socket timeout drops the session and its unfinished transaction.
 A disconnected caller must verify commit status before retrying.
@@ -281,12 +290,15 @@ cargo test --release --locked --test failover publication::publication_boundarie
 ```
 
 The test injects one I/O error per run and waits for a warm standby to
-promote. Both replica directory syncs, the temporary manifest sync and a
-failed rename must leave the prior generation visible. If the root sync
-fails after rename, the new generation can already be visible despite the
-lost reply. The test checks two updates and one append after promotion and
-again after a new commit and cold restart. It covers process recovery with the filesystem
-still mounted. A power cut can have a different outcome.
+promote. A failure syncing either replica directory, writing or syncing
+the temporary manifest, or renaming it must leave the prior generation
+visible. If the root sync fails after rename, the new generation can
+already be visible despite the lost reply. The test checks two updates
+and one append after promotion and again after a new commit and cold
+restart. A delayed syscall trace checks
+that both directory syncs overlap, finish before the staged write and
+run again if an inactive slot is missing from one replica. This test
+uses the mounted filesystem. A power cut can have a different outcome.
 
 ### Guest power loss test
 
@@ -303,8 +315,9 @@ KERNEL=work/resident/kernel bash tests/power-loss.sh
 ```
 
 The script creates a private 128 MiB raw disk, then boots a 512 MiB guest
-four times without a network or host mounts. It kills QEMU during a live
+six times without a network or host mounts. It kills QEMU during a live
 uncommitted write, before manifest publication and after a commit reply.
+It repeats the latter two cuts with previously synchronized slot names.
 After each restart it checks the generation, both balances and every
 ledger ID. The ledger uses a large base and both suffix slots.
 The last kill disposes of the verification guest. Inspect the

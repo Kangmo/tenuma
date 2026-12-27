@@ -694,12 +694,20 @@ fn failed_replica_sync_keeps_every_table_at_the_last_acknowledgement() {
 
 #[test]
 fn limited_file_descriptors_preserve_large_publications() {
-    // Limit just this private child. With the lock files, listener and
-    // client socket open, fewer than ten additional handles are available.
+    // The smaller limit leaves one spare handle for a connected writer.
+    // Even the pair of directory syncs must then be split.
+    for limit in [14, 10] {
+        check_descriptor_limit(limit);
+    }
+}
+
+fn check_descriptor_limit(limit: usize) {
     let dir = Cluster::new("sync-descriptors");
     let mut primary = Member(
         Command::new("sh")
-            .args(["-c", "ulimit -n 14 && exec \"$@\"", "limited"])
+            .arg("-c")
+            .arg(format!("ulimit -n {limit} && exec \"$@\""))
+            .arg("limited")
             .arg(ORACLE)
             .arg("--ha")
             .arg(&dir.0)

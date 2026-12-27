@@ -34,7 +34,7 @@ cut_power() {
 trap cut_power EXIT
 trap 'exit 1' INT TERM
 ulimit -v 4194304
-for phase in open staging acknowledged recovered; do
+for phase in open staging acknowledged recovered reused final; do
     log=$dir/$phase.log
     : >"$log"  # The parent can poll before the child redirects its output.
     (cd "$dir"
@@ -60,4 +60,4 @@ for phase in open staging acknowledged recovered; do
     grep -E '^(VERIFIED|BLOCKED|POWER_MARK)' "$log"
     echo "SIGKILL guest phase=$phase status=$status"
 done
-echo 'PASS guest resets during an open write, staged commit and acknowledged commit'
+echo 'PASS guest resets during an open write, staged and acknowledged commits on new and reused slots'

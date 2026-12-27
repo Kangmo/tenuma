@@ -41,6 +41,9 @@ pub(super) struct Snapshot {
     pub generation: u64,
     pub state: State,
     tables: Vec<Image>,
+    // Local to one elected writer. A restarted or promoted writer can
+    // find inactive files left by a commit that never synced their names.
+    replica_names_synced: bool,
 }
 
 fn encode<T: Serialize>(value: &T) -> io::Result<Vec<u8>> {
@@ -67,32 +70,64 @@ fn sync_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 // Bound both open handles and outstanding syncs for larger transactions.
 const MAX_PENDING_FILES: usize = 10;
 
-#[derive(Default)]
 struct PendingWrites {
     files: Vec<File>,
+    sync_directories: bool,
 }
 
 impl PendingWrites {
-    fn write(&mut self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        let mut file = match File::create(path) {
-            Ok(file) => file,
+    fn open_with_flush(&mut self, open: impl Fn() -> io::Result<File>) -> io::Result<File> {
+        match open() {
             Err(error)
                 if !self.files.is_empty()
                     && matches!(error.raw_os_error(), Some(libc::EMFILE | libc::ENFILE)) =>
             {
-                // Retry only an open that ran out of descriptors, after
-                // synchronizing and closing our own outstanding handles.
+                // Retry only an exhausted open. A failed sync is terminal.
                 self.flush()?;
-                File::create(path)?
+                open()
             }
-            Err(error) => return Err(error),
-        };
+            result => result,
+        }
+    }
+
+    fn open_slot(&mut self, path: &Path) -> io::Result<File> {
+        // Without O_CREAT a successful open cannot add a directory entry.
+        // Once we need a directory barrier, later opens can create directly.
+        if !self.sync_directories {
+            let existing =
+                self.open_with_flush(|| File::options().write(true).truncate(true).open(path));
+            match existing {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    self.sync_directories = true;
+                }
+                result => return result,
+            }
+        }
+        self.open_with_flush(|| File::create(path))
+    }
+
+    fn write(&mut self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let mut file = self.open_slot(path)?;
         file.write_all(bytes)?;
         self.files.push(file);
         if self.files.len() == MAX_PENDING_FILES {
             self.flush()?;
         }
         Ok(())
+    }
+
+    fn finish(&mut self, replicas: &[PathBuf; 2]) -> io::Result<()> {
+        // Finish every file before syncing either directory. The directories
+        // are independent, but both must finish before staging CURRENT.
+        self.flush()?;
+        if !self.sync_directories {
+            return Ok(());
+        }
+        for dir in replicas {
+            let file = self.open_with_flush(|| File::open(dir))?;
+            self.files.push(file);
+        }
+        self.flush()
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -102,8 +137,8 @@ impl PendingWrites {
     }
 }
 
-// Only inactive slots enter a group. Every started sync is joined, even
-// on failure. No directory or manifest publication can race these writes.
+// A group holds either inactive files or replica directories. Join every
+// started sync even on failure before returning to the publisher.
 fn sync_files(files: &[File]) -> io::Result<()> {
     let Some((first, rest)) = files.split_first() else {
         return Ok(());
@@ -233,6 +268,7 @@ impl Storage {
             generation,
             state: next.state,
             tables: next.tables,
+            replica_names_synced: false,
         };
         Ok(true)
     }
@@ -243,7 +279,10 @@ impl Storage {
             .generation
             .checked_add(1)
             .ok_or_else(|| io::Error::other("generation exhausted"))?;
-        let mut pending = PendingWrites::default();
+        let mut pending = PendingWrites {
+            files: Vec::new(),
+            sync_directories: !previous.replica_names_synced,
+        };
         let bodies = std::mem::take(&mut state.db.tables);
         let mut tables = Vec::with_capacity(bodies.len());
         for (index, table) in bodies.iter().enumerate() {
@@ -271,10 +310,7 @@ impl Storage {
             generation,
             &bytes,
         )?;
-        pending.flush()?;
-        for dir in &self.replicas {
-            File::open(dir)?.sync_all()?;
-        }
+        pending.finish(&self.replicas)?;
         let crc = crc32fast::hash(&encode(&(magic, generation, blob))?);
         let temp = self.root.join("CURRENT.next");
         sync_write(&temp, &encode(&(magic, generation, blob, crc))?)?;
@@ -288,6 +324,7 @@ impl Storage {
             generation,
             state,
             tables,
+            replica_names_synced: true,
         })
     }
 }

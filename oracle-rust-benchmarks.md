@@ -2749,3 +2749,156 @@ The server still copies completed output once. In a separate kill test
 with an outstanding mapped reply of 72,046 bytes and an open write in
 another session, recovery returned the exact 72,031-byte committed
 result in a new slot. The old mapping stayed unchanged.
+
+## Replica directory synchronization, 2026-12-27
+
+Compared 773be03 against the same two warehouse traces with a writer
+that remembers whether it has established the replica filenames locally.
+In each full trace a separate process sent 400 independent writes and
+200 reads. Traced the release servers and their helper threads. Verified
+each reply against its expected byte range and the final generation 402.
+Parsed every publication between acquisition and release of the lock.
+
+| Per 400 commits, each seed | Previous | Current |
+|---|---:|---:|
+| Data and catalog file syncs | 3,800 | 3,800 |
+| Replica directory syncs | 800 | 10 |
+| Temporary manifest syncs | 400 | 400 |
+| Root syncs after rename | 400 | 400 |
+| All fsync calls | 5,400 | 4,610 |
+| Sync worker starts | 3,400 | 3,405 |
+
+Both seeds created names at commits 1, 2, 201, 202 and 301. On each
+other commit the inactive files opened without O_CREAT. Every modified
+file had a matching successful sync. The trace verified mirrored
+filenames, completion before required directory syncs, staging only
+after those calls returned, manifest sync before rename and parent
+sync before unlocking. Publication still requires a directory barrier
+on the first commit after startup or takeover even if all slots exist.
+
+### Why overlap alone was insufficient
+
+The old serial directory pair took 12.33 and 12.28 ms in the two
+isolated first-NewOrder traces. In the final build the calls overlapped
+for 5.83 and 5.80 ms but the pair still took 12.13 and 11.93 ms on
+the same ext4 device. The extra clone3 syscall cost 81 and 87 µs
+under strace. The first request still wrote 97,068 and 97,064 bytes
+and completed 14 syncs. The two simultaneous directory calls may
+benefit separate devices. This host did not establish such a gain.
+
+A preliminary build that only overlapped the two calls won two of
+eight paired medians for requests 3–32. Subsequent work focused on
+avoiding redundant directory calls after establishing both slot names.
+The interpretation uses the distinction between file and directory
+durability in the Linux [fsync documentation](https://man7.org/linux/man-pages/man2/fsync.2.html)
+and the [open flags](https://man7.org/linux/man-pages/man2/open.2.html).
+It assumes exclusive management of the directory by the service.
+
+With one spare descriptor, the first NewOrder released each synced
+handle before opening the next. In another run all ten helper starts
+returned EAGAIN. Both returned the expected result and completed all
+14 required syncs serially. A separate traced takeover after primary
+death synced both directories in generation 4, reused the names in
+generation 5 and recovered only IDs 1, 2 and 3. The private ID 42
+did not reappear.
+
+With tracing enabled, NewOrders 3–200 spent a median 12.43 and 12.50 ms
+from first data sync entry to last file completion on seeds A and B.
+Their median sums for temporary manifest and root sync were 12.15 and
+12.20 ms. They started nine sync workers each. The corresponding
+median sums of clone3 syscall durations were 1.04 and 1.08 ms.
+Those syscall intervals can overlap useful work. Tracing also changes
+timing. Use the separate untraced results below for throughput.
+
+### Independent durable requests
+
+Each client count ran once per seed. All 2,400 commits and 1,200 reads
+across the six new runs matched the expected replies without retries.
+Each primary was killed with an additional private write. The standby
+and a cold restart both recovered the nine expected tables at generation
+402 without that change. Rates include the 200 reads per run.
+
+| Seed | Clients | Previous req/s | Current req/s | Previous p50 ms | Current p50 ms | Previous p99 ms | Current p99 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 45.25 | 46.57 | 30.2 | 29.5 | 49.0 | 42.9 |
+| A | 2 | 44.94 | 45.03 | 59.0 | 61.1 | 91.9 | 84.7 |
+| A | 4 | 44.51 | 45.33 | 76.9 | 71.0 | 167.2 | 152.2 |
+| B | 1 | 45.22 | 45.87 | 29.8 | 30.0 | 48.4 | 44.3 |
+| B | 2 | 45.08 | 44.26 | 59.2 | 61.6 | 89.3 | 82.2 |
+| B | 4 | 41.02 | 45.72 | 95.6 | 90.4 | 219.5 | 157.2 |
+
+All six p99 values were lower in these runs. Four clients improved
+throughput by 1.8% on A and 11.5% on B. Two clients on B lost 1.8%.
+These are individual runs of the full mix. A lower syscall count
+does not imply a proportional throughput improvement.
+
+### Prepared SQL and hand-coded C
+
+Used the same two 600-request traces, checked against the previous
+input, transaction boundaries, expected outputs and C binaries with
+cmp. The clock starts after SQL preparation. Each fresh process runs one
+mixed trace. Each of the 12 configurations rotates the two SQL builds
+and the Clang scan and indexed controls for 15 rounds. The CPU column
+gives the first allowed CPU. Rates are median mixed requests/s. The
+paired percentage compares the two SQL builds. The C controls omit
+general SQL formatting and transactional undo. None of these timers
+includes a durable commit. These are local, unaudited workloads.
+
+| Seed | Workers | CPU | Previous SQL | Current SQL | Paired change | Wins | Prepare ms | Execute ms | C scan | C indexed | Indexed / SQL |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 207,189 | 201,408 | -3.13% | 1/15 | 23.155 | 2.979 | 220,819 | 1,169,951 | 5.81× |
+| A | 1 | 44 | 209,144 | 201,606 | -3.31% | 0/15 | 23.000 | 2.976 | 236,485 | 1,196,363 | 5.93× |
+| A | 2 | 2 | 259,722 | 246,081 | -1.75% | 5/15 | 18.673 | 2.438 | 291,296 | 928,035 | 3.77× |
+| A | 2 | 44 | 297,204 | 288,331 | -2.99% | 1/15 | 16.701 | 2.081 | 310,104 | 997,936 | 3.46× |
+| A | 4 | 2 | 454,754 | 441,664 | -2.88% | 6/15 | 13.222 | 1.358 | 244,916 | 707,888 | 1.60× |
+| A | 4 | 44 | 503,846 | 498,690 | -1.13% | 4/15 | 11.825 | 1.203 | 293,228 | 971,169 | 1.95× |
+| B | 1 | 2 | 206,882 | 207,216 | +0.17% | 8/15 | 23.295 | 2.896 | 230,583 | 1,199,436 | 5.79× |
+| B | 1 | 44 | 209,314 | 209,639 | +0.11% | 8/15 | 23.157 | 2.862 | 229,307 | 1,188,178 | 5.67× |
+| B | 2 | 2 | 291,757 | 290,672 | +1.97% | 10/15 | 17.038 | 2.064 | 333,219 | 1,021,184 | 3.51× |
+| B | 2 | 44 | 296,640 | 295,914 | -0.01% | 7/15 | 16.729 | 2.028 | 291,051 | 1,047,848 | 3.54× |
+| B | 4 | 2 | 462,447 | 479,190 | +2.06% | 8/15 | 14.089 | 1.252 | 257,518 | 681,499 | 1.42× |
+| B | 4 | 44 | 507,546 | 514,780 | +1.02% | 10/15 | 11.814 | 1.166 | 330,585 | 935,902 | 1.82× |
+
+The standalone volatile SQL runners from both releases compared
+byte-for-byte equal on both seeds. The storage change affects durable
+publication. The nominal new label won 68 of 180 pairs with a median
+difference of −0.98%. Differences between byte-identical SQL programs
+cannot establish an execution regression or gain from this change.
+Indexed C remained 1.42–1.95 times as fast as the current SQL label
+at four workers.
+
+A separate control kept argv[0] constant and rotated all four identical
+files against each input on CPUs 2 and 44, twelve rounds each. On B
+and CPU 2, even file medians ranged from 122,827 to 144,452 at one
+worker. On B and CPU 44 they ranged from 204,039 to 212,196.
+The host was shared and conditions varied between experiments.
+Retain the raw results and compare the two storage binaries separately.
+
+### Alternating durable NewOrders
+
+Alternated the prior and new servers in eight pairs per dataset and
+standby configuration, each starting with a fresh database and the same
+load. Each server executed the first 32 NewOrders over a persistent
+socket. Verified every reply, generation 34 and 10,160 order lines.
+The first two requests established the slot names. For each server
+run, took the median elapsed time for requests 3–32. The table reports
+the median of the eight run medians and the median paired elapsed
+change. A negative change means a faster new build.
+
+| Seed | Warm standby | Previous ms | Current ms | Paired change | Faster pairs |
+|---|---|---:|---:|---:|---:|
+| A | No | 27.752 | 27.792 | −0.37% | 5/8 |
+| B | No | 28.207 | 27.888 | −1.25% | 6/8 |
+| A | Yes | 30.013 | 29.913 | −1.30% | 6/8 |
+| B | Yes | 43.583 | 42.486 | −3.17% | 6/8 |
+
+The savings were smaller than the traced directory durations suggested.
+A separate observation sampled the writer thread's Linux syscall and
+descriptor during requests 3–32 on A, twice per build in reverse order
+without strace or a standby. Replica directories accounted for 2.7%
+and 4.8% of the old writer samples and none of the new ones. On the
+new build, data or catalog file syncs accounted for 45–46% and the
+manifest and root syncs together for another 46%. These are sample
+fractions from the calling thread, not CPU use or an attribution of
+all helper work. The host was busier during this diagnostic. No
+individual timing was discarded.

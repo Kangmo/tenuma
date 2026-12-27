@@ -1139,3 +1139,49 @@ both members before writing a suffix.
   I18 records the separate hidden sort key issue.
 - M39ab5c EXISTS / GAP. Measure the large-reply crossover in I19.
   Preserve fail-closed negotiation, transaction visibility and ACK.
+
+#### M40k — Overlap replica directory syncs
+
+- COMPOSITION / GAP. Preserve the existing complete data and catalog
+  flush. Then open both replica directories in the drained group and
+  reuse the existing scoped sync helper. Wait for both before staging
+  CURRENT.next. Never overlap the rename or root sync. On descriptor
+  exhaustion, flush the partial group and retry only the failed open.
+  Keep serial fallback when a thread cannot be spawned.
+- EXISTS / GAP. Use path-filtered strace EIO against each directory,
+  manifest write and sync, rename and root sync. Check the actual
+  path and operation, EOF, promotion and cold restart. Delay directory
+  entries to prove overlap and verify manifest ordering in a real trace.
+  Check descriptor and thread limits, both Docker placements, guest
+  resets, six durable workloads and both prepared Clang controls.
+
+##### M40k measured refinement — Reuse established names
+
+The overlap-only trial left the directory window near 12 ms on the
+single ext4 device. Reuse a successful directory barrier only within
+the uninterrupted life of one elected writer, in the required private
+directory. A default or refreshed snapshot has no such proof. The
+first commit on a promoted or restarted writer must cover all names,
+including any files left by a killed writer. Open existing inactive
+slots without create, truncating the same file. On a missing name,
+force both directory syncs before publishing. On any other open or
+sync failure, retain the existing fail-stop behavior. Always sync
+changed files, the staging manifest and the root after rename.
+Verify first-use, warm reuse, recreation on one replica, cold startup,
+an interrupted warm overwrite and an acknowledged warm overwrite.
+
+M40k COMPOSITION / HAVE for concurrent first publication, conservative
+restart and takeover, descriptor and helper fallback, creation and reuse
+tests and new and existing slot power cuts. The measured speedup depends
+on the workload, reader activity and filesystem.
+
+- M40m COMPOSITION / GAP. Measure standby decoding and shared publication
+  lock hold time on the same request stream. Compare a fresh load with
+  reuse of validated unchanged data under the existing protection.
+  Do not weaken checksum validation or promote an incomplete snapshot.
+- M40l EXISTS / GAP. Identify the cost of snapshot copying by table.
+  Compare shared row blocks with the hand-coded C preallocated rows,
+  retaining SQL rollback, variable-length values and numeric fidelity.
+- M39ac2c and M40d2 still require prepared worker profiling and bounded
+  intermediate memory and deadlines. Physical multi-node qualification,
+  host loss and the language gap registries remain open.
