@@ -30,3 +30,4 @@ The CLI has usage and startup, a local SQL session (line input, results/errors, 
 - [x] M39b. Require a Clang optimization record. Train, verify and measure the same C reference under LLVM full LTO and PGO.
 - [x] M39c. Shared native SQL batches with 1/2/4 workers. Reject nonlocal statements, roll back on worker failure, retain table order, compare every output against the original driver.
 - [x] M39d. Verify the prepared-site count, query and update parameter isolation, fallback, and indexed visibility after writes.
+- [x] M39e. Retain untouched resident rows, undo repeated changes and appended rows across workers, respect live external snapshots.

@@ -1,5 +1,7 @@
 // store.rs — resident tables with optional JSON persistence.
 mod lookup;
+mod partition;
+pub(crate) use partition::Partition;
 pub(crate) use lookup::Lookups;
 use crate::sql::ast::*;
 use std::fs;
@@ -51,6 +53,7 @@ impl Db {
 #[derive(Default)]
 pub struct Store {
     pub(crate) lookups: Lookups,
+    undo: std::collections::HashMap<String, partition::Undo>,
     pub db: Db,
     /// None means volatile. No path, file access or JSON codec in this mode.
     pub root: Option<PathBuf>,

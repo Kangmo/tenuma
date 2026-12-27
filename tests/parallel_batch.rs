@@ -95,3 +95,37 @@ fn prebound_programs_read_current_rows_and_keep_private_parameters() {
     assert_eq!(batch.prebound_statements(), 6);
     assert_eq!(batch.execute().unwrap(), expected);
 }
+
+#[test]
+fn batch_keeps_untouched_rows_and_undoes_writes_across_workers() {
+    let mut store = database();
+    let cell = |store: &Store| store.db.table("a").unwrap().rows[0].as_ptr();
+    let before = cell(&store);
+    let append = ["insert into a values(2,9)", "insert into b values(2,9)"].map(parse);
+    Batch::prepare(&mut store, &append, 2)
+        .unwrap()
+        .execute()
+        .unwrap();
+    assert_eq!(cell(&store), before, "copied an untouched row");
+    let failed = [
+        "update a set v=v+3 where id=1",
+        "update a set v=v*2 where id=1",
+        "insert into a values(3,11)",
+        "update a set v=v+1 where id=3",
+        "insert into b values(1,99)",
+    ]
+    .map(parse);
+    let original = run_sql_with("select * from a", &mut store);
+    assert!(Batch::prepare(&mut store, &failed, 2)
+        .unwrap()
+        .execute()
+        .is_err());
+    assert_eq!(run_sql_with("select * from a", &mut store), original);
+    let snapshot = store.db.clone();
+    Batch::prepare(&mut store, &failed[..2], 2)
+        .unwrap()
+        .execute()
+        .unwrap();
+    assert_eq!(snapshot.table("a").unwrap().rows[0][1].to_text(), "20");
+    assert!(run_sql_with("select v from a where id=1", &mut store).contains("46."));
+}

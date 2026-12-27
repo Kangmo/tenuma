@@ -1,10 +1,11 @@
 //! Atomic native batches for independent single-table statements.
 //! The exclusive borrow spans binding and publication. Each worker gets
-//! disjoint tables from the same version, with copy-on-write isolation.
+//! disjoint tables from the same version. Rollback uses a scoped undo log.
 use super::mutation::Update;
 use super::{ast::Expr, exec_stmt, plsql::PlException, Statement, Store};
 use crate::jit_emitter::{operations, Context, Emitter, MachineCode};
 use crate::mlir::direct::Plan;
+use crate::store::Partition;
 use std::{collections::VecDeque, thread};
 
 const MAX_WORKERS: usize = 64;
@@ -169,14 +170,13 @@ impl<'a> Worker<'a> {
         })
     }
 
-    fn run(&mut self, source: &Store, sql: &'a [Statement]) -> Result<Completed, String> {
-        let mut workspace = Store::memory();
-        workspace
-            .db
-            .tables
-            .extend(self.tables.iter().map(|&i| source.db.tables[i].clone()));
+    fn run(
+        &mut self,
+        store: &mut Store,
+        sql: &'a [Statement],
+    ) -> Result<Vec<(usize, String)>, String> {
         let mut frame = Frame {
-            store: &mut workspace,
+            store,
             bindings: std::mem::take(&mut self.bindings),
             sql,
             replies: Vec::with_capacity(self.count),
@@ -192,16 +192,8 @@ impl<'a> Worker<'a> {
         if let Some(error) = frame.error {
             return Err(error);
         }
-        Ok(Completed {
-            replies: frame.replies,
-            workspace,
-        })
+        Ok(frame.replies)
     }
-}
-
-struct Completed {
-    replies: Vec<(usize, String)>,
-    workspace: Store,
 }
 
 pub struct Batch<'a> {
@@ -285,35 +277,45 @@ impl<'a> Batch<'a> {
             .sum()
     }
 
-    /// Publish only after every worker has succeeded. On error, dropping
-    /// the private table versions leaves the caller's snapshot untouched.
+    /// The guards remain on the calling thread, even if a worker fails to
+    /// start or unwinds. No table becomes visible until all workers finish.
     pub fn execute(mut self) -> Result<Vec<String>, String> {
-        let source = &*self.store;
+        let mut slots: Vec<_> = self.store.db.tables.iter_mut().map(Some).collect();
+        let mut partitions: Vec<_> = self
+            .workers
+            .iter()
+            .map(|worker| {
+                let mut partition = Partition::default();
+                for &i in &worker.tables {
+                    partition.take(slots[i].take().unwrap());
+                }
+                partition
+            })
+            .collect();
         let sql = self.sql;
         let completed = thread::scope(|scope| {
             let mut jobs = Vec::new();
-            let (first, rest) = self.workers.split_first_mut().unwrap();
-            for worker in rest {
+            let mut lanes = self.workers.iter_mut().zip(&mut partitions);
+            let (first, main) = lanes.next().unwrap();
+            for (worker, workspace) in lanes {
                 jobs.push(
                     thread::Builder::new()
-                        .spawn_scoped(scope, move || worker.run(source, sql))
+                        .spawn_scoped(scope, move || worker.run(&mut workspace.store, sql))
                         .map_err(|e| e.to_string())?,
                 );
             }
-            let mut outputs = vec![first.run(source, sql)?];
+            let mut outputs = vec![first.run(&mut main.store, sql)?];
             for job in jobs {
                 outputs.push(job.join().map_err(|_| "ORA-00600: batch worker failed")??);
             }
             Ok::<_, String>(outputs)
         })?;
         let mut result = vec![String::new(); sql.len()];
-        for (worker, completed) in self.workers.iter().zip(completed) {
-            for (index, reply) in completed.replies {
-                result[index] = reply;
-            }
-            for (&index, table) in worker.tables.iter().zip(completed.workspace.db.tables) {
-                self.store.db.tables[index] = table;
-            }
+        for (index, reply) in completed.into_iter().flatten() {
+            result[index] = reply;
+        }
+        for partition in &mut partitions {
+            partition.publish = true;
         }
         Ok(result)
     }

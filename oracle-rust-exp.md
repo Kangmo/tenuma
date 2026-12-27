@@ -312,3 +312,6 @@ A parallel batch starts slower than pre-parsed autocommit on one core. Transacti
 
 ## M39d
 Extracting the projection binder changed the expression parameter from a slice to a borrowed vector. Rust rejected direct slice pattern matching with E0529. Use as_slice before checking the aggregate shape. The full debug suite passed after that change.
+
+## M39e
+ORDER_LINE was slow despite a small number of statements. First write cloned all rows to retain an unnecessary worker snapshot. Preserve only displaced rows and initial lengths under exclusive access. Test row addresses as well as values. Undo replacements in reverse order before truncating appends because a later update may have touched an inserted row.

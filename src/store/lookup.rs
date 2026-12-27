@@ -145,8 +145,12 @@ impl Store {
                 })
         });
         let target = self.db.table_mut(name).unwrap();
+        let mut undo = self.undo.get_mut(&target.name);
         for (pos, row) in changes {
-            target.rows[pos] = row;
+            let previous = std::mem::replace(&mut target.rows[pos], row);
+            if let Some(log) = &mut undo {
+                log.replaced.push((pos, previous));
+            }
         }
         let next = self.db.version(name).unwrap();
         for index in &mut self.lookups.0 {

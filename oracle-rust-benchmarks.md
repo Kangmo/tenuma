@@ -240,3 +240,21 @@ The four-worker median execution time fell to 22.043 ms. Median preparation
 rose to 33.205 ms, so this optimization alone did not improve total latency
 for a one-off four-worker batch. Clang indexed C in these rounds reached
 1,411,492 / 1,258,994 / 917,361 operations/s.
+
+### Scoped row undo
+
+The current batch borrows each touched table exclusively and saves displaced
+rows until all workers succeed. This avoids copying untouched rows when no
+other reader needs the previous version. Existing snapshots still use
+copy-on-write. Eleven paired rounds gave the following medians.
+
+| Workers | SQL prepare ms | SQL execution ms | SQL operations/s | Clang scan operations/s | Clang indexed operations/s |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 33.148 | 22.172 | 27,061 | 258,606 | 1,491,840 |
+| 2 | 33.092 | 17.685 | 33,928 | 307,119 | 1,293,449 |
+| 4 | 33.259 | 15.032 | 39,914 | 291,018 | 951,241 |
+
+The timed SQL batch scaled 1.48× from one to four workers. Indexed C
+remained 23.8× faster at four workers. Sequential SQL text in the same
+rounds reached 14,554 operations/s. Adding SQL preparation to execution
+still costs more than running the SQL text once.

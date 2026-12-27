@@ -769,3 +769,6 @@ Checked the binding whitelist, disjoint source grouping, bounded scoped thread c
 
 ## M39d
 Moved the one-statement projection and update binders into shared Plan and Update code. Read slots are valid for the lifetime of the exclusive store borrow. No DDL is allowed between binding and use. Emission appends one binding per specialized call. The generated call removes exactly one binding from its typed queue. Control exits immediately on any error. Index lookup and mutation validation still use the current table at execution time. Checked paths through select_rows, mutation::update, Worker::compile, Worker::run, native leaf errors and result assembly.
+
+## M39e
+Traced exclusive Store borrow → scoped table partitions → native statement writes → partition Drop. Every table appears in one queue. No query can observe an empty placeholder. Table handles return after scoped threads have exited, including on worker failure. UPDATE saves each displaced row in order and rollback replays the log backwards before removing appends. The guard supports read, append and replacement only. DDL, table deletion and cross-table operations are excluded by the dependency proof. A live external Arc or savepoint still forces the original copy-on-write isolation. Table identity checks prevent a stale lookup from matching a mutated version.
