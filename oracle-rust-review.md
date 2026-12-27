@@ -1714,3 +1714,15 @@ The new meter samples the parsed single statement separately from
 typed rows and prepared execution. A warm run checks exact text first.
 The report requires timed, traced and metered samples for each size.
 A growth to one allocation per returned row fails the guard.
+
+Post-commit review of f2c27d8
+
+Reindexed src and tests and checked 35 graph paths. Corrected the
+exec_stmt path to sql.mod.exec_stmt and read the statements macro arms
+for SELECT and compound queries directly. The graph does not expand
+these calls. Its Slot::map edge from general_rows is a name collision.
+Only HA delivery has the negotiated slot. Confirmed that finish has
+only standalone and render callers, while batch ranges use take_range.
+Checked early exit and byte counts through Session::complete, inline
+errors and the ACK branch. Reviewed meter warmup and allocation guard
+against all sizes. No new correctness defect found.
