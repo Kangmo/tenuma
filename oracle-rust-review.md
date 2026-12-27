@@ -2229,3 +2229,18 @@ warehouse throughput gap persists. Capture 82 records the live release.
 - No unsafe alias, new index arithmetic or new publication ordering.
   Arc::make_mut still honors readers, external weak handles, savepoints
   and parent caches. Validation and applied-prefix undo are unchanged.
+
+### 0bba6b3 post-commit review, 2026-12-28
+
+Inspected 49 bidirectional graph roots spanning worker generation,
+native execution, storage, rollback, direct reads, regression tests and
+the replay. Manually checked the missing Frame::start_group edge to
+Lookups::start_group and the graph's spurious Store::new edge for
+Weak::new. Only the worker activates the scoped directory. The rule
+queue advances at each boundary. Neither an error exit nor partition
+publication transfers that directory to the caller. Append still
+refreshes empty scoped tokens to extend buckets, while replacements
+skip retagging after checking the affected keys. A live observer still
+forces copy-on-write. No new correctness defect found. Capture 83
+shows the verified release. HISTORY, I16 and the indexed C gap remain
+open.
