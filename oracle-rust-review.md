@@ -2045,3 +2045,18 @@ the warmed scan regression.
   grid to primary buckets, changed keys trigger invalidation and rollback
   retains the old snapshot. No client receives a table pointer. The
   existing shared reply copy and acknowledgement path is unchanged.
+
+### 2bb9a40 post-commit review, 2026-12-28
+
+Inspected 51 bidirectional graph traces across src and tests. Checked
+generic method names against source. For example, the length inside
+Grid::runs belongs to the coordinate slice or its chunk. The graph
+also offered Buckets::len, which is not called there. Traced from the
+candidate, resident and mutation callers to the bound check and back
+through rollback and key changes. In particular, the single-column
+lookup cannot accidentally consume a pair run. The order proof uses
+a cloned cursor and leaves the stream at its first hit. The nonzero
+start test and both live CLI profiles verify the original count. No
+new correctness issue found. The performance findings remain in I16
+and I27. Capture 78 was inspected and the release still matched the
+measured executable.
