@@ -2190,3 +2190,21 @@ defect found. Capture 80 shows a fresh live recovery and overlap.
   size_hint, WriteRules and the generated invocation error path. No new
   unsafe operation, change to the marker protocol or data-dependent
   opcode dispatch.
+
+### c274313 post-commit review, 2026-12-28
+
+Checked 48 bidirectional graph roots across the emitter, mutation
+kernels, validation, storage, batch execution and benchmark callers.
+Manually resolved the closures selected in compile and the cursor
+length edge. The graph suggested Column::len, but Positions implements
+ExactSizeIterator and reports remaining indices. Empty input stops at
+the first call. A rejected last row terminates without an extra fetch.
+An error or panic leaves invoke with a negative result and branches
+out before the continuation test. The counter is test-only.
+
+Predicate and SET expressions borrow the original input. Required
+column and key checks finish before replacement. Failed staging cannot
+publish a prefix, and rollback of a later failure uses only applied
+undo entries. DELETE retains surviving rows in order. No new correctness
+defect found. I16 remains open for projection timing. The measured
+warehouse throughput gap persists. Capture 82 records the live release.
