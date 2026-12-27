@@ -751,3 +751,6 @@ Traced Prepared::new, codegen_type, lookup_compiled, load_var, call_libm and Pre
 
 ## M36
 The comparison driver checks unique source anchors, builds into a fresh directory and runs one bounded child at a time. It rejects mismatched data, query failures and missing outputs. The SQLite callback borrows both C arrays only during the synchronous call and copies all data. Numeric tolerance is appropriate to the seeded floating-point amounts. Fixed-width text fields are compared using the generated delimited format. The comparison is limited to the supplied deterministic workloads.
+
+## M37
+Reviewed export → private driver → trace → canonical cells and replay → run_sql_with / exec_stmt → byte comparison. Anchors must be unique. The driver validates row counts and successful operations. Scale and delimiter checks are specific to this fixture. Every timed SQL output is retained until verification. Optional SQLite instrumentation keeps the same unique-anchor guard.

@@ -19,3 +19,4 @@
 - 5e58805 post-commit. Traced both qualified lookup_compiled entry points and inspected the release disassembly and NUMA trace. Cargo build --release --locked --lib produced the exact rlib used by the control gate.
 - M36. Reviewed optional comparator and SQLite adapter. Bind the ABI only in the private control driver, keep C strings valid during the call, copy callback results before returning, catch callback panics and check every process status. Original driver templates still emit oracle-rust Markdown inside scratch. Use the named logs as documented.
 - 640302c reviewed after commit. Indexed the optional test directory, traced main to verify to same_rows and the SQLite callback. No further defects identified in the seeded comparison. The report links the vendor disclosures and separates their units from local rates.
+- M37 reviewed. Replay rejects truncated SQL, missing reads and incorrect payment increments. No product code changes.

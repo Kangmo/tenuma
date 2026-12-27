@@ -294,3 +294,6 @@ The same-DDL SQLite rate was lower, but the local engine builds automatic lookup
 
 ## M35
 Changing a WHERE key allocated another executable mapping. Embedding every literal in code made the cache track literal cardinality. Put constants in the invocation frame and key kernels by the actual instructions and column layout. The check reduced 264 RX publications to 8. Preserve rdi across every libm call since later operands may now be frame loads. Test that two invocations sharing a mapping see their own values.
+
+## M37
+Formatted numeric outputs and stored integers can differ in representation. Normalize fixture numbers at hundredths, reject excess precision, tag NULL and stored text separately, and compare each row in order. Preserve the original output stream until timing ends.

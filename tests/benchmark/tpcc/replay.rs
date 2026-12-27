@@ -1,0 +1,69 @@
+mod canonical;
+use oracle_rust::{
+    sql::{exec_stmt, lexer::Lexer, parser::Parser, run_sql_with},
+    store::Store,
+};
+use std::{fs, time::Instant};
+
+fn check(name: &str, actual: &str) {
+    let expected = fs::read_to_string(name).unwrap();
+    if expected != actual {
+        let at = expected
+            .bytes()
+            .zip(actual.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        panic!("{name} mismatch at byte {at}");
+    }
+}
+
+fn main() {
+    let mode = std::env::args().nth(1).unwrap();
+    let mut store = Store::memory();
+    for sql in fs::read_to_string("load.sql").unwrap().lines() {
+        let output = run_sql_with(sql, &mut store);
+        assert!(!output.starts_with("ORA-"), "{output}");
+    }
+    check("initial.tsv", &canonical::snapshot(&store));
+    let workload = fs::read_to_string("workload.sql").unwrap();
+    let sql: Vec<_> = workload.lines().collect();
+    assert_eq!(sql.len(), 4851, "statement count mismatch");
+    let mut outputs = Vec::with_capacity(sql.len());
+    let prepare_start = Instant::now();
+    let parsed = match mode.as_str() {
+        "text" => None,
+        "parsed" => Some(
+            sql.iter()
+                .map(|s| Parser::new(Lexer::new(s).tokens()).parse())
+                .collect::<Vec<_>>(),
+        ),
+        _ => panic!("expected text or parsed"),
+    };
+    let prepare = prepare_start.elapsed();
+    let start = Instant::now();
+    if let Some(statements) = parsed.as_ref() {
+        for stmt in statements {
+            outputs.push(exec_stmt(stmt, &mut store));
+        }
+    } else {
+        for statement in &sql {
+            outputs.push(run_sql_with(statement, &mut store));
+        }
+    }
+    let elapsed = start.elapsed();
+    let mut reads = String::new();
+    for (statement, output) in sql.iter().zip(outputs) {
+        assert!(!output.starts_with("ORA-"), "{output}");
+        if statement.starts_with("SELECT ") {
+            canonical::read(&mut reads, &output);
+        }
+    }
+    check("reads.expected", &reads);
+    check("final.expected", &canonical::snapshot(&store));
+    println!(
+        "sql-{mode} prepare_ns={} elapsed_ns={} ops_s={:.2}",
+        prepare.as_nanos(),
+        elapsed.as_nanos(),
+        600.0 / elapsed.as_secs_f64()
+    );
+}

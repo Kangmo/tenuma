@@ -175,3 +175,11 @@ M30 refinement from profile and code review. A text BETWEEN scan requested 42092
 - M36 COMPOSITION / PARTIAL. Retain the same-host SQLite comparison as an optional reproducible test. Use the existing SQL workload generators unchanged. Validate row counts, result contents, expected fixture count and command success. Keep SQLite outside the product dependency graph.
 - M35 EXISTS / HAVE. 101 default release tests and the explicit Linux policy test passed. The optimized comparison produced 11207.66 operations/s and 7.859 ms. A separate differential matched all 14 outputs.
 - M36 COMPOSITION / HAVE. Standalone control test and five rounds passed. Each compared 14 default and nine indexed outputs. The external products were not installed. See oracle-rust-benchmarks.md for primary disclosures, units and reproduction.
+
+### C reference and production readiness — Gap Registry
+| Milestone | Component | Supply | Acceptance |
+|---|---|---|---|
+| M37 | COMPOSITION | HAVE | Export original nine tables, typed requests, SQL stream, every SELECT and final tables from the existing seeded harness. Verify replay. The C cross-check follows in M38. |
+| M38 | NEW | GAP | C scan and indexed implementations of five operations, one shared warehouse, deterministic transaction dependencies, one and multiple threads, bounded runner and sanitizer checks. Measure original SQL and pre-parsed native execution on the exact same trace. |
+| M39 | EXISTS | PARTIAL | Profile the largest gaps and apply reference techniques to general SQL. Test-first for semantics and resource use. Recheck the workload, recovery, concurrency and analytical outputs. |
+| M40+ | EXISTS | PARTIAL | Production hardening. Audit startup, parser and JIT limits, transaction isolation, atomicity, durability under faults, backup/restore, monitoring, operator controls, access control, concurrency and wire compatibility. Exercise failover and cold recovery. Keep I1–I9 and PL/SQL coverage open until verified. |

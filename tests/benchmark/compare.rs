@@ -64,14 +64,8 @@ fn verify(dir: &Path, engine: &str) {
 
 // Inject only the transport, optional indexes and untimed verification.
 // Fail closed if upstream edits invalidate an instrumentation location.
-fn replace(source: &mut String, anchor: &str, replacement: &str) {
-    assert_eq!(
-        source.matches(anchor).count(),
-        1,
-        "driver changed at {anchor}"
-    );
-    *source = source.replace(anchor, replacement);
-}
+mod instrument;
+use instrument::replace;
 fn build(dir: &Path, workload: &str, library: &str) {
     let mut source = fs::read_to_string(format!("src/bin/{workload}.rs")).unwrap();
     replace(
