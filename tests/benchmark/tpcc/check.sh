@@ -26,18 +26,18 @@ if [[ -z ${TPCC_SEED+x} ]]; then
 fi
 test "$(grep -c '^SELECT ' workload.sql)" = "$(wc -l < reads.expected)"
 test "$(grep -Ec '^(INSERT|UPDATE) ' workload.sql)" = 2300
+timeout 30 ./replay export
 for mode in text parsed batch-1 batch-2 batch-4; do
     timeout 30 ./replay "$mode"
 done
-timeout 30 ./replay export
 test "$(wc -l < transactions.tsv)" = 600
 read -r sql_bytes reply_bytes < <(tail -1 transactions.tsv)
 test "$sql_bytes" = "$(wc -c < workload.sql)"
 test "$reply_bytes" = "$(wc -c < replies.expected)"
-for file in reads.expected final.expected workload.sql; do
+for file in reads.expected final.expected workload.sql replies.expected; do
     mv "$file" "$file.good"
     tail -n +2 "$file.good" > "$file"
-    if timeout 30 ./replay text >"$file.log" 2>&1; then
+    if timeout 30 ./replay batch-1 >"$file.log" 2>&1; then
         echo "accepted truncated $file" >&2
         exit 1
     fi
@@ -47,7 +47,7 @@ done
 # A wrong successful mutation must also be observable even at the same count.
 mv workload.sql workload.sql.good
 sed '0,/c_payment_cnt + 1/s//c_payment_cnt + 2/' workload.sql.good > workload.sql
-if timeout 30 ./replay parsed >mutation.log 2>&1; then
+if timeout 30 ./replay batch-4 >mutation.log 2>&1; then
     echo "accepted wrong update" >&2
     exit 1
 fi

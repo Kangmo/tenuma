@@ -130,3 +130,4 @@ reverse engineer it; build an Oracle DBMS server binary from scratch in Rust.
 - The owner requires LLVM Clang with full compiler optimization for the hand-coded C program.
 - Target hand-written C throughput with SQL-generated assembly running on multiple threads, preserving the shared dataset and all results.
 - Profile per-row expenses including system calls, allocation, copying, lookup, constraint checks, synchronization and formatting. Separate setup from execution on the verified workload.
+- Compare hand-coded C execution only with execution of already prepared SQL. Complete parsing, binding and native compilation before starting the execution clock. Show preparation separately.

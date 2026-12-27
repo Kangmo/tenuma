@@ -856,3 +856,25 @@ restart. The initial comparison allows independent append order and less
 than 1e-7 absolute rounding drift in the single final warehouse total.
 Post-kill comparisons require the exact prior bytes, including row order.
 The test uses real engine processes in disposable directories only.
+
+### M39p prepared execution
+
+Traced parse_batch through both entries into Worker::compile. Strict
+compilation accepts only bound reads, updates and literal inserts. Binding
+can drop a partial worker without executing any statement. The exclusive
+store borrow preserves schema slots. Probe retains only the column and key.
+The current table version is selected for each execution. Check both
+conjunction branches before using an index. Numeric and typed programs
+retain private arguments. Packed count compiles both tails without reading
+a row. A missing SIMD site uses the prepared scalar loop.
+
+Traced regular and prepared INSERT through Frame. Both use positions
+0..rows.len(). A regular insert builds one row before validation. A
+prepared insert already owns the full buffer. Uniqueness sees only the
+validated prefix and live rows. Failure drops the frame before publication.
+Successful publication uses the same append, finish and reply functions.
+RETURNING still borrows the final inserted slice. Checked cross-worker
+abort, duplicate keys, NULL, missing columns and caller rollback. No new
+unsafe code or serialized data format. The benchmark checks all replies
+and the final database outside the clock. C keeps the old inner interval
+and measures the outer interval with the same monotonic clock.

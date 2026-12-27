@@ -1,7 +1,7 @@
 //! Atomic native batches for independent single-table statements.
 //! The exclusive borrow spans binding and publication. Each worker gets
 //! disjoint tables from the same version. Rollback uses a scoped undo log.
-use super::mutation::Update;
+use super::mutation::{Insert, Update};
 use super::{ast::Expr, exec_stmt, plsql::PlException, Statement, Store};
 use super::{prepared::Templates, RowCtx};
 use crate::jit_emitter::{operations, Context, Emitter, MachineCode};
@@ -130,6 +130,7 @@ impl Frame<'_, '_> {
 struct Bindings<'a> {
     reads: VecDeque<Plan<'a>>,
     writes: VecDeque<Update<'a>>,
+    inserts: VecDeque<Insert<'a>>,
 }
 
 struct Worker<'a> {
@@ -145,6 +146,7 @@ impl<'a> Worker<'a> {
         store: &Store,
         sql: &'a [Statement],
         groups: Vec<(usize, Vec<usize>)>,
+        strict: bool,
     ) -> Result<Self, String> {
         let mut emitter = Emitter::<Program>::new();
         let done = emitter.label();
@@ -161,7 +163,12 @@ impl<'a> Worker<'a> {
             count += indices.len();
             for index in indices {
                 let stmt = &sql[index];
-                if let Some(plan) = Plan::bind_with(stmt, store, &mut prepare, Some(&mut filters)) {
+                if let Some(mut plan) =
+                    Plan::bind_with(stmt, store, &mut prepare, Some(&mut filters))
+                {
+                    if strict {
+                        plan.prepare(&schema)?;
+                    }
                     bindings.reads.push_back(plan);
                     emitter.call(done, move |frame: &mut Frame| {
                         let plan = frame.bindings.reads.pop_front().unwrap();
@@ -173,18 +180,37 @@ impl<'a> Worker<'a> {
                         frame.reply(index, output)
                     });
                 } else if let Statement::Update(name, set, condition) = stmt {
-                    bindings.writes.push_back(Update::bind(
+                    let mut update = Update::bind(
                         &store.db.tables[table],
                         name,
                         set,
                         condition.as_ref(),
                         &mut prepare,
-                    ));
+                    );
+                    if strict {
+                        update.prepare(&schema)?;
+                    }
+                    bindings.writes.push_back(update);
                     emitter.call(done, move |frame: &mut Frame| {
                         let update = frame.bindings.writes.pop_front().unwrap();
                         let output = update.execute(frame.store);
                         frame.reply(index, output)
                     });
+                } else if let Some(insert) = Insert::bind(&store.db.tables[table], stmt) {
+                    if strict {
+                        insert.prepare()?;
+                    }
+                    bindings.inserts.push_back(insert);
+                    emitter.call(done, move |frame: &mut Frame| {
+                        let insert = frame.bindings.inserts.pop_front().unwrap();
+                        let output = insert.execute(frame.store);
+                        frame.reply(index, output)
+                    });
+                } else if strict {
+                    return Err(format!(
+                        "ORA-02070: statement {} requires runtime binding",
+                        index + 1
+                    ));
                 } else {
                     emitter.call(done, move |frame: &mut Frame| {
                         let output = exec_stmt(&frame.sql[index], frame.store);
@@ -197,6 +223,12 @@ impl<'a> Worker<'a> {
         }
         if super::native::tracing() {
             eprintln!("sql-native: templates statements={count} reused={reused}");
+            eprintln!(
+                "sql-native: bound reads={} updates={} inserts={}",
+                bindings.reads.len(),
+                bindings.writes.len(),
+                bindings.inserts.len()
+            );
         }
         emitter.bind(done);
         let code = emitter.finish().map_err(|e| e.to_ora_string())?;
@@ -249,6 +281,26 @@ impl<'a> Batch<'a> {
         sql: &'a [Statement],
         workers: usize,
     ) -> Result<Self, String> {
+        Self::compile(store, sql, workers, false)
+    }
+
+    /// Prepare a single-use executable batch without running any statements.
+    /// Reject generic dispatch and compile all native paths, including typed
+    /// numeric exits. Index probes and constraints see live data at execution.
+    pub fn prepare_executable(
+        store: &'a mut Store,
+        sql: &'a [Statement],
+        workers: usize,
+    ) -> Result<Self, String> {
+        Self::compile(store, sql, workers, true)
+    }
+
+    fn compile(
+        store: &'a mut Store,
+        sql: &'a [Statement],
+        workers: usize,
+        strict: bool,
+    ) -> Result<Self, String> {
         parallel::check_limits(sql.len(), workers)?;
         let tables = &store.db.tables;
         if store.root.is_some()
@@ -291,7 +343,9 @@ impl<'a> Batch<'a> {
             *load += queue.1.len();
             groups.push(queue);
         }
-        let workers = parallel::run(lanes, |(_, groups)| Worker::compile(store, sql, groups))?;
+        let workers = parallel::run(lanes, |(_, groups)| {
+            Worker::compile(store, sql, groups, strict)
+        })?;
         Ok(Self {
             store,
             sql,
@@ -308,11 +362,11 @@ impl<'a> Batch<'a> {
         self.workers.iter().map(|w| w.reused).sum()
     }
 
-    /// Number of direct projection/count and UPDATE sites bound before execution.
+    /// Number of direct reads, updates and literal inserts bound before execution.
     pub fn prebound_statements(&self) -> usize {
         self.workers
             .iter()
-            .map(|w| w.bindings.reads.len() + w.bindings.writes.len())
+            .map(|w| w.bindings.reads.len() + w.bindings.writes.len() + w.bindings.inserts.len())
             .sum()
     }
 

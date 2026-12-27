@@ -2,7 +2,7 @@
 mod lookup;
 mod partition;
 pub(crate) use partition::Partition;
-pub(crate) use lookup::Lookups;
+pub(crate) use lookup::{Lookups, Probe};
 use crate::sql::ast::*;
 use std::fs;
 use std::path::PathBuf;

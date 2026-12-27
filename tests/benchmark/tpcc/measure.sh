@@ -22,13 +22,9 @@ for ((i=0; i<${ROUNDS:-11}; ++i)); do
         run_sql batch-4 "$four"
         run_sql batch-2 "$two"
         run_sql batch-1
-        run_sql parsed
-        run_sql text
         for n in 4 2 1; do run_c indexed "$n"; run_c scan "$n"; done
     else
         for n in 1 2 4; do run_c scan "$n"; run_c indexed "$n"; done
-        run_sql text
-        run_sql parsed
         run_sql batch-1
         run_sql batch-2 "$two"
         run_sql batch-4 "$four"

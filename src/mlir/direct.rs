@@ -105,10 +105,18 @@ fn compile(width: usize, ordered: bool) -> Result<MachineCode<Direct>, PlExcepti
     code.finish()
 }
 
+fn kernel(width: usize, ordered: bool) -> Result<&'static MachineCode<Direct>, String> {
+    let sites = if ordered { &ORDERED } else { &SITES };
+    sites[width]
+        .get_or_init(|| compile(width, ordered))
+        .as_ref()
+        .map_err(PlException::to_ora_string)
+}
+
 pub(crate) struct Plan<'a> {
     name: &'a str,
     pub(crate) columns: &'a [String],
-    condition: &'a Expr,
+    probe: Option<crate::store::Probe>,
     packed: Option<Filter>,
     slots: [usize; MAX_COLUMNS],
     width: usize,
@@ -224,7 +232,7 @@ impl<'a> Plan<'a> {
         Some(Self {
             name,
             columns: cols,
-            condition,
+            probe: crate::store::Probe::bind(table, condition),
             slots,
             width,
             packed: if count {
@@ -235,6 +243,17 @@ impl<'a> Plan<'a> {
             predicate,
             ordering,
         })
+    }
+
+    pub(crate) fn prepare(&mut self, schema: &RowCtx) -> Result<(), String> {
+        kernel(self.width, self.ordering.is_some())?;
+        if let Predicate::Scalar(predicate) = &mut self.predicate {
+            predicate.prepare(schema)?;
+        }
+        if let Some(filter) = &self.packed {
+            filter.prepare();
+        }
+        Ok(())
     }
 
     pub(crate) fn execute(self, store: &mut Store) -> Result<Vec<Vec<Value>>, String> {
@@ -250,7 +269,7 @@ impl<'a> Plan<'a> {
         }
         let Self {
             name,
-            condition,
+            probe,
             slots,
             width,
             predicate,
@@ -258,12 +277,8 @@ impl<'a> Plan<'a> {
             ..
         } = self;
         let ordered = ordering.is_some();
-        let sites = if ordered { &ORDERED } else { &SITES };
-        let code = match sites[width].get_or_init(|| compile(width, ordered)) {
-            Ok(code) => code,
-            Err(error) => return Err(error.to_ora_string()),
-        };
-        let hits = store.candidates(name, Some(condition));
+        let code = kernel(width, ordered)?;
+        let hits = store.probe(name, probe);
         let table = store
             .db
             .table(name)

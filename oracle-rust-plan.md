@@ -317,3 +317,24 @@ M40e EXISTS / HAVE. Both seeds passed with three client counts, a live
 standby, two kills and cold recovery. M40f EXISTS / GAP. Investigate
 bounded concurrent or batched file synchronization before publishing a
 generation. Preserve both durable copies and test every failure boundary.
+
+M39p. The previous timer excluded Batch::prepare but still admitted
+generic dispatch and lazy generation. Use the same driver, table queues,
+native scalar ABIs and mutation loop. Add a strict prepared entry point.
+Bind literal insert rows with the existing SQL row builder and precompute
+equality probe descriptors. Prepare both numeric and typed exits and both
+packed tails without running any request. Keep row lookup, validation,
+rollback and response construction in execution. Reject incomplete plans
+before starting comparisons. Measure worker launch through join on both
+sides and retain C's inner loop timer as a separate diagnostic. Require
+zero executable publications inside execute and exact replies and final
+tables on both seeds. Text and parsed paths remain correctness controls.
+
+M39p EXISTS / HAVE. All 4,851 and 4,852 sites prebound, zero late
+publication in the one- and four-worker traces. Both seeds passed the
+prepared-only comparison. The batch object currently consumes its
+parameters on execution. M39q EXISTS / GAP. Borrow candidate positions
+where the version remains immutable to avoid per-statement cloning.
+Measure against the strict prepared baseline at all worker counts.
+M39r EXISTS / GAP. Evaluate reusable bindings for repeated execution
+with different input values and schema invalidation.

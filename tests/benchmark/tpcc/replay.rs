@@ -71,8 +71,9 @@ fn main() {
     #[cfg(cost_probe)]
     let sample = costs::Sample::start("bind", sql.len(), 1);
     let batch = workers.map(|n| {
-        let plan = Batch::prepare(&mut store, parsed.as_ref().unwrap(), n).unwrap();
+        let plan = Batch::prepare_executable(&mut store, parsed.as_ref().unwrap(), n).unwrap();
         assert_eq!(plan.workers(), n);
+        assert_eq!(plan.prebound_statements(), sql.len());
         plan
     });
     let prepare = prepare_start.elapsed();
@@ -104,6 +105,9 @@ fn main() {
     }
     check("reads.expected", &reads);
     check("final.expected", &canonical::snapshot(&store));
+    if workers.is_some() {
+        check("replies.expected", &format!("{}\n", outputs.join("\n")));
+    }
     if mode == "export" {
         // Dedicated untimed control for the durable CLI. Compare even
         // affected-row counts, column headers and exact numeric formatting.
@@ -125,8 +129,14 @@ fn main() {
         fs::write("tables.expected", expected).unwrap();
         return;
     }
+    // Text and parse-only runs are correctness controls. Only publish
+    // rates for complete executable plans after checking every result.
+    let Some(workers) = workers else {
+        println!("verified {mode}");
+        return;
+    };
     println!(
-        "sql-{mode} prepare_ns={} elapsed_ns={} ops_s={:.2}",
+        "sql-prepared-{workers} prepare_ns={} elapsed_ns={} ops_s={:.2}",
         prepare.as_nanos(),
         elapsed.as_nanos(),
         600.0 / elapsed.as_secs_f64()

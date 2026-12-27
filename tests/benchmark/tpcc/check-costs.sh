@@ -81,8 +81,8 @@ awk '
         split($i, field, "=")
         if (field[1] == "publish") published = field[2]
     }
-    if (published > 32) {
-        print "unexpected repeated native publication", $0
+    if (($2 == "execute" && published != 0) || ($2 == "bind" && (published < 1 || published > 64))) {
+        print "unexpected native publication", $0
         failed = 1
     }
 }

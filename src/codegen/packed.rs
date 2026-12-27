@@ -72,18 +72,29 @@ impl Filter {
         Some((schema.slot(column)?, value.numeric_key()?))
     }
 
+    fn kernel(&self, tail: usize) -> Option<&'static Code> {
+        // Generate distinct tails so an odd group never reads past its end.
+        static SITES: [[OnceLock<Option<Code>>; 2]; 8] =
+            [const { [const { OnceLock::new() }; 2] }; 8];
+        SITES[self.comparison as usize][tail]
+            .get_or_init(|| compile(self.comparison, tail != 0))
+            .as_ref()
+    }
+
+    pub fn prepare(&self) {
+        // Earlier writes may change parity. A missing optional kernel
+        // selects the already compiled scalar scan.
+        for tail in 0..=1 {
+            let _ = self.kernel(tail);
+        }
+    }
+
     pub fn count(&self, values: &[f64]) -> Option<i64> {
         if values.len() < 2 {
             return None;
         }
-        // Generate distinct tails so an odd group never reads past its end.
-        static SITES: [[OnceLock<Option<Code>>; 2]; 8] =
-            [const { [const { OnceLock::new() }; 2] }; 8];
         let tail = values.len() % 2;
-        let site = &SITES[self.comparison as usize][tail];
-        let code = site
-            .get_or_init(|| compile(self.comparison, tail != 0))
-            .as_ref()?;
+        let code = self.kernel(tail)?;
         // SAFETY: Linux x86-64 SysV passes the slice base in rdi, the
         // nonzero even prefix length in rsi and threshold in xmm0. Only
         // the odd-length site accesses values[prefix]. Code is static RX.

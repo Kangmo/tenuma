@@ -30,7 +30,16 @@ enum Fallback {
 
 struct Parameterized {
     ir: expr::Program,
-    code: OnceLock<TypedCode>,
+    code: OnceLock<Result<TypedCode, super::plsql::PlException>>,
+}
+
+impl Parameterized {
+    fn kernel(&self) -> Result<&TypedCode, String> {
+        self.code
+            .get_or_init(|| TypedCode::from_ir(&self.ir))
+            .as_ref()
+            .map_err(|e| e.to_ora_string())
+    }
 }
 
 impl PreparedExpr {
@@ -64,7 +73,7 @@ impl PreparedExpr {
         self.with_inputs(row, &[])
     }
 
-    pub(crate) fn with_inputs(&mut self, row: &RowCtx, inputs: &[Value]) -> Value {
+    fn bind_schema(&mut self, row: &RowCtx) {
         if let Fallback::Local { ir, bound, .. } = &mut self.fallback {
             if !*bound {
                 if let Some(native) = &mut self.native {
@@ -74,6 +83,24 @@ impl PreparedExpr {
                 *bound = true;
             }
         }
+    }
+
+    /// Prepare typed exits too. Numeric columns can contain NULL at execution.
+    pub(crate) fn prepare(&mut self, schema: &RowCtx) -> Result<(), String> {
+        self.bind_schema(schema);
+        match &mut self.fallback {
+            Fallback::Local { ir, code, .. } => {
+                *code = Some(TypedCode::from_ir(ir).map_err(|e| e.to_ora_string())?);
+            }
+            Fallback::Shared { program, .. } => {
+                program.kernel()?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn with_inputs(&mut self, row: &RowCtx, inputs: &[Value]) -> Value {
+        self.bind_schema(row);
         if let Some(value) = self.native.as_mut().and_then(|native| native.run(row)) {
             return value;
         }
@@ -85,9 +112,7 @@ impl PreparedExpr {
                 inputs,
             ),
             Fallback::Shared { program, arguments } => (
-                program.code.get_or_init(|| {
-                    TypedCode::from_ir(&program.ir).expect("SQL JIT publication failed")
-                }),
+                program.kernel().expect("SQL JIT publication failed"),
                 arguments,
             ),
         };

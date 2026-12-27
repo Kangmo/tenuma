@@ -250,6 +250,9 @@ int main(int argc, char **argv) {
     int64_t prepare = now_ns() - start;
     pthread_t threads[MAX_WORKERS];
     int ids[MAX_WORKERS];
+    // Match Batch::execute from worker launch through join. Retain
+    // the original barrier-to-barrier interval as a separate diagnostic.
+    int64_t launch = now_ns();
     require(!pthread_barrier_init(&gate, NULL, workers + 1), "barrier");
     for (int i = 0; i < workers; ++i) {
         ids[i] = i;
@@ -258,11 +261,12 @@ int main(int argc, char **argv) {
     start = now_ns();
     pthread_barrier_wait(&gate); // start
     for (int phase = 0; phase < 5; ++phase) pthread_barrier_wait(&gate);
-    int64_t elapsed = now_ns() - start;
+    int64_t loop = now_ns() - start;
     for (int i = 0; i < workers; ++i) require(!pthread_join(threads[i], NULL), "pthread_join");
     pthread_barrier_destroy(&gate);
+    int64_t elapsed = now_ns() - launch;
     write_results();
-    printf("c-%s-%d prepare_ns=%" PRId64 " elapsed_ns=%" PRId64 " ops_s=%.2f\n",
-           argv[1], workers, prepare, elapsed, REQUESTS * 1e9 / elapsed);
+    printf("c-%s-%d prepare_ns=%" PRId64 " elapsed_ns=%" PRId64 " ops_s=%.2f loop_ns=%" PRId64 "\n",
+           argv[1], workers, prepare, elapsed, REQUESTS * 1e9 / elapsed, loop);
     return 0;
 }

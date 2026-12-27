@@ -373,3 +373,11 @@ driver byte ranges restored transaction boundaries without splitting SQL
 on delimiters. A private NewOrder trace isolated 14 blocking fsync calls.
 More clients raised conflict rates and tail latency without increasing
 throughput. Preserve ordering and crash safety when optimizing publication.
+
+M39p. Starting the clock after Batch::prepare was insufficient. An insert
+could still enter general SQL dispatch, and the first read of a new width
+could publish code. Observe preparation coverage plus executable page
+transitions during execution. A clean trace alone can miss a generic
+site if setup already populated the native cache. Reject incomplete
+plans even in a warm process. C originally timed only between barriers.
+Keep that interval as loop_ns and compare launch through join separately.

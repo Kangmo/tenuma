@@ -73,19 +73,37 @@ impl Db {
     }
 }
 
+/// Bound against the schema only. The current version is resolved at execution.
+pub(crate) struct Probe {
+    column: usize,
+    key: u64,
+}
+
+impl Probe {
+    pub(crate) fn bind(table: &Table, condition: &Expr) -> Option<Self> {
+        let (column, key) = equality(condition)??;
+        let bare = column.rsplit('.').next()?;
+        let column = table
+            .cols
+            .iter()
+            .position(|c| c.name.eq_ignore_ascii_case(bare))?;
+        Some(Self { column, key })
+    }
+}
+
 impl Store {
     pub(crate) fn candidates(
         &mut self,
         name: &str,
         condition: Option<&Expr>,
     ) -> Option<Vec<usize>> {
-        let (column, key) = equality(condition?)??;
+        let probe = Probe::bind(self.db.table(name)?, condition?);
+        self.probe(name, probe)
+    }
+
+    pub(crate) fn probe(&mut self, name: &str, probe: Option<Probe>) -> Option<Vec<usize>> {
+        let Probe { column, key } = probe?;
         let table = self.db.version(name)?;
-        let bare = column.rsplit('.').next()?;
-        let column = table
-            .cols
-            .iter()
-            .position(|c| c.name.eq_ignore_ascii_case(bare))?;
         let index = Self::lookup_index(&mut self.lookups, table, column)?;
         Some(index.buckets.get(&key).cloned().unwrap_or_default())
     }

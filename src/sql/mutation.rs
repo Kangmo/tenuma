@@ -13,7 +13,7 @@ struct Frame<'a, 'b> {
     positions: &'a mut dyn Iterator<Item = usize>,
     index: usize,
     columns: &'b [String],
-    rows: &'b [Vec<Expr>],
+    rows: Option<&'b [Vec<Expr>]>,
     assignments: Vec<(usize, PreparedExpr)>,
     keys: Vec<Vec<usize>>,
     inserted: Vec<Vec<Value>>,
@@ -35,6 +35,20 @@ enum Kind {
     Delete,
 }
 type Site = OnceLock<Result<MachineCode<Mutation>, PlException>>;
+
+fn kernel(kind: Kind) -> Result<&'static MachineCode<Mutation>, String> {
+    static INSERT: Site = Site::new();
+    static UPDATE: Site = Site::new();
+    static DELETE: Site = Site::new();
+    let site = match kind {
+        Kind::Insert => &INSERT,
+        Kind::Update => &UPDATE,
+        Kind::Delete => &DELETE,
+    };
+    site.get_or_init(|| compile(kind))
+        .as_ref()
+        .map_err(PlException::to_ora_string)
+}
 
 fn compile(kind: Kind) -> Result<MachineCode<Mutation>, PlException> {
     let mut code = Emitter::<Mutation>::new();
@@ -61,12 +75,23 @@ fn compile(kind: Kind) -> Result<MachineCode<Mutation>, PlException> {
     }
     match kind {
         Kind::Insert => code.call(done, |f: &mut Frame| {
-            let row = RowCtx::new(&f.table.cols, &[], &[]);
-            let full = build_insert_row(f.table, f.columns, &f.rows[f.index], &row);
-            let existing = f.table.rows.iter().chain(&f.inserted);
-            validate_with_keys(f.store, f.table, &full, existing, None, &f.keys)
-                .map_err(|e| PlException::from_ora_message(&e))?;
-            f.inserted.push(full);
+            if let Some(rows) = f.rows {
+                let row = RowCtx::new(&f.table.cols, &[], &[]);
+                f.inserted
+                    .push(build_insert_row(f.table, f.columns, &rows[f.index], &row));
+            }
+            // Prepared literal rows are already in their final layout.
+            // Only the validated prefix is visible to the next candidate.
+            let existing = f.table.rows.iter().chain(&f.inserted[..f.index]);
+            validate_with_keys(
+                f.store,
+                f.table,
+                &f.inserted[f.index],
+                existing,
+                None,
+                &f.keys,
+            )
+            .map_err(|e| PlException::from_ora_message(&e))?;
             Ok(true)
         }),
         Kind::Update => code.call(done, |f: &mut Frame| {
@@ -116,7 +141,7 @@ impl<'a, 'b: 'a> Frame<'a, 'b> {
             index: 0,
             predicate: None,
             columns: &[],
-            rows: &[],
+            rows: None,
             assignments: Vec::new(),
             keys: Vec::new(),
             inserted: Vec::new(),
@@ -126,18 +151,7 @@ impl<'a, 'b: 'a> Frame<'a, 'b> {
         }
     }
     fn execute(&mut self, kind: Kind) -> Result<(), String> {
-        static INSERT: Site = Site::new();
-        static UPDATE: Site = Site::new();
-        static DELETE: Site = Site::new();
-        let site = match kind {
-            Kind::Insert => &INSERT,
-            Kind::Update => &UPDATE,
-            Kind::Delete => &DELETE,
-        };
-        let code = site
-            .get_or_init(|| compile(kind))
-            .as_ref()
-            .map_err(PlException::to_ora_string)?;
+        let code = kernel(kind)?;
         code.run(self);
         if native::tracing() {
             eprintln!("sql-native: mutation bytes={}", code.byte_count);
@@ -155,11 +169,57 @@ pub(super) fn insert(
     let mut indices = 0..rows.len();
     let mut frame = Frame::new(store, table, &mut indices);
     frame.columns = columns;
-    frame.rows = rows;
+    frame.rows = Some(rows);
     frame.keys = unique_keys(table);
     frame.inserted.reserve(rows.len());
     frame.execute(Kind::Insert)?;
     Ok(frame.inserted)
+}
+
+pub(super) struct Insert<'a> {
+    name: &'a str,
+    rows: Vec<Vec<Value>>,
+    keys: Vec<Vec<usize>>,
+}
+
+impl<'a> Insert<'a> {
+    pub(super) fn bind(target: &Table, stmt: &'a Statement) -> Option<Self> {
+        let Statement::Insert(name, columns, rows) = stmt else {
+            return None;
+        };
+        // Batch::prepare excludes defaults. No SQL expression or write
+        // may be executed while the statement is being bound.
+        if !rows.iter().flatten().all(|e| matches!(e, Expr::Lit(_))) {
+            return None;
+        }
+        let schema = RowCtx::new(&target.cols, &[], &[]);
+        let rows = rows
+            .iter()
+            .map(|row| build_insert_row(target, columns, row, &schema))
+            .collect();
+        Some(Self {
+            name,
+            rows,
+            keys: unique_keys(target),
+        })
+    }
+
+    pub(super) fn prepare(&self) -> Result<(), String> {
+        kernel(Kind::Insert).map(|_| ())
+    }
+
+    pub(super) fn execute(self, store: &mut Store) -> String {
+        let target = store.db.table(self.name).expect("bound batch table");
+        let mut indices = 0..self.rows.len();
+        let mut frame = Frame::new(store, target, &mut indices);
+        frame.keys = self.keys;
+        frame.inserted = self.rows;
+        if let Err(error) = frame.execute(Kind::Insert) {
+            return error;
+        }
+        let rows = frame.inserted;
+        insert_reply(publish_inserts(store, self.name, rows))
+    }
 }
 
 pub(super) fn update(
@@ -176,7 +236,7 @@ pub(super) fn update(
 
 pub(super) struct Update<'a> {
     name: &'a str,
-    condition: Option<&'a Expr>,
+    probe: Option<crate::store::Probe>,
     predicate: Option<PreparedExpr>,
     assignments: Vec<(usize, PreparedExpr)>,
 }
@@ -195,19 +255,30 @@ impl<'a> Update<'a> {
             .collect();
         Self {
             name,
-            condition,
+            probe: condition.and_then(|expr| crate::store::Probe::bind(target, expr)),
             predicate: condition.map(prepare),
             assignments,
         }
     }
+    pub(super) fn prepare(&mut self, schema: &RowCtx) -> Result<(), String> {
+        kernel(Kind::Update)?;
+        if let Some(predicate) = &mut self.predicate {
+            predicate.prepare(schema)?;
+        }
+        for (_, assignment) in &mut self.assignments {
+            assignment.prepare(schema)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn execute(self, store: &mut Store) -> String {
         let Self {
             name,
-            condition,
+            probe,
             predicate,
             assignments,
         } = self;
-        let hits = store.candidates(name, condition);
+        let hits = store.probe(name, probe);
         let Some(target) = store.db.table(name) else {
             return format!("ORA-00942: table or view does not exist ({name})");
         };

@@ -198,8 +198,16 @@ returns replies in statement order. A failed worker rolls back the whole
 batch. An existing transaction can still roll back a successful batch.
 The compiler rejects joins, session-dependent expressions, foreign keys,
 CHECK constraints, defaults and other unproven dependencies before launch. The ordinary SQL entry points
-support the broader syntax. See [paired measurements](oracle-rust-benchmarks.md#parameterized-native-batches-2026-12-27)
-for execution and preparation costs.
+support the broader syntax.
+
+For [prepared execution measurements](oracle-rust-benchmarks.md#fully-prepared-execution-2026-12-27),
+use `Batch::prepare_executable(&mut store, &statements, workers)?`. It
+rejects any site requiring generic dispatch and compiles native paths
+before returning. Start the execution clock immediately before calling
+`plan.execute()?`. This single-use plan owns its literal inputs and
+borrows the store exclusively. It does not run a warm-up transaction.
+Row access, index construction, constraints, undo and SQL replies remain
+part of execution. The HA client uses the broader batch entry point.
 
 To use the same execution path on a running HA primary, pass all statements
 to a single client invocation. Create the tables first using the regular

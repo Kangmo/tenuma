@@ -58,3 +58,5 @@
 - M39n reviewed native scalar and predicate parameterization from batch compiler through generated helpers. Lifetime, arity, ordering, table ownership, partial matching and bounded caches covered by independent tests.
 - 0e7a892 post-commit. Followed qualified Plan::bind_with, Filter::bind_with and Templates::bind in the graph and rechecked generated comparisons, argument slot agreement and ownership after cache drop. No additional defect identified. Capture 33 verified.
 - M40e reviewed byte boundaries, bounded dependencies, serialization retries, comparison tolerances and private test process cleanup. A changed reply failed at the first request.
+- cfa388e post-commit. Traced durable_warehouse into fixture scheduling, lane ownership, Client::sql, standby, verify and report. Manually checked Cluster and Member drops where the graph matched unrelated names. Capture 34 confirms conflict, retry, loss of the open transaction and cold generation 4.
+- M39p reviewed strict preparation, all native entry points, probe ownership and live validation, plus C timing, sample validation and replay equivalence. Generic SQL remains available through the ordinary API.

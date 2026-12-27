@@ -133,6 +133,11 @@ uses the original template and does not identify the adapter.
 
 ## Hand-coded C reference for the resident workload
 
+Use the [fully prepared execution comparison](#fully-prepared-execution-2026-12-27)
+for current rates. Earlier tables record historical experiments with
+different timing boundaries. The scripts below now reject those sample
+formats. Text and parse-only replay are correctness controls.
+
 On 2026-12-27 KST, 11 alternating rounds per configuration on the same host
 used CPU 2, CPUs 2–3 or CPUs 2–5. Each process loaded the same nine tables
 (18,211 rows), executed the same 600 operations and produced the same 2,551
@@ -641,3 +646,65 @@ fsync calls. Eight protected four changed tables in two copies, two
 protected the catalogs, two the copy directories, one the next manifest
 and one the directory after rename. This single diagnostic sample
 identifies a storage cost per commit. It does not measure per-row cost.
+
+## Fully prepared execution, 2026-12-27
+
+Use the [reproduction commands](#hand-coded-c-reference-for-the-resident-workload).
+For each fresh process, fixture loading precedes both clocks.
+SQL preparation parses the complete trace, binds every statement with
+`Batch::prepare_executable`, prepares literal insert rows and compiles
+all scan, mutation, packed-count and scalar variants. No transaction runs
+during preparation. The plan is single-use. A request requiring generic
+dispatch fails the run. The comparison times only `plan.execute()`.
+It includes partition setup, worker launch, current-version index builds,
+row validation, undo, text replies, result ordering, joins and cleanup.
+
+C preparation schedules dependencies and builds its initial secondary
+indexes. Both C modes measure worker launch through join. The additional
+`loop_ns` field retains the old barrier interval. The optimized reference
+uses integer cents, fixed schema and typed results. It omits SQL formatting
+and rollback. The two engines use different schedules with the same
+observed results. Both omit durable logging and replication. Compare
+these rates only as local mixed operations per second. They are not tpmC.
+
+Clang 21.1.8 used -O3, -march=native, -mtune=native, full LLVM LTO
+and profile feedback from verified four-worker scan and index runs on
+seed A. The identical binary ran both seeds. Each entry is a median of
+15 rounds with alternating order on CPUs 2, 2–3 or 2–5. A is the default
+driver seed and B is 5450434320261228. All 270 measured runs checked read
+results and final state. Each SQL run also compared every response byte
+with serial execution. All ten exported data and control files per seed
+matched the preceding release. A separate HA run for each seed compared
+every reply and all nine tables after a process kill and cold restart.
+
+| Seed | Workers | SQL prepare ms | SQL execute ms | Prepared SQL ops/s | C scan ops/s | Indexed C ops/s | Indexed C / SQL |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 24.769 | 7.944 | 75,529 | 239,088 | 1,117,789 | 14.80× |
+| A | 2 | 19.029 | 5.371 | 111,720 | 321,015 | 957,677 | 8.57× |
+| A | 4 | 13.440 | 3.566 | 168,273 | 266,742 | 707,754 | 4.21× |
+| B | 1 | 23.871 | 7.361 | 81,510 | 249,042 | 1,224,130 | 15.02× |
+| B | 2 | 17.598 | 5.090 | 117,870 | 351,315 | 1,015,766 | 8.62× |
+| B | 4 | 13.618 | 3.941 | 152,228 | 282,450 | 700,158 | 4.60× |
+
+Four-worker indexed C preparation took 0.028 ms on each seed. Its
+barrier-to-barrier rates were 924,143 and 906,613 ops/s. Starting and
+joining workers takes a sizeable fraction of this small C workload.
+Prepared SQL scaled by 2.23× and 1.87× from one to four workers.
+
+On both seeds the isolated one- and four-worker traces recorded **zero**
+executable publications in execute, down from nine. Binding published
+53 and 56 respectively, including fallback code. Single-worker execution
+made 24 munmap calls and one brk. Four-worker execution made 140 and
+131 syscall entries, including 21 and 10 futex calls. All 24 isolated
+warm row-loop tests per seed had zero syscall entries. In a separate
+allocator run with four workers, execution used 35,672 allocations and
+7,294 growth requests on A, and 35,628 and 7,285 on B. These are
+workload totals, including setup and teardown of the worker partitions.
+
+A separate one-worker stack capture on A matched the counter totals
+exactly, with 43,346 allocation or growth requests for 4,646,814 bytes.
+The nearest engine symbols attributed 10,879 to creating result rows,
+10,100 to the update callback, 5,470 to index extension, 5,444 to the
+outer update function, 4,702 to formatting and 3,751 to copying index
+hits. The first two groups account for 48.4% of all requests. This counts
+allocator requests, not elapsed time. Traced timings are excluded above.

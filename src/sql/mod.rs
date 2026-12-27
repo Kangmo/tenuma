@@ -1229,7 +1229,20 @@ fn insert_values<'a>(
         None => return Err(format!("ORA-00942: table or view does not exist ({})", table)),
     };
     let new_rows = mutation::insert(store,target,cols,rows)?;
-    let start = target.rows.len();
+    publish_inserts(store, table, new_rows)
+}
+
+fn insert_reply(result: Result<&[Vec<Value>], String>) -> String {
+    match result {
+        Ok(rows) => format!("{} row{} inserted", rows.len(), if rows.len() == 1 { "" } else { "s" }),
+        Err(error) => error,
+    }
+}
+
+fn publish_inserts<'a>(
+    store: &'a mut Store, table: &str, new_rows: Vec<Vec<Value>>,
+) -> Result<&'a [Vec<Value>], String> {
+    let start = store.db.table(table).expect("validated table").rows.len();
     store.append_rows(table, new_rows);
     store.finish_statement().map_err(storage_error)?;
     Ok(&store.db.table(table).unwrap().rows[start..])
@@ -1480,10 +1493,7 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
             if let Err(e) = store.finish_statement() { return storage_error(e); }
             "Column added".to_string()
         },
-        Statement::Insert(table, cols, rows) => match insert_values(store, table, cols, rows) {
-            Ok(inserted) => format!("{} row{} inserted", inserted.len(), if inserted.len() == 1 { "" } else { "s" }),
-            Err(message) => message,
-        },
+        Statement::Insert(table, cols, rows) => insert_reply(insert_values(store, table, cols, rows)),
         Statement::InsertReturning(table, cols, rows, returning) => {
             let columns = match store.db.table(table) { Some(t) => t.cols.clone(), None => return format!("ORA-00942: table or view does not exist ({})", table) };
             let inserted = match insert_values(store, table, cols, rows) { Ok(r) => r, Err(e) => return e };

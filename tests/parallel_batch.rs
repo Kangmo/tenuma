@@ -253,3 +253,54 @@ fn typed_assignments_and_ordered_filters_share_code_without_sharing_values() {
         assert_eq!(plan.execute().unwrap(), expected);
     }
 }
+
+#[test]
+fn prepared_literal_inserts_keep_column_order_and_validate_at_execution() {
+    let mut store = database();
+    let sql = [
+        "insert into a(v,id) values(33,2),(null,3)",
+        "insert into b(id) values(2)",
+        "update a set v=v+1 where id=2",
+        "select id,v from a where id>=1 order by id",
+        "select id,v from b where id>=1 order by id",
+    ];
+    let mut reference = database();
+    let expected = sql.map(|q| run_sql_with(q, &mut reference));
+    let statements = sql.map(parse);
+    let plan = Batch::prepare(&mut store, &statements, 2).unwrap();
+    assert_eq!(plan.prebound_statements(), statements.len());
+    assert_eq!(plan.execute().unwrap(), expected);
+
+    let before = run_sql_with("select * from a", &mut store);
+    let bad = [
+        "insert into a values(4,10)",
+        "insert into b values(3,20),(3,21)",
+    ]
+    .map(parse);
+    let plan = Batch::prepare(&mut store, &bad, 2).unwrap();
+    assert_eq!(plan.prebound_statements(), bad.len());
+    assert!(plan.execute().unwrap_err().contains("ORA-00001"));
+    assert_eq!(run_sql_with("select * from a", &mut store), before);
+    assert_eq!(store.db.table("b").unwrap().rows.len(), 2);
+}
+
+#[test]
+fn strict_preparation_never_executes_or_accepts_unbound_statements() {
+    let mut store = database();
+    let sql = ["insert into a values(2,40)", "select v+1 from b where id=1"].map(parse);
+    assert!(Batch::prepare_executable(&mut store, &sql, 2).is_err());
+    assert_eq!(store.db.table("a").unwrap().rows.len(), 1);
+    let supported = [
+        "insert into a values(2,null)",
+        "update a set v=9 where v is null",
+        "select v from a where id=2",
+        "select count(*) from b where id=1 and v>3",
+    ];
+    let statements = supported.map(parse);
+    drop(Batch::prepare_executable(&mut store, &statements, 2).unwrap());
+    assert_eq!(store.db.table("a").unwrap().rows.len(), 1);
+    let mut reference = database();
+    let expected = supported.map(|s| run_sql_with(s, &mut reference));
+    let plan = Batch::prepare_executable(&mut store, &statements, 2).unwrap();
+    assert_eq!(plan.execute().unwrap(), expected);
+}
