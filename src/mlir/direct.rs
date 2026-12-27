@@ -117,6 +117,14 @@ pub(crate) struct Plan<'a> {
 
 impl<'a> Plan<'a> {
     pub(crate) fn bind(stmt: &'a Statement, store: &Store) -> Option<Self> {
+        Self::bind_with(stmt, store, PreparedExpr::new)
+    }
+
+    pub(crate) fn bind_with(
+        stmt: &'a Statement,
+        store: &Store,
+        prepare: impl FnOnce(&'a Expr) -> PreparedExpr,
+    ) -> Option<Self> {
         let Statement::Select {
             tables,
             joins,
@@ -202,7 +210,7 @@ impl<'a> Plan<'a> {
             }))
         };
         let predicate = if crate::codegen::codegen_type(condition).is_some() {
-            Predicate::Scalar(PreparedExpr::new(condition))
+            Predicate::Scalar(prepare(condition))
         } else if ordering.is_some() {
             // Preserve the native comparison and NULL semantics of resident::scan.
             Predicate::Bound(super::filter::Filter::bind(condition, &schema, false)?)

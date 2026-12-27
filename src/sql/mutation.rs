@@ -161,7 +161,7 @@ pub(super) fn update(
     let Some(target) = store.db.table(name) else {
         return format!("ORA-00942: table or view does not exist ({name})");
     };
-    Update::bind(target, name, assignments, condition).execute(store)
+    Update::bind(target, name, assignments, condition, PreparedExpr::new).execute(store)
 }
 
 pub(super) struct Update<'a> {
@@ -175,17 +175,18 @@ impl<'a> Update<'a> {
     pub(super) fn bind(
         target: &Table,
         name: &'a str,
-        assignments: &[(String, Expr)],
+        assignments: &'a [(String, Expr)],
         condition: Option<&'a Expr>,
+        mut prepare: impl FnMut(&'a Expr) -> PreparedExpr,
     ) -> Self {
         let assignments = assignments
             .iter()
-            .filter_map(|(name, expr)| Some((col_index(target, name)?, PreparedExpr::new(expr))))
+            .filter_map(|(name, expr)| Some((col_index(target, name)?, prepare(expr))))
             .collect();
         Self {
             name,
             condition,
-            predicate: condition.map(PreparedExpr::new),
+            predicate: condition.map(prepare),
             assignments,
         }
     }

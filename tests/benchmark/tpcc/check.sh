@@ -20,8 +20,12 @@ cd "$dir"
 timeout 30 ./driver >driver.log
 grep '600/600 succeeded' driver.log >/dev/null
 test "$(wc -l < requests)" = 600
-test "$(wc -l < reads.expected)" = 2551
-test "$(wc -l < workload.sql)" = 4851
+if [[ -z ${TPCC_SEED+x} ]]; then
+    test "$(wc -l < reads.expected)" = 2551
+    test "$(wc -l < workload.sql)" = 4851
+fi
+test "$(grep -c '^SELECT ' workload.sql)" = "$(wc -l < reads.expected)"
+test "$(grep -Ec '^(INSERT|UPDATE) ' workload.sql)" = 2300
 for mode in text parsed batch-1 batch-2 batch-4; do
     timeout 30 ./replay "$mode"
 done

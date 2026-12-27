@@ -37,3 +37,4 @@ The CLI has usage and startup, a local SQL session (line input, results/errors, 
 - [x] M39g. Native dense filtered counts, lane boundaries, key and threshold changes, mutation, rollback, mixed values, selective lookups.
 - [x] M39h. Bound resident ordering, NULL placement, first tied row, column ordinals, multiple keys, WITH TIES, mixed values and invalid keys.
 - [x] M40c. Refuse excess sessions and batch threads, release capacity, roll back idle and rejected explicit work, reject invalid configuration before creating storage.
+- [x] M39i. Bind repeated numeric SQL shapes per table. Verify isolated constants, typed exits, schema rebinding, independent seeded workloads and cold recovery.

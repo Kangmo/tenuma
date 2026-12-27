@@ -302,6 +302,28 @@ impl Prepared {
         self.slots = self.compiled.variables.iter().map(|name| row.slot(name)).collect();
     }
 
+    /// Instantiate a schema-bound kernel with independent numeric scratch.
+    /// The binder has verified the operator and literal types at every slot.
+    pub(crate) fn instantiate(&self, arguments: &[Value]) -> Self {
+        let mut frame = self.frame.clone();
+        let constants = &mut frame[self.compiled.variables.len()..];
+        assert_eq!(constants.len(), arguments.len());
+        for (slot, value) in constants.iter_mut().zip(arguments) {
+            *slot = match value {
+                Value::Int(n) => *n as f64,
+                Value::Float(f) => *f,
+                Value::Bool(b) => u8::from(*b) as f64,
+                _ => unreachable!("non-numeric argument in numeric template"),
+            };
+        }
+        Self {
+            compiled: Arc::clone(&self.compiled),
+            result_type: self.result_type,
+            frame,
+            slots: self.slots.clone(),
+        }
+    }
+
     pub(crate) fn run(&mut self, row: &RowCtx) -> Option<Value> {
         let compiled = &self.compiled;
         let frame = &mut self.frame;

@@ -219,6 +219,16 @@ overload, invalid configuration, idle rollback, reuse and Docker recovery.
 
 | Follow-up | Component | Generation | Remaining acceptance check |
 |---|---|---|---|
-| M39i | EXISTS | PARTIAL | Reduce the measured 19.31 ms of SQL preparation on four workers. Reuse compatible bound plans while preserving parameter isolation and schema changes. Verify all outputs on the original and a second trace. |
+| M39i | EXISTS | HAVE | Reduce the measured 19.31 ms of SQL preparation on four workers. Reuse compatible bound plans while preserving parameter isolation and schema changes. Verify all outputs on the original and a second trace. |
 | M40d | EXISTS | GAP | Bound per-session query resources and cancellation. Prove no partial transaction on memory pressure, timeout or cancellation. See I10. |
 | M40e | COMPOSITION | GAP | Measure independent replicated commits under concurrent clients, with a latency distribution and a recovery oracle for acknowledged effects. |
+
+M39i. Bind repeated numeric SQL expressions once per batch table using a
+bounded cache. Use exact prefix shapes containing operand order, operator,
+column name and literal type. Bind schema slots once, share code and a
+parameterized typed program, and provide per-site numeric frames, typed
+arguments and scratch space. No bindings survive schema changes. Preserve
+ordinary preparation for unsupported or oversized expressions. Verify
+different operators, tree shapes, argument types, typed NULL and nonfinite
+exits, concurrent tables and reordered schemas. Compare paired 1/2/4 worker
+runs against the Clang control and a second independently seeded warehouse.

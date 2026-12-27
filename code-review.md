@@ -45,3 +45,4 @@
 - 9b16057 post-commit. Traced order_rows, cmp_val and the generated resident stage. Verified that filters preserve row order, the comparison is shared, empty input is safe and first ties are stable.
 - M40c traced session and worker reservations through validation, parsing, execution, statement abort, idle rollback and disconnect. Verified the four-session ceiling with 64 refusals and checked that no private writes survived.
 - 1a7c0f6 post-commit. Indexed reserve and inspected the serve and Session::batch call sites. Rechecked scope exit on overload, no-worker mode, timeout and thread-start errors. Allocation and query deadlines remain open under I10.
+- M39i reviewed bound scalar template lifetimes, exact prefix keys, numeric frame lengths and typed slot order. Checked the independent trace against its original driver and confirmed that changing the seed cannot inject driver source.

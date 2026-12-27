@@ -864,58 +864,8 @@ pub(crate) fn cast_value(v: &Value, ty: &str) -> Value {
     }
 }
 
-/// Prepare each ABI at most once per operator. A later row can use a
-/// different ABI when the column changes from numeric to text or NULL.
-pub(crate) struct PreparedExpr {
-    native: Option<crate::codegen::Prepared>,
-    ir: mlir::expr::Program,
-    typed: Option<TypedCode>,
-    scratch: Vec<Value>,
-    bound: bool,
-}
-
-impl PreparedExpr {
-    pub(crate) fn new(expr: &Expr) -> Self {
-        Self {
-            native: crate::codegen::Prepared::new(expr),
-            ir: mlir::expr::lower(expr),
-            typed: None,
-            scratch: Vec::new(),
-            bound: false,
-        }
-    }
-
-    /// Resolve window and PRIOR operands once while binding the operator.
-    pub(crate) fn inputs(&mut self, mut bind:impl FnMut(&Expr)->Option<usize>) {
-        for instruction in &mut self.ir.instrs {
-            if let mlir::expr::Instr::Opaque(e)=instruction {
-                if let Some(index)=bind(e){*instruction=mlir::expr::Instr::Input(index);}
-            }
-        }
-    }
-
-    pub(crate) fn evaluate(&mut self, row: &RowCtx) -> Value {
-        self.with_inputs(row,&[])
-    }
-
-    pub(crate) fn with_inputs(&mut self, row: &RowCtx, inputs:&[Value]) -> Value {
-        if !self.bound {
-            if let Some(native) = &mut self.native { native.bind(row); }
-            self.ir.bind(row);
-            self.bound = true;
-        }
-        if let Some(value) = self.native.as_mut().and_then(|native| native.run(row)) {
-            return value;
-        }
-        let code=self.typed.get_or_insert_with(|| TypedCode::from_ir(&self.ir)
-            .expect("SQL JIT publication failed"));
-        code.with_inputs(row,&mut self.scratch,None,None,inputs)
-    }
-
-    pub(crate) fn matches(&mut self, row: &RowCtx) -> bool {
-        truthy(self.evaluate(row))
-    }
-}
+mod prepared;
+pub(crate) use prepared::PreparedExpr;
 
 pub fn truthy_expr(expr: &Expr, row: &RowCtx) -> bool { truthy(eval(expr, row)) }
 

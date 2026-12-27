@@ -27,7 +27,20 @@ fn main() {
     check("initial.tsv", &canonical::snapshot(&store));
     let workload = fs::read_to_string("workload.sql").unwrap();
     let sql: Vec<_> = workload.lines().collect();
-    assert_eq!(sql.len(), 4851, "statement count mismatch");
+    // One optional order-line read per OrderStatus request. The number of
+    // writes and all other reads are fixed by the five driver phases.
+    const WRITES: usize = 2300;
+    const REQUIRED_READS: usize = 2500;
+    const STATUS_REQUESTS: usize = 100;
+    let reads = fs::read_to_string("reads.expected")
+        .unwrap()
+        .lines()
+        .count();
+    assert!(
+        (REQUIRED_READS..=REQUIRED_READS + STATUS_REQUESTS).contains(&reads),
+        "read count mismatch"
+    );
+    assert_eq!(sql.len(), WRITES + reads, "statement count mismatch");
     let mut outputs = Vec::with_capacity(sql.len());
     let prepare_start = Instant::now();
     let workers = mode

@@ -333,3 +333,6 @@ Ordered requests bypassed the resident loop and repeatedly bound a full operator
 
 ## M40c
 Limiting each batch to 64 lanes left the aggregate session and worker thread count unbounded. Reserve session slots before spawning, and additional threads before parsing. The first lane always runs on the caller. Kernel I/O timeouts on Linux surfaced as WouldBlock (errno 11) during the stalled-client test. Release the slot before EOF and discard open transaction state on that exit. The first build also showed the validator had parent-only visibility. Expose that one check within the crate so admission and the batch API enforce the same bounds.
+
+## M39i
+The numeric cache avoided executable publication on a hit but still emitted bytes, serialized a key and lowered a typed program for every expression. Reuse both ABIs after table binding, with per-site inputs and an exact structure key. Do not use just column count or operation names. The second seeded warehouse had one more successful order lookup. Keep the original 4,851-statement invariant for its default seed and account for the 100 optional OrderStatus reads in independent traces.

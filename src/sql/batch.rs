@@ -3,6 +3,7 @@
 //! disjoint tables from the same version. Rollback uses a scoped undo log.
 use super::mutation::Update;
 use super::{ast::Expr, exec_stmt, plsql::PlException, Statement, Store};
+use super::{prepared::Templates, RowCtx};
 use crate::jit_emitter::{operations, Context, Emitter, MachineCode};
 use crate::mlir::direct::Plan;
 use crate::store::Partition;
@@ -136,6 +137,7 @@ struct Worker<'a> {
     tables: Vec<usize>,
     code: MachineCode<Program>,
     count: usize,
+    reused: usize,
 }
 
 impl<'a> Worker<'a> {
@@ -148,13 +150,17 @@ impl<'a> Worker<'a> {
         let done = emitter.label();
         let mut bindings = Bindings::default();
         let mut count = 0;
+        let mut reused = 0;
         let mut tables = Vec::new();
         for (table, indices) in groups {
+            let schema = RowCtx::new(&store.db.tables[table].cols, &[], &[]);
+            let mut templates = Templates::default();
+            let mut prepare = |expr| templates.bind(expr, &schema);
             tables.push(table);
             count += indices.len();
             for index in indices {
                 let stmt = &sql[index];
-                if let Some(plan) = Plan::bind(stmt, store) {
+                if let Some(plan) = Plan::bind_with(stmt, store, &mut prepare) {
                     bindings.reads.push_back(plan);
                     emitter.call(done, move |frame: &mut Frame| {
                         let plan = frame.bindings.reads.pop_front().unwrap();
@@ -171,6 +177,7 @@ impl<'a> Worker<'a> {
                         name,
                         set,
                         condition.as_ref(),
+                        &mut prepare,
                     ));
                     emitter.call(done, move |frame: &mut Frame| {
                         let update = frame.bindings.writes.pop_front().unwrap();
@@ -185,6 +192,10 @@ impl<'a> Worker<'a> {
                 }
                 emitter.if_false(done);
             }
+            reused += templates.reused;
+        }
+        if super::native::tracing() {
+            eprintln!("sql-native: templates statements={count} reused={reused}");
         }
         emitter.bind(done);
         let code = emitter.finish().map_err(|e| e.to_ora_string())?;
@@ -193,6 +204,7 @@ impl<'a> Worker<'a> {
             bindings,
             code,
             count,
+            reused,
         })
     }
 
@@ -288,6 +300,11 @@ impl<'a> Batch<'a> {
 
     pub fn workers(&self) -> usize {
         self.workers.len()
+    }
+
+    /// Number of scalar sites reusing a kernel bound within the same table.
+    pub fn reused_expressions(&self) -> usize {
+        self.workers.iter().map(|w| w.reused).sum()
     }
 
     /// Number of direct projection/count and UPDATE sites bound before execution.

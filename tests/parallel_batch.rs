@@ -157,3 +157,59 @@ fn parallel_front_end_preserves_input_order_and_rejects_invalid_limits() {
     assert!(parse_batch(&[], 4).is_err());
     assert!(parse_batch(&["select v from a", "select unknown_func(3) from b"], 2).is_err());
 }
+
+#[test]
+fn expression_templates_keep_parameters_and_schema_local() {
+    let mut db = Store::memory();
+    for statement in [
+        "create table t (id int, v int)",
+        "insert into t values(1,20),(2,40),(3,null)",
+        "create table u (v int, id int)",
+        "insert into u values(7,1),(8,2)",
+    ] {
+        assert!(!run_sql_with(statement, &mut db).starts_with("ORA-"));
+    }
+    for workers in [1, 2] {
+        let sql = [
+            "update t set v=v+2 where id=1",
+            "update t set v=v+5 where id=2",
+            "select v from t where id=1",
+            "select v from t where id=2",
+            "select id from t where v>32",
+            "select id from t where v>17",
+            "update u set v=v+7 where id=2",
+            "select v from u where id=2",
+        ];
+        let mut control = Store::memory();
+        control.db = db.db.clone();
+        let expected = sql.map(|s| run_sql_with(s, &mut control));
+        let statements = sql.map(parse);
+        let batch = Batch::prepare(&mut db, &statements, workers).unwrap();
+        assert_eq!(batch.reused_expressions(), 6);
+        assert_eq!(batch.execute().unwrap(), expected);
+    }
+    run_sql_with("drop table t", &mut db);
+    run_sql_with("create table t (v int, id int)", &mut db);
+    run_sql_with("insert into t values (10,1),(null,2),(5,3)", &mut db);
+    let sql = [
+        "select id from t where v=5 or id=2",
+        "select id from t where v=10 or id=3",
+        "select id from t where (v+1)*2=12",
+        "select id from t where v+1*2=12",
+        "select id from t where 20-v>12",
+        "select id from t where v-20>12",
+        "update t set v=v/0 where id=1",
+        "update t set v=v/2 where id=3",
+        "update t set v=77 where id=2",
+        "update t set v=8.125 where id=3",
+        "select v from t where id=2",
+        "select v from t where id=3",
+    ];
+    let mut control = Store::memory();
+    control.db = db.db.clone();
+    let expected = sql.map(|s| run_sql_with(s, &mut control));
+    let statements = sql.map(parse);
+    let batch = Batch::prepare(&mut db, &statements, 1).unwrap();
+    assert!(batch.reused_expressions() >= 7);
+    assert_eq!(batch.execute().unwrap(), expected);
+}

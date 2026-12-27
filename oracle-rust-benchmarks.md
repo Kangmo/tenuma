@@ -380,3 +380,47 @@ the 351 order-status and delivery SELECTs used 51,059 allocations, down
 from 90,900. Their allocated bytes fell from 8,790,910 to 4,144,870.
 All five analytical outputs and all nine final tables matched the frozen
 baseline.
+
+## Parameterized native batches, 2026-12-27
+
+The C reference loads typed request values into an existing program. SQL
+now shares bound code within each table in a batch. Matching expressions
+keep their own arguments, scratch space and results. The original workload
+reused 8,131 scalar bindings. A separate allocation probe measured 34,158
+binding allocations (8,197,738 bytes), down from 132,566 (19,092,284 bytes).
+
+Both seeds use the original driver. To reproduce the second dataset, run
+`TPCC_SEED=5450434320261228 bash tests/benchmark/tpcc/check.sh`. This sets
+a hexadecimal u64 in the private driver only. The original seed ends in
+1227. The new one has 2,552 reads and 4,852 statements, one extra read
+because OrderStatus found one more order. Both have 2,300 writes. Copy
+the original trace's optimized `reference` executable to the second trace
+directory and use the same `measure.sh` and `median.sh` commands. Keeping
+the original PGO training data fixed tests the second seed independently.
+
+Median mixed operations/s from eleven alternating rounds on each trace,
+with input loading excluded. Each process verifies the row and read
+oracles. A separate run checks all response bytes, including DML counts.
+
+| Seed suffix | Workers | SQL execution | SQL incl. preparation | Clang indexed execution | Clang indexed incl. setup |
+|---|---:|---:|---:|---:|---:|
+| 1227 | 1 | 44,682 | 14,330 | 1,438,797 | 1,348,136 |
+| 1227 | 2 | 47,995 | 17,285 | 1,229,657 | 1,169,431 |
+| 1227 | 4 | 63,058 | 24,021 | 917,036 | 871,017 |
+| 1228 | 1 | 47,433 | 15,177 | 1,397,465 | 1,307,831 |
+| 1228 | 2 | 55,020 | 18,961 | 1,243,472 | 1,172,182 |
+| 1228 | 4 | 63,773 | 25,070 | 872,108 | 837,954 |
+
+In separate 21-pair runs against 5b71128 on four workers, median binding
+time fell from 12.94 to 6.91 ms on the first seed and 10.97 to 6.00 ms
+on the second. Median end-to-end throughput rose from 17,400 to 21,572
+and from 19,838 to 23,660 operations/s, gains of 24.0% and 19.3%.
+These pairs isolate the change under the same host conditions. Their
+absolute rates differed from the 11-round comparison.
+
+On the original trace, four-worker indexed Clang C was still 14.5× faster
+during execution and 36.3× faster including measured setup. C uses typed
+requests and specialized indexes, creates threads outside the timer and
+does not implement transaction rollback. SQL includes thread launches,
+reply formatting and atomic batch rollback. These measurements exclude
+replicated commit and are not official tpmC.

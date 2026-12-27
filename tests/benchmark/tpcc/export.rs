@@ -6,6 +6,15 @@ use instrument::replace;
 
 fn main() {
     let mut driver = include_str!("../../../src/bin/tpcc.rs").to_owned();
+    if let Some(raw) = std::env::var_os("TPCC_SEED") {
+        let value = raw.to_str().expect("TPCC_SEED must be hexadecimal");
+        let seed = u64::from_str_radix(value, 16).expect("invalid hexadecimal TPCC_SEED");
+        replace(
+            &mut driver,
+            "const RANDOM_SEED: u64 = 0x5450_4343_2026_1227;",
+            &format!("const RANDOM_SEED: u64 = {seed};"),
+        );
+    }
     for (anchor, extra) in [
         (
             "// Run the five transaction types sequentially.",
