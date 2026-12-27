@@ -1859,3 +1859,12 @@ re-entry. Success, a failed dependency, a window return and an unwind
 all drop the private catalog. Returned values own their data. A later
 write can publish only the outer catalog. Column inference retains
 the existing heuristic and full SQL type inference remains open.
+
+Post-commit 388545e. Reindexed src and tests and traced 33 entries,
+including the original definition of the re-exported pipeline::execute_ops.
+The graph associated iterator map with shared Slot::map and catalog
+lookup with Op::table. The source uses Iterator::map and Db::table.
+Checked typed INSERT SELECT, MERGE, subquery and cursor consumers and
+the formatter. None retains the temporary catalog. Capture 72 shows
+the restored balance after another table changed. No additional
+publication defect found.
