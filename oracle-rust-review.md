@@ -2148,3 +2148,20 @@ defect found. Capture 80 shows a fresh live recovery and overlap.
 - Inspected the fixture and timing loops. Expected replies come from
   the real ordinary endpoint. Each socket length must match the
   preallocated destination. Both timed loops compare every byte.
+
+### 05e0490 post-commit review, 2026-12-28
+
+- Traced 37 graph roots in src and tests. Inspected callback edges by
+  hand. The send closure in exchange invokes the vectored line or batch
+  writer and consume invokes the application. Neither calls the server
+  Slot::send or Capacity::consume suggested by name resolution.
+- Confirmed both length readers use read_length and both mapped paths
+  use checked_size and acknowledge. The CLI still writes through a raw
+  pointer. The library test verified mapping address equality and no
+  inline growth. Returning the slice failed specifically with a lifetime
+  error. The documented example compiled against both libraries.
+- Reviewed malformed headers, untrusted lengths, exact ACK order and
+  outstanding references after process death. The trusted peer contract
+  remains essential. No additional correctness defect identified.
+  Capture 81 shows the expected broken pipe on a deliberately rejected
+  inline payload and the passing recovery test. Binary comparison passed.
