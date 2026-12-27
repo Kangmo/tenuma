@@ -92,6 +92,14 @@ before reusing that session. A full listener closes new connections and
 attempts to send ORA-00018. A client may see a disconnect if it writes
 during rejection.
 
+Each writer may also use up to nine temporary file sync threads and ten
+file handles during publication, independently of the SQL worker budget.
+The writer waits for the whole group before syncing the next group or
+the replica directories. If a helper cannot start, the writer syncs that
+file itself. If opening a file hits a descriptor limit, the writer first
+syncs and closes pending files and retries that open once. A publication
+error stops the writer. Inspect the recovered generation before retrying.
+
 A socket timeout drops the session and its unfinished transaction.
 A disconnected caller must verify commit status before retrying.
 These settings bound threads and idle I/O. They do not set a query

@@ -57,6 +57,72 @@ fn sync_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 
+// Four changed tables and the catalog have ten files across both copies.
+// Bound both open handles and outstanding syncs for larger transactions.
+const MAX_PENDING_FILES: usize = 10;
+
+#[derive(Default)]
+struct PendingWrites {
+    files: Vec<File>,
+}
+
+impl PendingWrites {
+    fn write(&mut self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let mut file = match File::create(path) {
+            Ok(file) => file,
+            Err(error)
+                if !self.files.is_empty()
+                    && matches!(error.raw_os_error(), Some(libc::EMFILE | libc::ENFILE)) =>
+            {
+                // Retry only an open that ran out of descriptors, after
+                // synchronizing and closing our own outstanding handles.
+                self.flush()?;
+                File::create(path)?
+            }
+            Err(error) => return Err(error),
+        };
+        file.write_all(bytes)?;
+        self.files.push(file);
+        if self.files.len() == MAX_PENDING_FILES {
+            self.flush()?;
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        sync_files(&self.files)?;
+        self.files.clear();
+        Ok(())
+    }
+}
+
+// Only inactive slots enter a group. Every started sync is joined, even
+// on failure. No directory or manifest publication can race these writes.
+fn sync_files(files: &[File]) -> io::Result<()> {
+    let Some((first, rest)) = files.split_first() else {
+        return Ok(());
+    };
+    std::thread::scope(|scope| {
+        let mut jobs = Vec::with_capacity(rest.len());
+        let mut result = Ok(());
+        for file in rest {
+            match std::thread::Builder::new().spawn_scoped(scope, move || file.sync_all()) {
+                Ok(job) => jobs.push(job),
+                // Thread exhaustion changes parallelism, never durability.
+                Err(_) => result = result.and(file.sync_all()),
+            }
+        }
+        result = result.and(first.sync_all());
+        for job in jobs {
+            let synced = job
+                .join()
+                .unwrap_or_else(|_| Err(io::Error::other("file synchronization worker failed")));
+            result = result.and(synced);
+        }
+        result
+    })
+}
+
 pub(super) struct Storage {
     root: PathBuf,
     replicas: [PathBuf; 2],
@@ -80,6 +146,7 @@ impl Storage {
 
     fn write_pair<T: Serialize>(
         &self,
+        pending: &mut PendingWrites,
         name: &str,
         slot: bool,
         written: u64,
@@ -88,7 +155,7 @@ impl Storage {
         let bytes = encode(value)?;
         let file = format!("{name}.{}", u8::from(slot));
         for replica in &self.replicas {
-            sync_write(&replica.join(&file), &bytes)?;
+            pending.write(&replica.join(&file), &bytes)?;
         }
         Ok(Blob {
             written,
@@ -160,6 +227,7 @@ impl Storage {
             .generation
             .checked_add(1)
             .ok_or_else(|| io::Error::other("generation exhausted"))?;
+        let mut pending = PendingWrites::default();
         let bodies = std::mem::take(&mut state.db.tables);
         let mut tables = Vec::with_capacity(bodies.len());
         for (index, table) in bodies.iter().enumerate() {
@@ -173,7 +241,13 @@ impl Storage {
                 tables.push(previous.tables[index]);
             } else {
                 let slot = previous.tables.get(index).is_some_and(|old| !old.slot);
-                tables.push(self.write_pair(&format!("table-{index}"), slot, generation, table)?);
+                tables.push(self.write_pair(
+                    &mut pending,
+                    &format!("table-{index}"),
+                    slot,
+                    generation,
+                    table,
+                )?);
             }
         }
         let mut catalog = Catalog {
@@ -181,7 +255,14 @@ impl Storage {
             state,
             tables,
         };
-        let blob = self.write_pair("catalog", generation % 2 != 0, generation, &catalog)?;
+        let blob = self.write_pair(
+            &mut pending,
+            "catalog",
+            generation % 2 != 0,
+            generation,
+            &catalog,
+        )?;
+        pending.flush()?;
         for dir in &self.replicas {
             File::open(dir)?.sync_all()?;
         }

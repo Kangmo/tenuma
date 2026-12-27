@@ -578,3 +578,112 @@ fn payload_update_checks_changed_keys_and_recovers_only_committed_rows() {
 
 #[path = "benchmark/tpcc/commits.rs"]
 mod commits;
+
+// Force a real write that cannot be synchronized. Inactive slots contain
+// disposable bytes and are never referenced by the committed manifest.
+#[test]
+fn failed_replica_sync_keeps_every_table_at_the_last_acknowledgement() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = Cluster::new("sync-failure");
+    let mut primary = dir.start("0");
+    let mut a = dir.primary("0", &mut primary);
+    let tables = ["t", "u", "v", "w", "x", "y"];
+    a.check("begin", "Begin");
+    for table in tables {
+        a.check(&format!("create table {table}(id int)"), "created");
+        a.check(&format!("insert into {table} values(1)"), "inserted");
+    }
+    a.check("commit", "Commit");
+    a.check("status", "generation=2");
+    let manifest = fs::read(dir.0.join("CURRENT")).unwrap();
+    let mut standby = dir.start("1");
+    let inactive = dir.0.join("copy1/table-1.1");
+    assert!(Command::new("mkfifo")
+        .arg(&inactive)
+        .status()
+        .unwrap()
+        .success());
+    let mut pipe = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&inactive)
+        .unwrap();
+    a.check("begin", "Begin");
+    for table in tables {
+        a.check(&format!("insert into {table} values(2)"), "inserted");
+    }
+    writeln!(a.0, "commit").unwrap();
+    assert_eq!(a.0.read(&mut [0]).unwrap(), 0, "unexpected commit response");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while primary.0.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "primary failed to stop");
+        std::thread::yield_now();
+    }
+    assert_eq!(primary.0.try_wait().unwrap().unwrap().code(), Some(1));
+    assert!(pipe.read(&mut [0; 1024]).unwrap() > 0);
+    drop(pipe);
+    fs::remove_file(inactive).unwrap();
+    assert_eq!(fs::read(dir.0.join("CURRENT")).unwrap(), manifest);
+    let mut promoted = dir.primary("1", &mut standby);
+    promoted.check("status", "generation=2");
+    for table in tables {
+        assert_eq!(
+            promoted.sql(&format!("select id from {table}")),
+            "1 rows selected.\nID\n1.000000000000000\n"
+        );
+    }
+    // The first ten files were staged. Its failed sync must prevent
+    // writing the next group, including the inactive catalog.
+    assert!(dir.0.join("copy1/table-4.1").is_file());
+    assert!(!dir.0.join("copy0/table-5.1").exists());
+    promoted.check("begin", "Begin");
+    for table in tables {
+        promoted.check(&format!("insert into {table} values(3)"), "inserted");
+    }
+    promoted.check("commit", "Commit");
+    drop(standby);
+    let mut cold = dir.start("0");
+    let mut client = dir.primary("0", &mut cold);
+    client.check("status", "generation=3");
+    for table in tables {
+        assert_eq!(
+            client.sql(&format!("select id from {table}")),
+            "2 rows selected.\nID\n1.000000000000000\n3.000000000000000\n"
+        );
+    }
+}
+
+#[test]
+fn limited_file_descriptors_preserve_large_publications() {
+    // Limit just this private child. With the lock files, listener and
+    // client socket open, fewer than ten additional handles are available.
+    let dir = Cluster::new("sync-descriptors");
+    let mut primary = Member(
+        Command::new("sh")
+            .args(["-c", "ulimit -n 14 && exec \"$@\"", "limited"])
+            .arg(ORACLE)
+            .arg("--ha")
+            .arg(&dir.0)
+            .args(["--member", "0"])
+            .spawn()
+            .unwrap(),
+    );
+    let mut a = dir.primary("0", &mut primary);
+    a.check("begin", "Begin");
+    for i in 0..12 {
+        a.check(&format!("create table t{i}(id int)"), "created");
+        a.check(&format!("insert into t{i} values({i})"), "inserted");
+    }
+    a.check("commit", "Commit");
+    drop(primary);
+    let mut cold = dir.start("1");
+    let mut b = dir.primary("1", &mut cold);
+    b.check("status", "generation=2");
+    for i in 0..12 {
+        assert_eq!(
+            b.sql(&format!("select id from t{i}")),
+            format!("1 rows selected.\nID\n{i}.000000000000000\n")
+        );
+    }
+}

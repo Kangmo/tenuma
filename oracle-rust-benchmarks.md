@@ -787,3 +787,54 @@ capture found 2,551 result buffers for 2,551 reads and six selection
 buffer allocations or growths. The largest remaining groups were the
 UPDATE callback (10,100), index extension (5,470) and outer UPDATE
 function (5,444). Those counts identify allocation sites, not CPU time.
+
+## Bounded file synchronization, 2026-12-27
+
+These are independent HA requests through the Unix socket, including
+SQL preparation, replies, retries and storage. Use the [durable workload
+procedure](#independent-durable-transactions-2026-12-27). The prepared SQL
+versus C measurements above exclude preparation on both sides.
+
+A private NewOrder file set contained 1,350,408 bytes across ten files.
+Serial writes and syncs took a median 63.29 ms over seven trials. Staging
+first and syncing serially took 63.09 ms. Four simultaneous syncs took
+38.05 ms and eight took 25.98 ms. In a second sweep both ten and twelve
+lanes took 13.95 ms. The implementation caps each group at ten files.
+
+For one traced NewOrder, the time from the start of the first file sync
+to completion of the last fell from 67.109 to 12.763 ms. The window
+through the root directory sync fell from 92.645 to 38.829 ms. The trace
+verified the same 14 successful fsync calls in both versions. All ten
+inactive file syncs finished before either replica directory sync. Both
+directories finished before CURRENT.next, rename and the root sync.
+Denying helper startup restored serial syncs with all barriers intact.
+
+Each row below is one complete 600-request run on CPUs 2–5 with a standby.
+The two seeds ran successively on shared storage. Each run verified all
+400 acknowledged commits and 200 reads, then recovered generation 402
+and all nine tables after writer loss and a second cold restart.
+
+| Seed | Clients | Requests/s | Median ms | p99 ms | Serialization aborts |
+|---|---:|---:|---:|---:|---:|
+| A | 1 | 43.88 | 30.3 | 49.0 | 0 |
+| A | 2 | 44.70 | 31.4 | 237.0 | 298 |
+| A | 4 | 43.66 | 33.9 | 340.0 | 765 |
+| B | 1 | 42.11 | 30.4 | 56.1 | 0 |
+| B | 2 | 31.29 | 44.2 | 287.7 | 295 |
+| B | 4 | 31.54 | 47.4 | 639.9 | 894 |
+
+More concurrent clients still contend for the single published generation.
+A stale snapshot requires a retry even for disjoint writes. Storage load
+varied between runs, so use the paired comparison below to estimate the
+change attributable to file synchronization.
+
+For 40 paired NewOrders, median client latency fell from **114.44 ms to
+42.74 ms**. The median within-pair reduction was **62.59%**. The new
+writer won 40 out of 40 pairs. Two fresh private primaries on CPUs 2–5
+loaded the same seed A fixture without a standby. One client per binary
+sent the first 40 NewOrders as individual auto-committed batches,
+alternating which binary ran first on each pair. Each timer covered the
+request and full reply. Every reply matched the fixture, both writers
+reached generation 42 and all nine final table queries matched. This
+isolates a client-visible storage improvement on this filesystem. It
+does not establish power-loss safety or a hardware NUMA scaling result.

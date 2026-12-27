@@ -913,3 +913,23 @@ preserve Unicode and embedded newlines. Header capacity arithmetic
 saturates and caps speculation. Typed queries now retain an auxiliary
 position per match through projection. The batch scratch retains the
 largest capacity only until the worker finishes.
+
+### M40f — inactive replica writes
+
+Traced the elected writer, initial creation and backup staging through
+Storage::publish. Each has exclusive publication access. Immutable tables
+retain prior blobs. Changed bodies use the other slot for that position,
+even after schema changes. Catalog parity follows generation. Pending
+handles own the writes after their encoded buffers drop. A partial write
+or failed open cannot expose a slot. The descriptor fallback can run only
+when at least one file can be closed and it retries only the open.
+Scoped threads borrow complete files. Result::and evaluates the sync
+even after an earlier failure. Every started worker joins. Panics become
+I/O errors on unwind. No new unsafe code, manual bounds or shared mutable
+file contents. Syncs complete before either directory barrier. The
+temporary manifest, rename, initialization and root sync are unchanged.
+Engine::commit exits on publication error. Backup discards its private
+staging directory. Recovery takes the publication lock and resolves the
+manifest again. A lost reply after rename remains ambiguous. The tests
+use only a private directory, bounded child waits and a process-local
+descriptor limit. The FIFO reader remains open until primary exit.

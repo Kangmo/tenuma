@@ -221,7 +221,7 @@ overload, invalid configuration, idle rollback, reuse and Docker recovery.
 |---|---|---|---|
 | M39i | EXISTS | HAVE | Reduce the measured 19.31 ms of SQL preparation on four workers. Reuse compatible bound plans while preserving parameter isolation and schema changes. Verify all outputs on the original and a second trace. |
 | M40d | EXISTS | GAP | Bound per-session query resources and cancellation. Prove no partial transaction on memory pressure, timeout or cancellation. See I10. |
-| M40e | COMPOSITION | GAP | Measure independent replicated commits under concurrent clients, with a latency distribution and a recovery oracle for acknowledged effects. |
+| M40e | COMPOSITION | HAVE | Measure independent replicated commits under concurrent clients, with a latency distribution and a recovery oracle for acknowledged effects. |
 
 M39i. Bind repeated numeric SQL expressions once per batch table using a
 bounded cache. Use exact prefix shapes containing operand order, operator,
@@ -374,3 +374,23 @@ workload outputs matched. M39t EXISTS / GAP. Investigate the remaining
 10,100 update callback allocations and 5,444 outer update allocations
 using the prepared execution baseline. Preserve staged visibility,
 key validation and undo of repeated writes on failure.
+
+M40f. Synchronize at most ten pending inactive files together. Measurements
+showed that staging writes alone did not shorten the ten-file wait. Use
+scoped helpers with the caller handling one file. If a helper cannot start,
+sync that file on the caller. Bound open handles, join every started
+worker and propagate any sync error before touching the next group.
+Synchronize both replica directories only after the final file group.
+Keep CURRENT.next, rename, initialized and the root sync in their existing
+order. Do not change the file format, snapshot validation, serialization
+conflict rule or commit acknowledgement. Exercise a failed fsync within a
+multi-group transaction, post-failure promotion and a new cold restart.
+Verify syscall order and concurrency, both seeded workloads, backup and
+Docker recovery. Keep durable rates separate from SQL versus C.
+
+M40f EXISTS / HAVE for bounded file sync, descriptor and helper fallback,
+failed group recovery and ordered publication. Both workload seeds and
+Docker kill tests passed. M40g EXISTS / GAP. Exercise failures during
+each directory barrier and after rename, including an uncertain reply.
+Test device and power loss separately. M40d remains open for resource
+budgets. High contention still requires retries on disjoint writes.

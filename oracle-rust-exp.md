@@ -397,3 +397,12 @@ one shared conversion for comparing and writing a slot prevents an
 integer or boolean sort key from differing from its projected value.
 Measure execution and response construction together on both small and
 large results. The allocation probe excludes parsing and compilation.
+
+M40f. A four-table NewOrder blocked on ten consecutive file syncs before
+the directory and manifest barriers. Staging the writes and then syncing
+serially barely changed elapsed time. Overlapping up to ten syncs shortened
+the wait on this device. Keep directory and manifest barriers ordered.
+Descriptor limits can prevent staging ten files. Close a synchronized
+partial group before retrying an exhausted open. Injecting thread creation
+failures verified the caller can finish all syncs serially. A sync error
+itself must always propagate.
