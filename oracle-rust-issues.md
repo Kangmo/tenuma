@@ -6,6 +6,10 @@ milestone it came from. Status as of 2026-12-27 (HEAD `bc6a05a`).
 Experience-log background is in `oracle-rust-exp.md`; mental-trace findings
 in `oracle-rust-review.md`.
 
+## Resident service update, 2026-12-27
+
+I3 and the reload portion of I5 concern the legacy JSON path. The HA service persists typed table constraints and verifies the catalog and table checksums. M25 added temporary hash probes to eligible joins. CREATE INDEX remains metadata only. I1 remains open. The new multi-session SQL path uses a local Unix socket.
+
 ## Open issues
 
 ### I1 — Real `sqlplus` cannot connect: `ORA-12561` (`nsevSetNT`)

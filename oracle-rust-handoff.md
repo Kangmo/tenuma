@@ -1,5 +1,16 @@
 # CTO Handoff — oracle-rust
 
+## Resident engine update, 2026-12-27
+
+The current entry points and deployment commands are in [README.md](README.md). The original handoff below is a historical snapshot.
+
+- The default local database now runs entirely in RAM. Use `--sql` for a volatile SQL session and `-d` for legacy JSON compatibility. The working set, query intermediates and concurrent snapshots must fit in memory. SQL execution remains single-threaded within a statement.
+- For durable transactions run `--ha DIR --member 0` and `--ha DIR --member 1` against one private, shared local directory. Use `--connect DIR` per client. The primary serves concurrent serializable snapshots, synchronously publishes two copies of changed data and rejects stale writers. A warm standby reconciles the committed generation before serving. Failover handles process and container death on one Linux host. Losing the host or the shared directory is outside this design.
+- The release suite has 61 library tests and 20 integration tests including the opt-in Linux placement test. The service commit is `e37a137`. See [the test inventory](end-to-end-tests.md) and [the engineering log](history-oracle-rust.md). The TNS listener still only accepts CONNECT. Use the Unix socket client for SQL.
+- The physical test host exposes one NUMA node. Docker also ran inside an isolated Linux VM with two virtual NUMA nodes, one per container. This tests placement and failure behavior. The single-threaded benchmark results are for volatile execution and do not measure replicated commit latency or hardware NUMA scaling.
+
+## Original handoff at bc6a05a
+
 Date: 2026-12-27 · Author: Larry Kim · Repo: `$HOME/projs/oracle-rust`
 · HEAD: `bc6a05a` · State: 56/56 tests green (`cargo test --release --lib`)
 

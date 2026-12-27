@@ -144,4 +144,4 @@ M26 refinement: the identical lifetime defect reproduced independently for PL/SQ
 | Milestone | Component | Supply | Design and gate |
 |---|---|---|---|
 | M28 | COMPOSITION | HAVE | Reuse typed Db and Arc sharing, SQL execution and savepoints. One Unix socket under a shared local directory, one kernel writer lock, separate member locks. Private serializable snapshots, optimistic generation check, discard on error or disconnect. Sync both copies of changed tables and catalog before atomic CURRENT replacement and directory sync. Standby refreshes in RAM and reconciles under the writer lock on takeover. Exercise conflict, integrity, kill, rejoin, cold recovery and damage. |
-| M29 | COMPOSITION | GAP | Reuse Docker placement probe with distinct nodes. Kill real active container during an open transaction, check automatic promotion, restart, second kill and cold recovery. Verify SQL on each transition. |
+| M29 | COMPOSITION | HAVE | Reuse Docker placement probe with distinct nodes. Kill real active container during an open transaction, check automatic promotion, restart, second kill and cold recovery. Verify SQL on each transition. |

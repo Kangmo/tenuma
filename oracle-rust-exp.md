@@ -267,3 +267,6 @@ interaction the client expects. Live `oracle -srvr` capture is a dead end
 - A standby can skip more than one publication. A slot number alone can denote a later table after two changes. Carry the writing generation in every table descriptor and hold the publication lock through a refresh.
 - The expression evaluator keeps sequences and the parser keeps routine names in thread-local state. New clients and promoted members otherwise lose them. Restore from the transaction snapshot and persist alongside the catalog. Check sequence rollback to a savepoint, promotion and cold restart.
 - A scratch fixture made with the initial development layout failed closed on the new table-generation descriptor. Preserved the prototype separately and regenerated the fixture with the release binary. Do not mix snapshot layouts. Future incompatible changes need a new format tag or migration.
+
+## 2026-12-27 M29
+- This physical machine exposes only node 0. Reusing it for both containers would invalidate the distinct-node test. Kept the host placement check and ran the two-container test inside a two-node virtual Linux machine. Confirmed both guest process masks and generation numbers. This demonstrates container recovery, with no physical two-socket performance claim.

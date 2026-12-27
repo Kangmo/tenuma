@@ -82,3 +82,13 @@ IMAGE=busybox:local sh tests/docker-numa.sh 0:1,65
 ```
 
 Substitute your existing local image and canonical CPU lists from sysfs. Each argument is `node:cpu-list`. The test uses `--cpuset-mems` and `--cpuset-cpus` with `--numa auto` and checks kernel masks, a 1 MiB SQL value, local heap pages and rejection of other nodes. It holds sessions open until all containers are ready. Each database is private to its process. Docker's default seccomp can block explicit memory policies, so a single-node cgroup needs no extra capability. Test logs are under `work/resident/docker-numa.*`.
+
+### Docker failover test
+
+Run on a Linux Docker host with two distinct memory nodes. Substitute two valid node and CPU pairs. The test creates a fresh cluster under `work/resident` and starts exactly two disposable containers with one local node each.
+
+```sh
+IMAGE=busybox:local sh tests/docker-ha.sh 0:0 1:1
+```
+
+The script verifies the live kernel masks, standby generation, SQL results and exit status 137 after each targeted SIGKILL. It holds an uncommitted insert open during the first kill, verifies primary-key enforcement and rollback after promotion, restarts the former writer as a standby, kills the new writer, then tests recovery with both members down. Only the containers created by that run are removed. Keep the cluster directory for inspection. The script assumes a local Docker daemon and access to its host process IDs.
