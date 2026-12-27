@@ -2618,3 +2618,134 @@ CURRENT.next used 18 bytes. The two ORDER_LINE copies account for
 files were synced before the two replica directories, staging manifest,
 rename and parent directory sync. Admission avoids redoing failed SQL
 but leaves the cost of a successful durable commit intact.
+
+## Bounded append publication, 2026-12-27
+
+Compared the release at 2198133 and the bounded append release with
+the same two warehouse traces. The C NewOrder writes one new order
+and five new lines into preallocated slots. The durable SQL path
+previously encoded and wrote every old order and line on both replicas.
+It now verifies the unchanged prefix and writes a cumulative suffix
+for each eligible table. It still copies a shared table on first write.
+
+### One durable NewOrder
+
+Traced the live server and all its sync workers using strace. In every
+run, the first 1,648-byte request returned the expected 579-byte reply
+and advanced generation 2 to 3. These are application file bytes,
+including both replicas and the manifest. Device traffic can differ.
+
+| Seed | Previous bytes | Current bytes | Reduction | ORDERS per copy | ORDER_LINE per copy |
+|---|---:|---:|---:|---:|---:|
+| A | 1,350,426 | 97,068 | 92.8% | 34 | 224 |
+| B | 1,350,354 | 97,064 | 92.8% | 32 | 224 |
+
+On A the two update tables still cost 985 and 47,151 bytes per copy.
+Each catalog grew from 100 to 131 bytes. All four runs had 11 file
+writes, 14 fsync calls and one atomic rename. In the new runs the
+two successive replica directory calls alone took about 12.4 ms
+combined. A later append rewrites the accumulated suffix. At a quarter
+of the base size, the next larger suffix triggers a full rewrite.
+The first request does not represent the average bytes per commit.
+
+A separate diagnostic on CPU 44 used the release table type and the
+same storage encoder, with the private methods instrumented in a
+scratch build at Rust opt-level 2. Checked the source base images and
+both encoded outputs byte for byte against the traces. Rotated three
+operations over six warmups and 99 measured rounds. Medians in µs
+exclude file I/O and checksum computation.
+
+| Seed | Table | Rows before | Shared clone and drop | Full encode | Compare prefix and encode suffix |
+|---|---|---:|---:|---:|---:|
+| A | ORDERS | 2,000 | 474.6 | 169.2 | 55.1 |
+| A | ORDER_LINE | 10,000 | 2,492.2 | 920.1 | 267.1 |
+| B | ORDERS | 2,000 | 466.7 | 169.7 | 51.8 |
+| B | ORDER_LINE | 10,000 | 2,411.0 | 921.0 | 266.6 |
+
+The clone measurement forces Arc::make_mut while retaining a second
+owner and drops the resulting private table in the timer. It includes
+the cost of releasing that copy. This identifies further work in
+snapshot ownership. It does not isolate the lifetime of a live reader.
+
+### Independent durable requests
+
+Each client count ran once per seed. All 2,400 commits and 1,200 reads
+across the six new runs matched the expected replies without retries.
+Each primary was killed with an additional private write. The standby
+and a cold restart both recovered the nine expected tables at generation
+402 without that change. Rates include the 200 reads per run.
+
+| Seed | Clients | Previous req/s | Current req/s | Previous p50 ms | Current p50 ms | Previous p99 ms | Current p99 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 45.01 | 45.25 | 30.7 | 30.2 | 43.7 | 49.0 |
+| A | 2 | 44.47 | 44.94 | 61.1 | 59.0 | 83.2 | 91.9 |
+| A | 4 | 44.20 | 44.51 | 75.7 | 76.9 | 157.9 | 167.2 |
+| B | 1 | 44.17 | 45.22 | 30.6 | 29.8 | 48.7 | 48.4 |
+| B | 2 | 35.22 | 45.08 | 62.7 | 59.2 | 132.6 | 89.3 |
+| B | 4 | 29.89 | 41.02 | 144.1 | 95.6 | 246.4 | 219.5 |
+
+At four clients A gained 0.7% in throughput but p99 rose by 9.3 ms.
+B gained 37.2% and p99 fell by 26.9 ms. The effect varied across
+seeds. There is no uniform latency benefit in these single runs.
+
+### Prepared SQL and hand-coded C
+
+Used the same two 600-request traces, checked against the previous
+input, transaction boundaries, expected outputs and C binaries with
+cmp. The clock starts after SQL preparation. Each fresh process runs one
+mixed trace. Each of the 12 configurations rotates the two SQL builds
+and the Clang scan and indexed controls for 15 rounds. The CPU column
+gives the first allowed CPU. Rates are median mixed requests/s. The
+paired percentage compares the two SQL builds. The C controls omit
+general SQL formatting and transactional undo. None of these timers
+includes a durable commit. These are local, unaudited workloads.
+
+| Seed | Workers | CPU | Previous SQL | Current SQL | Paired change | Wins | Prepare ms | Execute ms | C scan | C indexed | Indexed / SQL |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 206,336 | 207,680 | +0.00% | 8/15 | 23.200 | 2.889 | 238,900 | 1,180,524 | 5.68× |
+| A | 1 | 44 | 209,444 | 209,302 | +0.03% | 9/15 | 23.112 | 2.867 | 227,128 | 1,185,314 | 5.66× |
+| A | 2 | 2 | 296,073 | 297,836 | +0.29% | 9/15 | 16.892 | 2.015 | 304,867 | 1,045,180 | 3.51× |
+| A | 2 | 44 | 299,540 | 298,075 | -0.62% | 3/15 | 16.733 | 2.013 | 312,555 | 1,004,354 | 3.37× |
+| A | 4 | 2 | 477,949 | 487,878 | +2.13% | 10/15 | 12.556 | 1.230 | 257,143 | 727,314 | 1.49× |
+| A | 4 | 44 | 509,292 | 516,888 | +2.64% | 10/15 | 11.772 | 1.161 | 324,673 | 998,675 | 1.93× |
+| B | 1 | 2 | 203,519 | 206,476 | +1.64% | 13/15 | 23.354 | 2.906 | 226,354 | 1,184,633 | 5.74× |
+| B | 1 | 44 | 205,171 | 208,632 | +1.71% | 14/15 | 23.170 | 2.876 | 226,995 | 1,183,766 | 5.67× |
+| B | 2 | 2 | 292,390 | 294,683 | +0.80% | 11/15 | 16.978 | 2.036 | 328,594 | 1,032,990 | 3.51× |
+| B | 2 | 44 | 293,983 | 296,476 | +0.90% | 13/15 | 16.705 | 2.024 | 303,077 | 1,040,222 | 3.51× |
+| B | 4 | 2 | 489,237 | 502,071 | -1.19% | 7/15 | 12.429 | 1.195 | 291,604 | 710,842 | 1.42× |
+| B | 4 | 44 | 514,645 | 519,326 | +0.77% | 10/15 | 11.930 | 1.155 | 344,368 | 924,874 | 1.78× |
+
+The new build won 117 of 180 paired SQL comparisons, with a median
+paired change of +0.78%. The volatile replay never calls the changed
+storage path. Do not attribute that difference to append publication.
+At four workers indexed C was 1.42–1.93 times as fast as prepared SQL.
+
+### Mapped client retest with bounded appends
+
+Repeated the [direct client experiment](#direct-shared-memory-client)
+twice on the new binary. Reversed the first connection and CPU order
+in the second run. The server was pinned to CPU 2. The stream reused a
+buffer. The mapped client validated and checksummed the read-only view
+before ACK without creating a private body buffer. Each percentage is
+the median paired elapsed change over 15 rounds including SQL and
+consumption. Negative means faster with negotiation.
+
+| Bytes | Client CPU | First run | Reversed | Negotiated wins out of 30 |
+|---:|---:|---:|---:|---:|
+| 6,020 | 3 | −0.70% | +0.09% | 19 |
+| 6,020 | 44 | +0.18% | +0.90% | 12 |
+| 96,036 | 3 | −19.55% | −15.70% | 30 |
+| 96,036 | 44 | −11.55% | −13.12% | 30 |
+| 384,084 | 3 | −27.37% | −26.20% | 30 |
+| 384,084 | 44 | −14.40% | −14.27% | 30 |
+| 1,536,277 | 3 | −0.46% | +7.48% | 13 |
+| 1,536,277 | 44 | +10.19% | +3.31% | 0 |
+
+Both sessions sent the smallest control inline. For the largest reply
+the previous binary reproduced the variation, with −0.75% and +7.32%
+on CPU 3, +10.60% and +3.77% on CPU 44. A 512 KiB slot would map
+both intermediate sizes and keep the largest transfer on the stream.
+The server still copies completed output once. In a separate kill test
+with an outstanding mapped reply of 72,046 bytes and an open write in
+another session, recovery returned the exact 72,031-byte committed
+result in a new slot. The old mapping stayed unchanged.

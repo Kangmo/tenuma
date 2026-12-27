@@ -704,3 +704,28 @@ workers had exited. Confirmed the two waits with Linux wchan and
 reproduced the reservation leak in a unit test. Release that capacity
 before waiting, then reserve it again before execution. Do not hold
 the queue state mutex while waiting, computing, syncing or waking a peer.
+
+### M40j — Appending to a durable table
+
+A five-row append wrote two 563,386-byte ORDER_LINE files. The
+publisher only distinguished an unchanged Arc from a new table.
+Check for an exact prefix before selecting a cumulative suffix. Use
+bitwise float comparison because a SQL match can hide a storage change.
+Cap the encoded size before allocating and switch to the inactive full
+slot if the suffix gets too large. Never recycle the live suffix, even
+when several intervening commits touched only other tables.
+
+The mixed-damage recovery probe returned ORA-00904 after recovering
+all four rows. The same query failed on 2198133 without damage.
+resolve_order uses projected names only. Include ID in the fixture and
+assert the complete ID and text pairs. Track hidden order keys in I18.
+
+A standalone encoding probe could not import the private Sequences
+alias. Included that exact declaration from sql/mod.rs in the scratch
+crate without changing product visibility. The identical saved input
+and output images validated both encoders before timing.
+
+Removing the client copy did not guarantee faster responses. The
+1.54 MB client slowdown on CPU 44 reproduced on the previous build.
+Repeat with the order reversed and compare the same response sizes
+before attributing a transport timing change to storage. See I19.

@@ -1107,3 +1107,35 @@ separate acceptance measures.
 - M39ac2c EXISTS / GAP. Continue prepared SQL work on staging, undo,
   full updates and standalone formatting. Physical multi-socket
   validation, host loss and PL/SQL coverage remain open.
+
+#### M40j — Bounded append publication
+
+- COMPOSITION / GAP. Reproduce bytes at the Unix client and check an
+  unchanged full image across three appends. Keep OR01 for full images.
+  OR02 references one immutable full image plus at most one cumulative
+  row suffix per table. Alternate suffix slots independently. Keep the
+  old catalog, base and live suffix untouched until CURRENT commits.
+  Check all metadata and every prior stored value exactly, including
+  float bits. Use only bases at least 32 KiB, with encoded suffix at
+  most a quarter of the base. Otherwise switch full slots and reset.
+- EXISTS / GAP. Reuse verification per component. Check real upgrades,
+  mixed damage, dual damage, backup, failover, publication errors, guest
+  power loss, formatting and the prepared, C and six durable controls.
+  Distinguish application file bytes, synchronous latency and SQL time.
+
+M40j COMPOSITION / HAVE for dual-copy publication, suffix bounds,
+exact prefix checks, compatible read and backup, failure injection,
+process and guest recovery. New builds can read both formats. Upgrade
+both members before writing a suffix.
+
+- M40k COMPOSITION / GAP. Measure overlapping the two independent
+  replica directory syncs after data sync. Preserve both barriers and
+  require independently targeted directory errors, a failed manifest
+  write, power cuts and full cold checks. Measure sync worker creation.
+- M40l EXISTS / GAP. First writes still clone shared tables and each
+  append checks all prior rows. Investigate ownership of immutable row
+  blocks and reliable mutation tracking across DDL, DML and rollback.
+- M39ac2c, M40d2 and the physical NUMA and language gaps remain open.
+  I18 records the separate hidden sort key issue.
+- M39ab5c EXISTS / GAP. Measure the large-reply crossover in I19.
+  Preserve fail-closed negotiation, transaction visibility and ACK.

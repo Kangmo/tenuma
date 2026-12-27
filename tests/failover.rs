@@ -734,3 +734,6 @@ mod replies;
 
 #[path = "failover/writers.rs"]
 mod writers;
+
+#[path = "failover/appends.rs"]
+mod appends;

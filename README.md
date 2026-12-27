@@ -70,7 +70,9 @@ SQL
 - One statement per line, up to 16 MiB including newline. Statements autocommit outside `BEGIN`. Inside a transaction, `SAVEPOINT name`, `ROLLBACK TO name`, `ROLLBACK` and `COMMIT` operate on the session's private version. Disconnect discards an open transaction without a submitted commit. A complete queued autocommit request can still publish after disconnect. A SQL error aborts the transaction. Use `ROLLBACK` to clear the error. HA sequences share the same transaction boundary, including last value. This differs from Oracle sequences and Oracle's implicit DDL commits.
 - Readers use a stable snapshot and can read the last committed generation during publication. Standalone autocommit INSERT, UPDATE, DELETE and MERGE statements and writing batches queue in arrival order at writer admission. Each takes a fresh snapshot when its turn starts. A slow write can delay every following writer. The turn ends before socket output or a shared-memory acknowledgement.
 - Explicit transactions retain their original snapshot. They join the writer queue at commit. Other statements with side effects, including sequence changes from a SELECT, also join at publication. A stale writer receives ORA-08177 even for changes to different tables. Retry the whole transaction only on a definite abort. A disconnect leaves the outcome uncertain. The existing SQL subset and constraint checks apply. Parent references are rechecked at commit.
-- The writer syncs changed tables and the typed catalog to both `copy0` and `copy1`, then atomically publishes and syncs `CURRENT` before acknowledging. A changed table is copied and encoded in full. Batch writes in one transaction. Reserve RAM for private versions and serialization. The two alternating slots per table, checksums and format tag support recovery with this binary version. Keep backups and do not edit the files. Both copies share a device unless mounted separately.
+- The writer syncs changed data and the typed catalog to both `copy0` and `copy1`, then atomically publishes and syncs `CURRENT` before acknowledging. Both copies share a device unless mounted separately. Reserve RAM for private table copies and serialization. A first write to a shared table still copies it in memory.
+- For a full image of at least 32 KiB, a pure append can reuse the unchanged base. The writer compares the schema and previous rows, then writes one cumulative suffix up to a quarter of the base size. A larger suffix, an edit to earlier rows or a schema change writes a new full image. Base and suffix each have two alternating slots. Recovery validates each component against the catalog and can use either replica independently.
+- **Upgrade both members together.** Take a full backup and stop the old members before opening the database with the new binary. It reads older `OR01` databases. A catalog with any suffix uses `OR02`, which older binaries reject. A backup made by this binary creates an independent full `OR01` image. Keep the whole directory together and do not edit the files.
 - The standby refreshes from committed storage on a 25 ms polling interval. After losing a process, the survivor takes the kernel writer lock and reconciles the published generation before listening. Restart a dead member with its prior ID to rejoin. After both exit, either can recover first. Reconnect after a lost connection and check business keys before replaying any writes. A lost commit response can mean the commit already succeeded.
 - Use trusted local clients, a directory accessible only to the service account and a filesystem with reliable file locks, atomic rename and fsync. No network election, host redundancy, recovery from destroyed shared storage or protection against a hung writer. The shared commit marker is required for recovery. A corrupt replica can be read from the other copy. Restore damaged storage before relying on redundancy again. Both copies failing validation stops startup.
 
@@ -84,6 +86,10 @@ For repeated large responses on a trusted local connection, set
 `ORACLE_SHARED_REPLY_BYTES=2097152` on **both** HA members before
 startup. This example reserves a 2 MiB reply slot per participating
 connection. Existing socket clients continue using the ordinary stream.
+For clients consuming replies in place, a 512 KiB slot
+(`ORACLE_SHARED_REPLY_BYTES=524288`) covers the 96 KB and 384 KB
+results that [consistently improved](oracle-rust-benchmarks.md#mapped-client-retest-with-bounded-appends).
+It keeps the 1.54 MB case on the stream, which was faster in several runs.
 
 ```sh
 target/release/oracle --connect work/cluster --shared-replies
@@ -278,8 +284,8 @@ The test injects one I/O error per run and waits for a warm standby to
 promote. Both replica directory syncs, the temporary manifest sync and a
 failed rename must leave the prior generation visible. If the root sync
 fails after rename, the new generation can already be visible despite the
-lost reply. The test checks both tables after promotion and again after a
-new commit and cold restart. It covers process recovery with the filesystem
+lost reply. The test checks two updates and one append after promotion and
+again after a new commit and cold restart. It covers process recovery with the filesystem
 still mounted. A power cut can have a different outcome.
 
 ### Guest power loss test
@@ -300,7 +306,8 @@ The script creates a private 128 MiB raw disk, then boots a 512 MiB guest
 four times without a network or host mounts. It kills QEMU during a live
 uncommitted write, before manifest publication and after a commit reply.
 After each restart it checks the generation, both balances and every
-ledger ID. The last kill disposes of the verification guest. Inspect the
+ledger ID. The ledger uses a large base and both suffix slots.
+The last kill disposes of the verification guest. Inspect the
 disk and serial logs under `work/resident/power.*`. The test discards
 guest RAM and exercises ext4 recovery. Host storage remains powered,
 so the test cannot verify physical drive power-loss behavior.

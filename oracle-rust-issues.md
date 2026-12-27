@@ -298,3 +298,24 @@ strings and use the current unmetered cost runner for borrowed output.
 - I17 remains open. Standalone format took 4.72% and 3.97% longer than
   b1c292d, losing 23 of 30 pairs on each CPU. The input was materialized
   before the timer. Isolate writer placement and conversion separately.
+
+### I18 — Sorting by an unprojected source column, found in M40j
+
+- Reproduce on 2198133 or the new build with a table t(id int, v int).
+  Run `select v from t where id>1 order by id`. It returns ORA-00904.
+- Cause. mlir::resolve_order only searches output column names.
+- Proposed fix. Bind unambiguous source keys in eligible simple SELECT
+  statements, retain them for sorting and omit them from the reply.
+  Cover aliases, positions, DESC, NULL ordering and DISTINCT restrictions.
+- Resolved no. The storage tests select both columns and assert all values.
+
+### I19 — Large mapped reply timing, observed in M40j
+
+- Reproduce with the direct client, CPU 2 server and CPU 44 client,
+  1,536,277-byte UTF-8 reply, CRC32 consumption and a 2 MiB slot.
+- Cause unresolved. The producer copy and ACK remain. The previous
+  binary showed the same variation. Reversing the connection order
+  did not yield a win on CPU 44 in any of 30 pairs per build.
+- Use a smaller slot to select the stream above its capacity. Profile
+  the producer copy, page activity and client consumption separately.
+- Resolved no. A universal threshold is unproven.

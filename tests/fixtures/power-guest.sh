@@ -51,7 +51,7 @@ $id.000000000000000"
 }
 transfer() {
     printf '%s\n' begin "update accounts set balance=$1 where id=1" \
-        "update accounts set balance=$2 where id=2" "insert into ledger values($3)" commit
+        "update accounts set balance=$2 where id=2" "insert into ledger values($3,null)" commit
 }
 acknowledge() {
     reply=$(transfer "$@" | sql)
@@ -63,12 +63,13 @@ Commit'
 }
 case "$phase" in
     open)
-        sql >/setup <<'SQL'
+        padding=$(head -c 40000 /dev/zero | tr '\000' x)
+        sql >/setup <<SQL
 begin
 create table accounts(id int primary key,balance int)
-create table ledger(id int primary key)
+create table ledger(id int primary key,padding varchar2(50000))
 insert into accounts values(1,100),(2,200)
-insert into ledger values(1)
+insert into ledger values(1,'$padding')
 commit
 SQL
         grep -qx Commit /setup
@@ -79,7 +80,7 @@ SQL
         exec 3>/input
         printf '%s\n' begin 'update accounts set balance=0 where id=1' \
             'delete from accounts where id=2' 'insert into accounts values(99,300)' \
-            'insert into ledger values(2)' 'select id,balance from accounts order by id' STATUS >&3
+            'insert into ledger values(2,null)' 'select id,balance from accounts order by id' STATUS >&3
         timeout 10 sh -c 'until grep -q "^PRIMARY " /private; do sleep 0.05; done'
         cat /private
         test "$(cat /private)" = 'Begin
@@ -100,6 +101,7 @@ PRIMARY member=0 generation=2'
         check 2 100 200 1
         acknowledge 75 225 2
         check 3 75 225 2
+        test -s "$root/copy0/append-1.0"
         # A write-only FIFO open blocks after both replica directory
         # barriers, before the manifest is written or renamed.
         mkfifo "$root/CURRENT.next"
@@ -115,6 +117,7 @@ PRIMARY member=0 generation=2'
 1 row updated
 1 row updated
 1 row inserted'
+        test -s "$root/copy1/append-1.1"
         echo 'BLOCKED before manifest publication'
         ;;
     acknowledged)

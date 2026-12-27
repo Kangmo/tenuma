@@ -7,7 +7,13 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+mod images;
+use images::Image;
+#[cfg(test)]
+mod tests;
+
+const FULL: [u8; 4] = *b"OR01";
+const WITH_SUFFIX: [u8; 4] = *b"OR02";
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct State {
@@ -24,17 +30,17 @@ struct Blob {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Catalog {
+struct Catalog<T> {
     generation: u64,
     state: State, // catalog only, table bodies live in separate files
-    tables: Vec<Blob>,
+    tables: Vec<T>,
 }
 
 #[derive(Default)]
 pub(super) struct Snapshot {
     pub generation: u64,
     pub state: State,
-    tables: Vec<Blob>,
+    tables: Vec<Image>,
 }
 
 fn encode<T: Serialize>(value: &T) -> io::Result<Vec<u8>> {
@@ -144,24 +150,23 @@ impl Storage {
         Ok(storage)
     }
 
-    fn write_pair<T: Serialize>(
+    fn write_pair(
         &self,
         pending: &mut PendingWrites,
         name: &str,
         slot: bool,
         written: u64,
-        value: &T,
+        bytes: &[u8],
     ) -> io::Result<Blob> {
-        let bytes = encode(value)?;
         let file = format!("{name}.{}", u8::from(slot));
         for replica in &self.replicas {
-            pending.write(&replica.join(&file), &bytes)?;
+            pending.write(&replica.join(&file), bytes)?;
         }
         Ok(Blob {
             written,
             slot,
             size: bytes.len() as u64,
-            crc: crc32fast::hash(&bytes),
+            crc: crc32fast::hash(bytes),
         })
     }
 
@@ -191,7 +196,9 @@ impl Storage {
         }
         let bytes = fs::read(head)?;
         let (magic, generation, catalog, crc): ([u8; 4], u64, Blob, u32) = decode(&bytes)?;
-        if magic != *b"OR01"
+        if !matches!(magic, FULL | WITH_SUFFIX)
+            || catalog.written != generation
+            || catalog.slot != (generation % 2 != 0)
             || generation == 0
             || generation < current.generation
             || crc32fast::hash(&encode(&(magic, generation, catalog))?) != crc
@@ -201,15 +208,24 @@ impl Storage {
         if generation == current.generation {
             return Ok(false);
         }
-        let mut next: Catalog = self.read_pair("catalog", catalog)?;
+        let mut next: Catalog<Image> = if magic == FULL {
+            let old: Catalog<Blob> = self.read_pair("catalog", catalog)?;
+            Catalog {
+                generation: old.generation,
+                state: old.state,
+                tables: old.tables.into_iter().map(Image::full).collect(),
+            }
+        } else {
+            self.read_pair("catalog", catalog)?
+        };
         if next.generation != generation || !next.state.db.tables.is_empty() {
             return Err(io::Error::other("invalid catalog"));
         }
-        for (index, blob) in next.tables.iter().enumerate() {
-            let table = if current.tables.get(index) == Some(blob) {
+        for (index, image) in next.tables.iter().enumerate() {
+            let table = if current.tables.get(index) == Some(image) {
                 current.state.db.tables[index].clone()
             } else {
-                self.read_pair(&format!("table-{index}"), *blob)?
+                image.load(self, index)?
             };
             next.state.db.tables.push(table);
         }
@@ -231,42 +247,34 @@ impl Storage {
         let bodies = std::mem::take(&mut state.db.tables);
         let mut tables = Vec::with_capacity(bodies.len());
         for (index, table) in bodies.iter().enumerate() {
-            if previous
-                .state
-                .db
+            let prior = previous
                 .tables
                 .get(index)
-                .is_some_and(|old| Arc::ptr_eq(old, table))
-            {
-                tables.push(previous.tables[index]);
-            } else {
-                let slot = previous.tables.get(index).is_some_and(|old| !old.slot);
-                tables.push(self.write_pair(
-                    &mut pending,
-                    &format!("table-{index}"),
-                    slot,
-                    generation,
-                    table,
-                )?);
-            }
+                .copied()
+                .zip(previous.state.db.tables.get(index));
+            tables.push(self.write_table(&mut pending, index, generation, prior, table)?);
         }
-        let mut catalog = Catalog {
-            generation,
-            state,
-            tables,
+        // bincode encodes a struct as its fields in order. Keep the original
+        // catalog layout whenever every table has a single full image.
+        let (magic, bytes) = match tables
+            .iter()
+            .map(Image::single_blob)
+            .collect::<Option<Vec<_>>>()
+        {
+            Some(full) => (FULL, encode(&(generation, &state, full))?),
+            None => (WITH_SUFFIX, encode(&(generation, &state, &tables))?),
         };
         let blob = self.write_pair(
             &mut pending,
             "catalog",
             generation % 2 != 0,
             generation,
-            &catalog,
+            &bytes,
         )?;
         pending.flush()?;
         for dir in &self.replicas {
             File::open(dir)?.sync_all()?;
         }
-        let magic = *b"OR01";
         let crc = crc32fast::hash(&encode(&(magic, generation, blob))?);
         let temp = self.root.join("CURRENT.next");
         sync_write(&temp, &encode(&(magic, generation, blob, crc))?)?;
@@ -275,11 +283,11 @@ impl Storage {
             sync_write(&self.root.join("initialized"), b"OR01")?;
         }
         File::open(&self.root)?.sync_all()?;
-        catalog.state.db.tables = bodies;
+        state.db.tables = bodies;
         Ok(Snapshot {
             generation,
-            state: catalog.state,
-            tables: catalog.tables,
+            state,
+            tables,
         })
     }
 }

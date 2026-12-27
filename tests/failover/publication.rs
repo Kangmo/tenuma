@@ -32,6 +32,7 @@ fn exercise(fault: &str, target: &str, published: bool) {
             );
             client.check(&format!("insert into {table} values(1,5)"), "inserted");
         }
+        appends::seed(&mut client, "events");
         client.check("commit", "Commit");
     }
     let marker = dir.0.join("CURRENT");
@@ -43,8 +44,10 @@ fn exercise(fault: &str, target: &str, published: bool) {
     client.check("begin", "Begin");
     client.check("update t set v=7", "1 row updated");
     client.check("update u set v=9", "1 row updated");
+    client.check("insert into events values(2,'new')", "inserted");
     client.expect_failed_commit(&mut writer);
     verify_fault(&root, target);
+    assert!(root.join("copy0/append-2.0").exists());
     assert_eq!(fs::read(&marker).unwrap() != previous, published);
 
     let generation = if published { 3 } else { 2 };
@@ -55,6 +58,9 @@ fn exercise(fault: &str, target: &str, published: bool) {
     );
     let (t, u) = if published { (7, 9) } else { (5, 5) };
     check_values(&mut promoted, t, u);
+    let event_count = if published { 2 } else { 1 };
+    let events = format!("1 rows selected.\nCOUNT(*)\n{event_count}\n");
+    assert_eq!(promoted.sql("select count(*) from events"), events);
     promoted.check("update t set v=v+1", "1 row updated");
     drop(standby);
     let mut cold = dir.start("0");
@@ -64,6 +70,7 @@ fn exercise(fault: &str, target: &str, published: bool) {
         format!("PRIMARY member=0 generation={}", generation + 1)
     );
     check_values(&mut client, t + 1, u);
+    assert_eq!(client.sql("select count(*) from events"), events);
     println!(
         "PASS fault={target} no reply, promoted generation={generation}, cold generation={}",
         generation + 1

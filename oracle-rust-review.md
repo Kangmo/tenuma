@@ -1492,3 +1492,31 @@ then checks every sample to reject even one such retry. No additional
 correctness defect found. Admission does not cancel queued writes on
 disconnect. Documented the live probe and the remaining latency and
 storage work.
+
+### M40j — Bounded append publication, before commit
+
+Reviewed Engine::commit under the publication lock, initial creation,
+standby refresh, promotion and backup. A table at a different position
+is compared to the former occupant of that position. Pointer equality
+retains both descriptors. A different table must match the name,
+serialized metadata, row widths and all stored variants and bits
+before the old base can be retained. The saved offset is the length
+of the immutable base. Recovery validates the offset against that
+base. Successive appends include all rows from the offset, preserving
+earlier appends even when the other suffix slot is reused.
+
+Slot choice follows the prior descriptor, never catalog parity. A
+fallback rebase only replaces the inactive full file. A fresh suffix
+after that rebase has no live suffix to overwrite. SizeLimit selects a
+full write. Other serialization and I/O failures propagate to the
+existing fail-stop path. The ordered file, directory, staged manifest
+and root barriers still protect publication. Decoded data replaces a
+snapshot only after every component validates. The backup reads under
+a shared lock and writes a full image into an independent directory.
+
+No new unsafe operations. The storage directory remains trusted.
+Checksums detect damage and do not authenticate data. The generation
+and size checks cannot protect against malicious local file replacement.
+Reusing a base does not repair a damaged replica. The data and metadata
+are compared under the current schema. A future Table field or format
+change must revisit the append proof and version compatibility.
