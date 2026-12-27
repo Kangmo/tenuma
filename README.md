@@ -212,6 +212,29 @@ lost reply. The test checks both tables after promotion and again after a
 new commit and cold restart. It covers process recovery with the filesystem
 still mounted. A power cut can have a different outcome.
 
+### Guest power loss test
+
+On x86-64 Linux, use a local release build, static BusyBox at
+`/bin/busybox`, glibc, QEMU with TCG, cpio and mkfs.ext4. Set `KERNEL`
+to a readable x86-64 Linux kernel with initramfs, serial console,
+devtmpfs, virtio PCI and block, ext4 and named proc wait channels
+built in. The test uses `wait_for_partner` to identify a blocked FIFO
+open. It was exercised with Ubuntu 7.0.0-56-generic.
+
+```sh
+cargo build --release --locked --bin oracle
+KERNEL=work/resident/kernel bash tests/power-loss.sh
+```
+
+The script creates a private 128 MiB raw disk, then boots a 512 MiB guest
+four times without a network or host mounts. It kills QEMU during a live
+uncommitted write, before manifest publication and after a commit reply.
+After each restart it checks the generation, both balances and every
+ledger ID. The last kill disposes of the verification guest. Inspect the
+disk and serial logs under `work/resident/power.*`. The test discards
+guest RAM and exercises ext4 recovery. Host storage remains powered,
+so the test cannot verify physical drive power-loss behavior.
+
 ## Parallel SQL batches
 
 For a closed list of SQL strings, parse them with

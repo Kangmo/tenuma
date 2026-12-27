@@ -432,3 +432,12 @@ the original hash path for other numeric domains. Stable reverse scatter
 after prefix sums preserves input order without a vector per key. Growing
 a compact group on every insert would require repeated array rebuilds.
 Switch to appendable hash buckets on the first such insertion.
+
+### M40h — Reporting an unexpected recovered generation
+
+The wrong-generation control stopped on the intended boot, but the
+last 35 serial lines only showed a panic. The shell is PID 1, so exiting
+on assertion failure triggered a guest kernel panic. Report the expected
+and actual generations, emit GUEST_FAILURE and hold init for bounded
+host cleanup. A second race allowed grep to run before the child opened
+the serial log. Create each log in the parent before background launch.

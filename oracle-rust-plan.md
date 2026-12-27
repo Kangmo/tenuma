@@ -450,3 +450,17 @@ existing prepared warehouse and durability controls.
 M39u EXISTS / HAVE. Both seeds matched the prepared and durable oracles.
 The lookup index used 14 allocation or growth requests versus 5,472 on
 the original A trace. M39v remains open for version changes and replies.
+
+### M40h — Abrupt guest power loss
+
+COMPOSITION / GAP. Reuse the real HA server, SQL client and M40g
+pre-publication barrier in a private ext4 guest. Require a negative
+control for a wrong generation. Kill the VM with a live uncommitted
+writer, with the manifest blocked before publication and after a successful
+commit reply. Boot the same image after each cut and check generation,
+exact balances and ledger IDs. No host disks, mounts, networks or services
+are test targets. Physical device power loss remains a separate gap.
+
+M40h COMPOSITION / HAVE. Four boots with three transaction cut points
+passed on the local Ubuntu kernel. The wrong-generation case failed
+on boot two. GAP remains for device failure and independent host loss.

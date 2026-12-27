@@ -996,3 +996,16 @@ The allocation probes build the index during execute, check all replies
 and include result allocation. The differential test checks 32 layouts
 against full scans. Revisited bounded numeric precision, aliasing, sparse
 key allocation, rollback, mixed data and duplicate order.
+
+### M40h — Guest power loss
+
+Traced the host from kernel and binary selection through copied runtime
+dependencies, newc image, fresh regular disk, QEMU exec, marker deadline,
+exit status and cleanup. The private directory and literal relative drive
+name keep host block devices out of scope. The PID refers to the exec'd
+child. The guest checks PID 1 and its sentinel before mounting. Traced
+open and reader sessions, the blocked CURRENT.next writer and acknowledged
+commit through restart. Only the fixture FIFO can be removed. Checked
+exact private results, absence of a commit reply while blocked, complete
+ledger IDs and both balances. Verified the wrong-generation failure and
+repaired diagnostic truncation and the serial log creation race.
