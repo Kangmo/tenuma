@@ -22,6 +22,13 @@ changes. With `-d DIR`, table writes in an explicit transaction are
 deferred until commit. Use the HA service for replicated crash recovery.
 A complete `BEGIN ... END;` block on one line runs as PL/SQL.
 
+While foreign keys are present in the local catalog, a parent change
+that would leave an orphan fails at autocommit or explicit `COMMIT`
+with `ORA-02291`. A failed explicit local commit leaves the transaction
+open. Repair the child rows and commit again, or use `ROLLBACK`.
+The standalone `-d` JSON format loses foreign-key declarations when
+reopened. Use the HA service for persistent reference enforcement.
+
 Numeric literals use signed 64-bit integer magnitudes or finite binary64
 decimals and exponents. The lexer rejects malformed literals and out-of-range
 values before executing a statement. Use single quotes for UTF-8 strings and

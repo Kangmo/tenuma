@@ -2254,3 +2254,36 @@ results and times query receipt through consumption and ACK.
 - COMPOSITION / GAP. I42. Preserve local JSON foreign keys across
   restarts without changing the existing HA serialization. Validate
   catalog round trips, compatibility and malformed data.
+
+### M39ac3a — Check parent references at standalone publication
+
+- EXISTS / HAVE. HA Transaction::finish validates child keys against
+  the final snapshot using sql::validate_references. The local
+  Store::commit and autocommit paths miss this step. All eight
+  live parent-write cases left orphans. Snapshot rollback and
+  typed table sharing already exist.
+- COMPOSITION / HAVE. Share the final check across the two engines.
+  Defer it inside private transactions so they may repair references.
+  Validate before saving and retaining a candidate. On a failed
+  standalone COMMIT keep the working state private for repair or
+  ROLLBACK. Preserve the existing HA transaction and error contract.
+- COMPOSITION / HAVE. For local autocommit parent edits only, use
+  copy-on-write staging if the catalog has references. Preserve
+  savepoints and the previous database on rejection. Keep the
+  existing native statement dispatch, batch rules and no-FK path.
+  Test UPDATE, DELETE, joins, MERGE, DROP, TRUNCATE, composite and
+  NULL references, direct API commit, repair, rollback and HA.
+- COMPOSITION / HAVE. Run debug and release, local file byte checks,
+  the failing eight-path matrix, HA kill and restart, native SQL and
+  matched Clang controls. Keep local JSON restoration (I42) separate.
+- EXISTS / HAVE. All eight previously failing commands were rejected
+  without losing the old data. Explicit commit could be repaired.
+  Both builds passed 281 tests. HA rejected invalid commits and
+  preserved references through Docker restart. I41 resolved.
+- COMPOSITION / GAP. I42. The local JSON writer saves column flags
+  only and decode_table defaults the table constraints. Preserve the
+  active metadata, validate decoding and old files, and verify actual
+  local restart and child enforcement without modifying HA snapshots.
+- EXISTS / GAP. I43. Trace the one-worker timing decline with matching
+  allocation and per-group controls. Physical multi-node coverage,
+  native feature completeness and production qualification remain open.

@@ -18,6 +18,7 @@ struct Transaction {
 impl Transaction {
     fn new(snapshot: &Snapshot, lookups: &mut Lookups) -> Self {
         let mut store = Store::memory();
+        store.managed_transaction = true;
         store.db = snapshot.state.db.clone();
         store.lookups = std::mem::take(lookups);
         Self {
@@ -82,15 +83,7 @@ impl Transaction {
             return Ok(());
         }
         let db = self.store.db;
-        // Candidate validation covers the child side. A parent delete or key
-        // update can also invalidate previously committed child rows.
-        for table in &db.tables {
-            if !table.constraints.foreign_keys.is_empty() {
-                for row in &table.rows {
-                    sql::validate_references(&db, table, row)?;
-                }
-            }
-        }
+        sql::validate_database(&db)?;
         engine.commit(
             self.base,
             State {

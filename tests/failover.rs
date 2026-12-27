@@ -926,3 +926,29 @@ fn stored_cursor_updates_recover_only_committed_work() {
     assert_eq!(recovered.sql(ROWS).trim(), COMMITTED);
     assert_eq!(recovered.sql("status"), generation);
 }
+
+#[test]
+fn parent_references_are_checked_at_ha_publication_and_after_restart() {
+    let dir = Cluster::new("parent-reference");
+    let mut first = dir.start("0");
+    let mut writer = dir.primary("0", &mut first);
+    writer.check("create table p(id int primary key)", "created");
+    writer.check("create table c(pid int references p(id))", "created");
+    writer.check("insert into p values(5)", "inserted");
+    writer.check("insert into c values(5)", "inserted");
+    let original = writer.sql("STATUS");
+    writer.check("begin", "Begin");
+    writer.check("update p set id=9", "1 row updated");
+    writer.check("commit", "ORA-02291");
+    assert_eq!(writer.sql("STATUS"), original);
+    writer.check("begin", "Begin");
+    writer.check("update p set id=9", "1 row updated");
+    writer.check("update c set pid=9", "1 row updated");
+    writer.check("commit", "Commit");
+    drop(first);
+    let mut restarted = dir.start("0");
+    let mut reader = dir.primary("0", &mut restarted);
+    reader.check("delete from p", "ORA-02291");
+    reader.check("select id from p", "9.000000000000000");
+    reader.check("select pid from c", "9.000000000000000");
+}

@@ -6592,3 +6592,76 @@ queries completed without engine errors. Two virtual NUMA nodes
 passed kill, promotion, failback and cold restart. The guest reset
 tests passed. The host has one physical node. I41 and I42 are
 independent standalone consistency issues found during this work.
+
+## Standalone reference checks, 2026-12-28
+
+This correctness change checks parent edits before a standalone
+statement or explicit transaction publishes a candidate. The
+strict prepared workers in these traces do not accept foreign-key
+catalogs and did not invoke the standalone check.
+
+Rotate the previous 4f85067 release, current SQL, and the same
+scan and indexed Clang C binaries from 74ace02 on the two frozen
+600-request workloads. CPU is the first CPU of the worker mask.
+Use 15 rotations per row, requests/s and separate SQL times in ms.
+Preparation is outside execution. Worker setup and join are inside.
+SQL includes reply formatting. C returns typed results. The timed
+interval excludes durable publication and client I/O. All 720
+replays matched the reads and final tables. Every SQL reply matched.
+
+| Seed | Workers | CPU | Prior SQL | Current SQL | Change | Wins | SQL prep | SQL exec | Scan C | Indexed C | C/SQL |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 290,577 | 286,277 | -1.05% | 1/15 | 22.798 | 2.096 | 225,390 | 1,351,026 | 4.72× |
+| A | 1 | 44 | 293,521 | 290,441 | -1.19% | 0/15 | 22.580 | 2.066 | 227,603 | 1,383,295 | 4.76× |
+| A | 2 | 2 | 394,796 | 391,589 | -1.33% | 3/15 | 16.708 | 1.532 | 300,639 | 1,088,348 | 2.78× |
+| A | 2 | 44 | 395,604 | 393,189 | -0.97% | 4/15 | 16.344 | 1.526 | 304,725 | 1,072,791 | 2.73× |
+| A | 4 | 2 | 607,375 | 596,671 | -0.25% | 7/15 | 12.178 | 1.006 | 275,384 | 785,346 | 1.32× |
+| A | 4 | 44 | 700,024 | 704,537 | +1.35% | 8/15 | 11.639 | 0.852 | 307,744 | 988,385 | 1.40× |
+| B | 1 | 2 | 284,405 | 275,902 | -2.63% | 1/15 | 23.197 | 2.175 | 223,524 | 1,346,378 | 4.88× |
+| B | 1 | 44 | 293,736 | 285,689 | -2.50% | 0/15 | 22.795 | 2.100 | 229,371 | 1,366,659 | 4.78× |
+| B | 2 | 2 | 384,287 | 378,817 | -0.54% | 7/15 | 16.731 | 1.584 | 310,254 | 1,114,643 | 2.94× |
+| B | 2 | 44 | 392,503 | 383,706 | -2.01% | 2/15 | 16.369 | 1.564 | 302,168 | 1,094,797 | 2.85× |
+| B | 4 | 2 | 613,863 | 595,975 | -2.91% | 6/15 | 12.314 | 1.007 | 290,366 | 746,026 | 1.25× |
+| B | 4 | 44 | 701,475 | 705,466 | +1.35% | 8/15 | 11.656 | 0.851 | 353,838 | 959,960 | 1.36× |
+
+The median paired rate fell 1.37% with 47/180 wins. A repeat using
+two identical controls and all six orders measured 432 executions.
+
+| Workers | Median absolute control gap | Change vs mean of controls | Wins |
+|---|---:|---:|---:|
+| 1 | 0.76% | −1.62% | 4/48 |
+| 2 | 1.09% | −1.15% | 11/48 |
+| 4 | 2.72% | −0.71% | 21/48 |
+
+The one-worker decline exceeded typical control variation.
+Four-worker results were inside that variation. Six normalized
+SELECT instruction streams remained identical while some code
+addresses changed. This is insufficient to attribute the slowdown
+to code placement. Track the regression independently of the
+standalone integrity fix.
+
+The previously measured binary allowed orphaning updates and
+deletes. Both builds now reject all eight direct, joined, MERGE and
+DDL variants. The file-backed test checked the live database after
+each rejection. A failed local commit preserved the original file.
+After child repair, both keys changed together. A compiled PL/SQL
+DELETE and synonym UPDATE also returned ORA-02291.
+
+The HA test rejected an invalid commit without publishing a new
+generation. After updating both parent and child to 9, a separate
+transaction changed the warehouse ID from 9 to 2 and total from
+125 to 130. SIGKILL on physical node 0 and restart reopened
+generation 9, restoring warehouse ID 9 and total 125, and retained
+the repaired keys in both tables. Deleting the parent still failed.
+This HA restart check uses the typed catalog. Standalone JSON
+metadata restoration remains separate.
+
+The final build retained 844 allocations with one worker and 873
+with four workers on each trace. Reallocations and frees matched
+4f85067. Allocation bytes rose by eight at one worker and 32 at
+four. The new transaction marker resides in Store, which each
+partition owns. The measurements do not establish why timing
+changed. The one-worker run made 24 system calls and four workers
+made 89 on both inputs. The isolated UPDATE probes made none.
+Virtual HA failover, guest power resets and the five-query local
+analytical smoke test passed.

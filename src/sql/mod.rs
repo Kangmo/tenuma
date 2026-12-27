@@ -8,6 +8,7 @@ pub(crate) mod native;
 pub(crate) mod column_ref;
 mod constraints;
 use constraints::WriteRules;
+pub(crate) use constraints::validate_database;
 mod mutation;
 use mutation::Kind as MutationKind;
 
@@ -1414,6 +1415,13 @@ fn storage_error(error: std::io::Error) -> String {
 }
 
 pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
+    if constraints::needs_snapshot(stmt, store) {
+        return constraints::checked_write(stmt, store);
+    }
+    exec_native(stmt, store)
+}
+
+fn exec_native(stmt: &Statement, store: &mut Store) -> String {
     native::statements! {stmt,store,
         Statement::CreateDatabase(name) => { store.db.tables.retain(|t| t.name != *name); if let Err(e) = store.finish_statement() { return storage_error(e); } "Database created".to_string() },
         Statement::DropDatabase(name) => { store.db.tables.retain(|t| t.name != *name); if let Err(e) = store.finish_statement() { return storage_error(e); } "Database dropped".to_string() },
@@ -1594,7 +1602,7 @@ pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
         Statement::QueryTail { .. } => mlir::execute_select(store, stmt),
         Statement::Update(table, assigns, cond) => mutation::update(store,table,assigns,cond.as_ref()),
         Statement::Delete(table, cond) => mutation::delete(store,table,cond.as_ref()),
-        Statement::Commit => store.commit().map(|_| "Commit".to_string()).unwrap_or_else(storage_error),
+        Statement::Commit => constraints::commit(store).map_or_else(|error| error, |_| "Commit".into()),
         Statement::Rollback => store.rollback().map(|_| "Rollback".to_string()).unwrap_or_else(storage_error),
         Statement::Describe(name) => match store.db.table(name) {
             Some(t) => {

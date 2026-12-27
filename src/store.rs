@@ -53,8 +53,15 @@ impl Db {
     pub fn count(&self) -> usize { self.tables.len() }
 }
 
+pub(crate) enum CommitError {
+    Reference(String),
+    Storage(std::io::Error),
+}
+
 #[derive(Default)]
 pub struct Store {
+    // HA validates the final transaction at its own publication boundary.
+    pub(crate) managed_transaction: bool,
     pub(crate) lookups: Lookups,
     // Local policy only. Never persisted in a database snapshot.
     pub(crate) reply_limit: Option<usize>,
@@ -109,15 +116,28 @@ impl Store {
         true
     }
 
-    /// SQL validates and stages changes before publication. An autocommitted
-    /// statement needs no before-image. Explicit transactions defer persistence.
+    pub(crate) fn local_autocommit(&self) -> bool {
+        !self.managed_transaction && self.transaction.is_none()
+    }
+
+    /// SQL stages changes before publication. Explicit transactions defer persistence.
     pub(crate) fn finish_statement(&self) -> std::io::Result<()> {
         if self.transaction.is_none() { self.save()?; }
         Ok(())
     }
 
     pub fn commit(&mut self) -> std::io::Result<()> {
-        self.save()?;
+        self.commit_checked().map_err(|error| match error {
+            CommitError::Reference(message) => {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, message)
+            }
+            CommitError::Storage(error) => error,
+        })
+    }
+
+    pub(crate) fn commit_checked(&mut self) -> Result<(), CommitError> {
+        crate::sql::validate_database(&self.db).map_err(CommitError::Reference)?;
+        self.save().map_err(CommitError::Storage)?;
         self.transaction = None;
         self.savepoints.clear();
         Ok(())

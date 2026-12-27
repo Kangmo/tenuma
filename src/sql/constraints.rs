@@ -1,7 +1,73 @@
 //! Column locations belong to the bound schema. Values, uniqueness proofs
 //! and references are checked against the executing transaction.
+use super::Statement;
 use super::{col_index, eval, keys_match, validate_references, RowCtx, Table, Value};
-use crate::store::Db;
+use crate::store::{CommitError, Db, Store};
+
+// A parent edit can invalidate rows that the statement never visited.
+// Check the final candidate, including any repairs earlier in the transaction.
+pub(crate) fn validate_database(db: &Db) -> Result<(), String> {
+    for table in &db.tables {
+        if !table.constraints.foreign_keys.is_empty() {
+            for row in &table.rows {
+                validate_references(db, table, row)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn commit(store: &mut Store) -> Result<(), String> {
+    store.commit_checked().map_err(|error| match error {
+        CommitError::Reference(message) => message,
+        CommitError::Storage(error) => super::storage_error(error),
+    })
+}
+
+pub(super) fn needs_snapshot(stmt: &Statement, store: &Store) -> bool {
+    matches!(
+        stmt,
+        Statement::Update(..)
+            | Statement::Delete(..)
+            | Statement::Merge { .. }
+            | Statement::UpdateFrom { .. }
+            | Statement::DeleteUsing { .. }
+            | Statement::Truncate(_)
+            | Statement::DropTable(..)
+            | Statement::RenameTable(..)
+            | Statement::RenameColumn(..)
+            | Statement::DropColumn(..)
+            | Statement::ModifyColumn(..)
+            | Statement::CreateSynonym(..)
+            | Statement::DropSynonym(_)
+            | Statement::CreateDatabase(_)
+            | Statement::DropDatabase(_)
+    ) && store.local_autocommit()
+        && store
+            .db
+            .tables
+            .iter()
+            .any(|table| !table.constraints.foreign_keys.is_empty())
+}
+
+pub(super) fn checked_write(stmt: &Statement, store: &mut Store) -> String {
+    // Keep the candidate detached from the local file until it passes the
+    // same reference check as an explicit COMMIT. Unchanged tables share
+    // their storage. A failure leaves live tables and savepoints untouched.
+    let mut candidate = Store::memory();
+    candidate.db = store.db.clone();
+    candidate.reply_limit = store.reply_limit;
+    let reply = super::exec_native(stmt, &mut candidate);
+    if reply.starts_with("ORA-") {
+        return reply;
+    }
+    candidate.root = store.root.clone();
+    if let Err(error) = commit(&mut candidate) {
+        return error;
+    }
+    store.db = candidate.db;
+    reply
+}
 
 #[derive(Default)]
 pub(super) struct WriteRules {

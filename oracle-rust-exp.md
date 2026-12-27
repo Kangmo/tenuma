@@ -1214,3 +1214,16 @@ check required values. All fourteen text and key variants now need
 duplicates after an earlier insert, so test that transition inside
 one native batch. A different check protects parent changes at HA
 commit. Standalone publication is missing that check (I41).
+
+### M39ac3a — Parent changes at publication
+
+Checking a new child row on write missed a later removal of the
+parent. The local shell even persisted this state on COMMIT. Trace
+the statement and publication calls independently. Reuse the HA
+database check at explicit local commit. Keep an autocommit
+candidate detached from the local file until validated, including
+for joined writes and MERGE. A failed standalone COMMIT leaves the
+transaction open for a repair or rollback. A raw byte comparison
+on the active file distinguishes rejection before saving from an
+error returned after an invalid write. Reopening metadata is a
+separate test and still fails for legacy JSON (I42).

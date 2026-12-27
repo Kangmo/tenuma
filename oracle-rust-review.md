@@ -2600,3 +2600,31 @@ row and cell swap bounds, statement error handling and reverse undo.
 Both tests use real data and the unchanged text pointer is compared
 without dereferencing an old address. No new defect found. I41 and
 I42 are pre-existing and do not depend on the optimization.
+
+### M39ac3a — Pre-commit trace of reference validation
+
+- The local shell and native PL/SQL SQL callback both use exec_stmt.
+  For parent-changing operations, needs_snapshot checks transaction
+  ownership and the active catalog. Reads and the strict independent
+  batch worker do not stage a catalog. A local candidate shares
+  untouched tables and has no file path during native mutation.
+  Uniqueness, required values and outgoing FK failures still exit
+  before publication. Successful execution attaches the original
+  path only after the native callback returns. commit_checked runs
+  validation before saving. A rejected candidate cannot change
+  live table handles or the session savepoints.
+- Explicit local COMMIT and public Store::commit use the same
+  validator. Validation failure retains transaction and savepoints.
+  The SQL path preserves ORA-02291 versus ORA-01114 for storage
+  failures. Public Store callers receive InvalidData for reference
+  violations and the original I/O error for storage failures.
+- HA creates an externally managed Store per transaction. It still
+  performs one final validation before engine.commit. This allows
+  temporary parent changes to be repaired in private. The managed
+  flag is never persisted or sent to clients. No new native memory
+  access or binary storage layout changed.
+- Weak indexes refer to old table versions after a candidate swap.
+  Lookups match exact versions and stale weak references cannot
+  alias a live replacement. Existing file I/O failure semantics
+  remain outside replicated crash guarantees. I42 covers standalone
+  catalog restoration. I43 covers the measured throughput decline.

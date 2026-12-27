@@ -847,3 +847,28 @@ strings and use the current unmetered cost runner for borrowed output.
   validated metadata representation and restart tests. An old
   file with no declaration has no basis to infer missing keys.
   Resolved no.
+
+### I43 — Prepared SQL timing after reference checks, M39ac3a
+
+- Rotate both 600-request prepared workloads against 4f85067
+  on CPUs 2 and 44. The median single-worker rate dropped 1.62%
+  against duplicate controls, whose absolute gap was 0.76%.
+- Cause unknown. The strict prepared worker does not execute the
+  standalone reference check. Six normalized SELECT functions had
+  identical instructions and different addresses in some cases.
+  Isolate the read and write paths and check allocation sizes and
+  placement without removing publication validation. Resolved no.
+
+### I41 — Resolved in M39ac3a
+
+- Replayed eight previously successful orphaning commands. Both builds
+  now return ORA-02291 on each, preserving the two parent rows and
+  child. The local CLI left the file byte-identical after four rejected
+  autocommits and failed explicit COMMIT. Repair in the open transaction
+  then published both new keys. Alias and PL/SQL writes also reject
+  invalid edits. Direct Store::commit reports the same cause.
+- Local autocommit now checks a detached candidate before saving it.
+  Explicit and HA commits recheck the final state. The Docker restart
+  retained both repaired keys and again rejected parent deletion.
+  Resolved yes for catalogs with active foreign keys. I42 tracks
+  restoration of local JSON metadata.
