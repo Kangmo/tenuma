@@ -2265,3 +2265,16 @@ open.
   appends rehash as before. Full predicates still validate candidates,
   and external snapshots and savepoint rollback retain version handling.
   No new unsafe code, publication change or serialization change.
+
+### 917efd4 post-commit review, 2026-12-28
+
+Traced 48 bidirectional graph roots through Grid, Buckets, lookup
+selection, mutation, projection and the replay. Manually resolved the
+local slot closure to Grid::position. Checked the
+two passes in Buckets::grouped against the exact primary coordinates.
+Each offset is within the checked span. Stable reverse scatter and
+signed primary lookup preserve source positions. A second-column
+edit leaves primary positions usable and the live predicate sees the
+new value. Appends still extend a direct progression or promote to
+hashed buckets. No new correctness defect. I29 retains the measured
+full-grid overhead. Capture 84 shows the measured release.
