@@ -564,7 +564,7 @@ fn resolve_subqueries_row(expr: &Expr, store: &mut Store, outer: &sqlmod::RowCtx
             return Ok(Expr::Lit(value));
         }
     }
-    resolve_subqueries(&substitute_outer_in_expr(expr, outer), store)
+    resolve_subqueries(&substitute_outer_in_expr(expr, outer, store), store)
 }
 
 thread_local! {
@@ -617,11 +617,19 @@ fn decorrelate_scalar_aggregate(
     let inner_tables: Vec<String> = tables.iter().chain(joins.iter().map(|j| &j.rhs_table)).cloned().collect();
     let is_outer_ref = |expr: &Expr| -> bool {
         let Expr::Col(name) = expr else { return false };
-        match sqlmod::column_ref::ColumnRef::parse(name).owner {
-            Some(owner) => outer.tables.iter().any(|t| t.eq_ignore_ascii_case(owner))
-                && !inner_tables.iter().any(|t| t.eq_ignore_ascii_case(owner)),
-            None => false,
+        let reference = sqlmod::column_ref::ColumnRef::parse(name);
+        if let Some(owner) = reference.owner {
+            return outer.tables.iter().any(|t| t.eq_ignore_ascii_case(owner))
+                && !inner_tables.iter().any(|t| t.eq_ignore_ascii_case(owner));
         }
+        // Unqualified: an outer reference only when the name matches
+        // exactly one outer column and no inner table's column
+        // (TPC-H names like p_partkey are unique across the join set).
+        let outer_hits = outer.cols.iter().filter(|c| reference.matches(&c.name)).count();
+        if outer_hits != 1 { return false; }
+        !inner_tables.iter().filter_map(|t| store.db.table(t)).any(|definition| {
+            definition.cols.iter().any(|c| reference.matches(&c.name))
+        })
     };
     let mut keys: Vec<(Expr, Expr)> = Vec::new(); // (inner col, outer col)
     let mut residual: Vec<Expr> = Vec::new();
@@ -684,64 +692,64 @@ fn decorrelate_scalar_aggregate(
     Ok(Some(value.unwrap_or(Value::Null)))
 }
 
-fn substitute_outer_in_expr(expr: &Expr, outer: &sqlmod::RowCtx) -> Expr {
+fn substitute_outer_in_expr(expr: &Expr, outer: &sqlmod::RowCtx, store: &Store) -> Expr {
     match expr {
-        Expr::Subquery(query) => Expr::Subquery(Box::new(substitute_outer_in_stmt(query, outer))),
+        Expr::Subquery(query) => Expr::Subquery(Box::new(substitute_outer_in_stmt(query, outer, store))),
         Expr::InSubquery { expr, subquery, negated } => Expr::InSubquery {
-            expr: Box::new(substitute_outer_in_expr(expr, outer)),
-            subquery: Box::new(substitute_outer_in_stmt(subquery, outer)),
+            expr: Box::new(substitute_outer_in_expr(expr, outer, store)),
+            subquery: Box::new(substitute_outer_in_stmt(subquery, outer, store)),
             negated: *negated,
         },
-        Expr::Exists(query) => Expr::Exists(Box::new(substitute_outer_in_stmt(query, outer))),
+        Expr::Exists(query) => Expr::Exists(Box::new(substitute_outer_in_stmt(query, outer, store))),
         Expr::Quantified { op, left, subquery, all } => Expr::Quantified {
             op: op.clone(),
-            left: Box::new(substitute_outer_in_expr(left, outer)),
-            subquery: Box::new(substitute_outer_in_stmt(subquery, outer)),
+            left: Box::new(substitute_outer_in_expr(left, outer, store)),
+            subquery: Box::new(substitute_outer_in_stmt(subquery, outer, store)),
             all: *all,
         },
         Expr::Bin { op, left, right } => Expr::Bin {
             op: op.clone(),
-            left: Box::new(substitute_outer_in_expr(left, outer)),
-            right: Box::new(substitute_outer_in_expr(right, outer)),
+            left: Box::new(substitute_outer_in_expr(left, outer, store)),
+            right: Box::new(substitute_outer_in_expr(right, outer, store)),
         },
-        Expr::Un { op, inner } => Expr::Un { op: op.clone(), inner: Box::new(substitute_outer_in_expr(inner, outer)) },
+        Expr::Un { op, inner } => Expr::Un { op: op.clone(), inner: Box::new(substitute_outer_in_expr(inner, outer, store)) },
         Expr::Call { name, args, distinct } => Expr::Call {
             name: name.clone(),
-            args: args.iter().map(|a| substitute_outer_in_expr(a, outer)).collect(),
+            args: args.iter().map(|a| substitute_outer_in_expr(a, outer, store)).collect(),
             distinct: *distinct,
         },
         Expr::Case { base, whens, else_ } => Expr::Case {
-            base: base.as_ref().map(|b| Box::new(substitute_outer_in_expr(b, outer))),
-            whens: whens.iter().map(|(w, r)| (substitute_outer_in_expr(w, outer), substitute_outer_in_expr(r, outer))).collect(),
-            else_: else_.as_ref().map(|e| Box::new(substitute_outer_in_expr(e, outer))),
+            base: base.as_ref().map(|b| Box::new(substitute_outer_in_expr(b, outer, store))),
+            whens: whens.iter().map(|(w, r)| (substitute_outer_in_expr(w, outer, store), substitute_outer_in_expr(r, outer, store))).collect(),
+            else_: else_.as_ref().map(|e| Box::new(substitute_outer_in_expr(e, outer, store))),
         },
-        Expr::Cast { expr, ty } => Expr::Cast { expr: Box::new(substitute_outer_in_expr(expr, outer)), ty: ty.clone() },
+        Expr::Cast { expr, ty } => Expr::Cast { expr: Box::new(substitute_outer_in_expr(expr, outer, store)), ty: ty.clone() },
         Expr::In { expr, list, negated } => Expr::In {
-            expr: Box::new(substitute_outer_in_expr(expr, outer)),
-            list: list.iter().map(|a| substitute_outer_in_expr(a, outer)).collect(),
+            expr: Box::new(substitute_outer_in_expr(expr, outer, store)),
+            list: list.iter().map(|a| substitute_outer_in_expr(a, outer, store)).collect(),
             negated: *negated,
         },
         Expr::Like { expr, pattern, escape, negated } => Expr::Like {
-            expr: Box::new(substitute_outer_in_expr(expr, outer)),
-            pattern: Box::new(substitute_outer_in_expr(pattern, outer)),
-            escape: escape.as_ref().map(|e| Box::new(substitute_outer_in_expr(e, outer))),
+            expr: Box::new(substitute_outer_in_expr(expr, outer, store)),
+            pattern: Box::new(substitute_outer_in_expr(pattern, outer, store)),
+            escape: escape.as_ref().map(|e| Box::new(substitute_outer_in_expr(e, outer, store))),
             negated: *negated,
         },
         Expr::Between { expr, lo, hi, negated } => Expr::Between {
-            expr: Box::new(substitute_outer_in_expr(expr, outer)),
-            lo: Box::new(substitute_outer_in_expr(lo, outer)),
-            hi: Box::new(substitute_outer_in_expr(hi, outer)),
+            expr: Box::new(substitute_outer_in_expr(expr, outer, store)),
+            lo: Box::new(substitute_outer_in_expr(lo, outer, store)),
+            hi: Box::new(substitute_outer_in_expr(hi, outer, store)),
             negated: *negated,
         },
-        Expr::IsNull { expr, negated } => Expr::IsNull { expr: Box::new(substitute_outer_in_expr(expr, outer)), negated: *negated },
+        Expr::IsNull { expr, negated } => Expr::IsNull { expr: Box::new(substitute_outer_in_expr(expr, outer, store)), negated: *negated },
         Expr::DistinctFrom { left, right, negated } => Expr::DistinctFrom {
-            left: Box::new(substitute_outer_in_expr(left, outer)),
-            right: Box::new(substitute_outer_in_expr(right, outer)),
+            left: Box::new(substitute_outer_in_expr(left, outer, store)),
+            right: Box::new(substitute_outer_in_expr(right, outer, store)),
             negated: *negated,
         },
         Expr::QuantifiedValues { op, left, values, all } => Expr::QuantifiedValues {
             op: op.clone(),
-            left: Box::new(substitute_outer_in_expr(left, outer)),
+            left: Box::new(substitute_outer_in_expr(left, outer, store)),
             values: values.clone(),
             all: *all,
         },
@@ -752,13 +760,13 @@ fn substitute_outer_in_expr(expr: &Expr, outer: &sqlmod::RowCtx) -> Expr {
 /// Substitute qualified outer references inside a subquery statement.
 /// A reference is substituted only when its owner is an outer table
 /// and not shadowed by one of this query's own tables or aliases.
-fn substitute_outer_in_stmt(stmt: &Statement, outer: &sqlmod::RowCtx) -> Statement {
+fn substitute_outer_in_stmt(stmt: &Statement, outer: &sqlmod::RowCtx, store: &Store) -> Statement {
     match stmt {
         Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived, offset, fetch_with_ties, grouping_sets, fetch_percent, sample, connect_by, connect_start, connect_nocycle, pivot, model_rules } => {
             let mut shadowed: Vec<String> = tables.clone();
             for join in joins { shadowed.push(join.rhs_table.clone()); }
             for (alias, _, _) in derived { shadowed.push(alias.clone()); }
-            let sub = |e: &Expr| substitute_outer_cols(e, outer, &shadowed);
+            let sub = |e: &Expr| substitute_outer_cols(e, outer, &shadowed, store);
             Statement::Select {
                 tables: tables.clone(),
                 joins: joins.iter().map(|join| JoinSpec {
@@ -775,7 +783,7 @@ fn substitute_outer_in_stmt(stmt: &Statement, outer: &sqlmod::RowCtx) -> Stateme
                 distinct: *distinct,
                 for_update: *for_update,
                 derived: derived.iter().map(|(name, query, columns)| {
-                    (name.clone(), Box::new(substitute_outer_in_stmt(query, outer)), columns.clone())
+                    (name.clone(), Box::new(substitute_outer_in_stmt(query, outer, store)), columns.clone())
                 }).collect(),
                 offset: *offset,
                 fetch_with_ties: *fetch_with_ties,
@@ -790,10 +798,10 @@ fn substitute_outer_in_stmt(stmt: &Statement, outer: &sqlmod::RowCtx) -> Stateme
             }
         }
         Statement::Compound { left, op, all, right, order, limit } => Statement::Compound {
-            left: Box::new(substitute_outer_in_stmt(left, outer)),
+            left: Box::new(substitute_outer_in_stmt(left, outer, store)),
             op: op.clone(),
             all: *all,
-            right: Box::new(substitute_outer_in_stmt(right, outer)),
+            right: Box::new(substitute_outer_in_stmt(right, outer, store)),
             order: order.clone(),
             limit: *limit,
         },
@@ -801,79 +809,92 @@ fn substitute_outer_in_stmt(stmt: &Statement, outer: &sqlmod::RowCtx) -> Stateme
     }
 }
 
-fn substitute_outer_cols(expr: &Expr, outer: &sqlmod::RowCtx, shadowed: &[String]) -> Expr {
+fn substitute_outer_cols(expr: &Expr, outer: &sqlmod::RowCtx, shadowed: &[String], store: &Store) -> Expr {
     match expr {
         Expr::Col(name) => {
             let reference = sqlmod::column_ref::ColumnRef::parse(name);
-            let owner = match reference.owner {
-                Some(owner) if !shadowed.iter().any(|t| t.eq_ignore_ascii_case(owner)) => owner,
-                _ => return expr.clone(),
-            };
-            if !outer.tables.iter().any(|t| t.eq_ignore_ascii_case(owner)) {
-                return expr.clone();
+            match reference.owner {
+                Some(owner) if !shadowed.iter().any(|t| t.eq_ignore_ascii_case(owner))
+                    && outer.tables.iter().any(|t| t.eq_ignore_ascii_case(owner)) => {
+                    return outer.lookup(name).map(Expr::Lit).unwrap_or_else(|| expr.clone());
+                }
+                Some(_) => return expr.clone(),
+                // Unqualified: substitute only when the name matches
+                // exactly one outer column and no shadowed (inner)
+                // table has such a column.
+                None => {
+                    if outer.cols.iter().filter(|c| reference.matches(&c.name)).count() != 1 {
+                        return expr.clone();
+                    }
+                    if shadowed.iter().filter_map(|t| store.db.table(t)).any(|definition| {
+                        definition.cols.iter().any(|c| reference.matches(&c.name))
+                    }) {
+                        return expr.clone();
+                    }
+                    return outer.lookup(name).map(Expr::Lit).unwrap_or_else(|| expr.clone());
+                }
             }
-            outer.lookup(name).map(Expr::Lit).unwrap_or_else(|| expr.clone())
         }
         Expr::Bin { op, left, right } => Expr::Bin {
             op: op.clone(),
-            left: Box::new(substitute_outer_cols(left, outer, shadowed)),
-            right: Box::new(substitute_outer_cols(right, outer, shadowed)),
+            left: Box::new(substitute_outer_cols(left, outer, shadowed, store)),
+            right: Box::new(substitute_outer_cols(right, outer, shadowed, store)),
         },
-        Expr::Un { op, inner } => Expr::Un { op: op.clone(), inner: Box::new(substitute_outer_cols(inner, outer, shadowed)) },
+        Expr::Un { op, inner } => Expr::Un { op: op.clone(), inner: Box::new(substitute_outer_cols(inner, outer, shadowed, store)) },
         Expr::Call { name, args, distinct } => Expr::Call {
             name: name.clone(),
-            args: args.iter().map(|a| substitute_outer_cols(a, outer, shadowed)).collect(),
+            args: args.iter().map(|a| substitute_outer_cols(a, outer, shadowed, store)).collect(),
             distinct: *distinct,
         },
         Expr::Case { base, whens, else_ } => Expr::Case {
-            base: base.as_ref().map(|b| Box::new(substitute_outer_cols(b, outer, shadowed))),
-            whens: whens.iter().map(|(w, r)| (substitute_outer_cols(w, outer, shadowed), substitute_outer_cols(r, outer, shadowed))).collect(),
-            else_: else_.as_ref().map(|e| Box::new(substitute_outer_cols(e, outer, shadowed))),
+            base: base.as_ref().map(|b| Box::new(substitute_outer_cols(b, outer, shadowed, store))),
+            whens: whens.iter().map(|(w, r)| (substitute_outer_cols(w, outer, shadowed, store), substitute_outer_cols(r, outer, shadowed, store))).collect(),
+            else_: else_.as_ref().map(|e| Box::new(substitute_outer_cols(e, outer, shadowed, store))),
         },
-        Expr::Cast { expr, ty } => Expr::Cast { expr: Box::new(substitute_outer_cols(expr, outer, shadowed)), ty: ty.clone() },
+        Expr::Cast { expr, ty } => Expr::Cast { expr: Box::new(substitute_outer_cols(expr, outer, shadowed, store)), ty: ty.clone() },
         Expr::In { expr, list, negated } => Expr::In {
-            expr: Box::new(substitute_outer_cols(expr, outer, shadowed)),
-            list: list.iter().map(|a| substitute_outer_cols(a, outer, shadowed)).collect(),
+            expr: Box::new(substitute_outer_cols(expr, outer, shadowed, store)),
+            list: list.iter().map(|a| substitute_outer_cols(a, outer, shadowed, store)).collect(),
             negated: *negated,
         },
         Expr::Like { expr, pattern, escape, negated } => Expr::Like {
-            expr: Box::new(substitute_outer_cols(expr, outer, shadowed)),
-            pattern: Box::new(substitute_outer_cols(pattern, outer, shadowed)),
-            escape: escape.as_ref().map(|e| Box::new(substitute_outer_cols(e, outer, shadowed))),
+            expr: Box::new(substitute_outer_cols(expr, outer, shadowed, store)),
+            pattern: Box::new(substitute_outer_cols(pattern, outer, shadowed, store)),
+            escape: escape.as_ref().map(|e| Box::new(substitute_outer_cols(e, outer, shadowed, store))),
             negated: *negated,
         },
         Expr::Between { expr, lo, hi, negated } => Expr::Between {
-            expr: Box::new(substitute_outer_cols(expr, outer, shadowed)),
-            lo: Box::new(substitute_outer_cols(lo, outer, shadowed)),
-            hi: Box::new(substitute_outer_cols(hi, outer, shadowed)),
+            expr: Box::new(substitute_outer_cols(expr, outer, shadowed, store)),
+            lo: Box::new(substitute_outer_cols(lo, outer, shadowed, store)),
+            hi: Box::new(substitute_outer_cols(hi, outer, shadowed, store)),
             negated: *negated,
         },
-        Expr::IsNull { expr, negated } => Expr::IsNull { expr: Box::new(substitute_outer_cols(expr, outer, shadowed)), negated: *negated },
+        Expr::IsNull { expr, negated } => Expr::IsNull { expr: Box::new(substitute_outer_cols(expr, outer, shadowed, store)), negated: *negated },
         Expr::DistinctFrom { left, right, negated } => Expr::DistinctFrom {
-            left: Box::new(substitute_outer_cols(left, outer, shadowed)),
-            right: Box::new(substitute_outer_cols(right, outer, shadowed)),
+            left: Box::new(substitute_outer_cols(left, outer, shadowed, store)),
+            right: Box::new(substitute_outer_cols(right, outer, shadowed, store)),
             negated: *negated,
         },
-        Expr::Subquery(query) => Expr::Subquery(Box::new(substitute_outer_in_stmt(query, outer))),
+        Expr::Subquery(query) => Expr::Subquery(Box::new(substitute_outer_in_stmt(query, outer, store))),
         Expr::InSubquery { expr, subquery, negated } => Expr::InSubquery {
-            expr: Box::new(substitute_outer_cols(expr, outer, shadowed)),
-            subquery: Box::new(substitute_outer_in_stmt(subquery, outer)),
+            expr: Box::new(substitute_outer_cols(expr, outer, shadowed, store)),
+            subquery: Box::new(substitute_outer_in_stmt(subquery, outer, store)),
             negated: *negated,
         },
-        Expr::Exists(query) => Expr::Exists(Box::new(substitute_outer_in_stmt(query, outer))),
+        Expr::Exists(query) => Expr::Exists(Box::new(substitute_outer_in_stmt(query, outer, store))),
         Expr::Quantified { op, left, subquery, all } => Expr::Quantified {
             op: op.clone(),
-            left: Box::new(substitute_outer_cols(left, outer, shadowed)),
-            subquery: Box::new(substitute_outer_in_stmt(subquery, outer)),
+            left: Box::new(substitute_outer_cols(left, outer, shadowed, store)),
+            subquery: Box::new(substitute_outer_in_stmt(subquery, outer, store)),
             all: *all,
         },
         Expr::QuantifiedValues { op, left, values, all } => Expr::QuantifiedValues {
             op: op.clone(),
-            left: Box::new(substitute_outer_cols(left, outer, shadowed)),
+            left: Box::new(substitute_outer_cols(left, outer, shadowed, store)),
             values: values.clone(),
             all: *all,
         },
-        Expr::Prior(inner) => Expr::Prior(Box::new(substitute_outer_cols(inner, outer, shadowed))),
+        Expr::Prior(inner) => Expr::Prior(Box::new(substitute_outer_cols(inner, outer, shadowed, store))),
         other => other.clone(),
     }
 }
