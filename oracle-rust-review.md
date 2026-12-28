@@ -2672,3 +2672,17 @@ remain open.
 - Remaining risk I45. The direct standalone writer has no interrupted-save
   or multi-process guarantee. Trusted catalog input and sufficient RAM
   remain assumptions. Keep recovery instructions directed to HA.
+
+### M39ac3b — post-commit review of 4a626ba
+
+Verified capture 96 and 69 graph roots in src and tests. Checked actual
+serde trait dispatch and iterator calls against source, as the graph
+also links unrelated methods named next and map. The loader publishes
+only after both reads. The CLI and listener propagate errors. Reference
+positions live only within the table borrow, target indexing follows
+width validation and the parent probe uses checked access. The same
+resolver reaches the standalone candidate, direct Store commit and
+HA Transaction::finish. No change to positional HA schema encoding.
+The old CLI and pre-fix memory and HA failures now have passing tests.
+I45 remains open for direct standalone writes. Large parent scans and
+input memory limits remain follow-up work.
