@@ -2711,3 +2711,14 @@ the caller checks recovered state. Snapshot serialization remains
 whole-catalog. Directory replacement or out-of-band writes violate the
 standalone directory ownership assumption. Replica protocol and disk
 format in HA are independent of this path.
+
+
+### Review of eb0e8c7
+
+Inspected capture 97, the publication syscall order, and 23 graph roots.
+Checked the listener's fallible seeding, the local shell error path, the
+prepared batch storage guard, memory-store behavior, and the detached
+reference-check candidate against source. The acknowledgement follows
+directory fsync on the verified binary. The two physical-node test still
+requires an additional node. All other publication scenarios in the
+milestone passed.

@@ -142,3 +142,4 @@
 - 4f85067 reviewed. Verified capture 94 and 52 traced roots. Checked live cardinality, assignment ranges, key changes after append, required fields and rollback. No new defect found. I40 resolved. I41 and I42 remain open.
 - e69371a reviewed. Checked 43 roots, publication order, native dispatch, private repair, direct API errors, local storage and HA crash tests. Verified capture 95. I41 resolved for active constraints. I42 and I43 remain open.
 - 4a626ba reviewed. Verified capture 96 and 69 graph roots. Reproduced lost schema on reopen and unbound keys after column rename. Ordered typed metadata and shared key binding fix I42 and I44. I45 tracks standalone direct-write durability. No new failure found in reviewed paths.
+- eb0e8c7 reviewed. Traced 23 roots and inspected capture 97. Verified lock lifetime and staged publication with syscall and guest power-cut evidence. I45 resolved on the tested local ext4 guest. The second physical node remains unavailable.
