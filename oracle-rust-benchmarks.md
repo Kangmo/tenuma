@@ -6784,3 +6784,19 @@ For each trial the driver killed a primary with an open warehouse edit,
 then verified all nine tables after standby takeover and again after a
 cold restart. A separate shared-client comparison checked the bytes
 in 64 alternating pairs against a reused socket buffer.
+
+## Prepared warehouse and analytical rerun, 2026-12-28
+
+Release d03d020 completed 720 matched comparisons with the earlier
+prepared build and both Clang modes. Four workers on CPUs 44–47
+reached 718,128 and 701,160 requests/s. Indexed Clang reached
+986,219 and 968,797. The per-shape run added 570 timed, verified
+single-worker batches. The analytical run checked five queries on
+two placements and in two modes, with 105 measurements per cell.
+The strict batch API rejected all five. Analytical timing therefore
+uses pre-parsed SQL with runtime binding, alongside the text control.
+
+The [full report](docs/oracle-rust-prepared-benchmarks-2026-12-28.md)
+contains the 19 isolated and mixed statement rates, transaction
+breakdown, five analytical query rates and published comparisons
+for TimesTen, Volt, SingleStore, Exasol and ClickHouse.
