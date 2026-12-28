@@ -9,6 +9,8 @@ For the five analytical queries, the sum of warmed, pre-parsed
 medians was **8.872 ms** on CPU 44. The analytical
 queries still require runtime binding.
 
+[Warehouse SQL chart](../output/charts/tpc-c-queries-throughput.png) · [Analytical SQL chart](../output/charts/tpc-h-queries-throughput.png)
+
 ## TPC-C-style warehouse throughput
 
 Each trace starts with the same nine tables as its prior replay.
