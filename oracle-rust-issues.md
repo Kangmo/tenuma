@@ -919,8 +919,11 @@ Reproduce using the [SF1 run](docs/oracle-rust-tpch-sf1-2026-12-28.md).
 The generated queries hit SQL errors, worker allocation failures and a
 deadline. The permitted syntax retries exposed four incorrect answers.
 Q6 uses a floating-point computed bound that excludes discount 0.07.
-The per-query report records the remaining failures. Operator-level
-causes of the resource failures and the other wrong answers remain open.
+Q3 retains its CUSTOMER × ORDERS intermediate because the WHERE join
+keys are applied after the cartesian product.
+See the [memory profile](docs/oracle-rust-tpch-sf1-2026-12-28.md#memory-sizing-follow-up).
+The remaining operator-level resource failures and wrong answers need
+individual diagnosis.
 
 Fix exact-decimal predicate arithmetic and QGEN syntax support, then
 trace row estimates and memory use through the affected operators.

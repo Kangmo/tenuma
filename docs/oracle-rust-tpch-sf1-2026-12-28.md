@@ -55,3 +55,47 @@ The syntax retries used `ADD_MONTHS` for first-of-month year or month offsets an
 This was a read-only SF1 qualification run with default validation parameters. It did not include refresh functions, concurrent streams, or the official power and throughput tests. Comparison with official TPC Benchmark Results is invalid.
 
 The local evidence is under `work/resident/tpch-sf1/`. See `engine.commit`, `release.sha256`, `counts`, the three `measured.tsv` files, their matching `native.log` files, and `q06-probe.log` and `q06-exact.log` for the Q6 diagnostic.
+
+## Memory sizing follow-up
+
+The 1.10 GB DBGEN input occupied **4.85 GiB of RSS** after loading all
+eight tables in one process. An 8 GiB virtual address-space cap held the
+catalog and completed the Q6 scan with equivalent date syntax. Q6 still
+gave its known incorrect answer. Two independently loaded catalogs of
+this size account for about 9.7 GiB of RSS before query work.
+
+The full suite has no measured successful memory budget. With the same
+18-second deadline, Q3, Q8 and Q18 all timed out under a 28 GiB cap.
+Q3 then hit an allocation failure at 28 GiB when the deadline was extended to 36 seconds.
+
+| Address-space cap | First-result deadline | Probe | Peak observed RSS | Outcome |
+|---:|---:|---|---:|---|
+| 8 GiB | — | Loaded catalog | 4.85 GiB | Loaded |
+| 8 GiB | 36 s | Q6 | 4.85 GiB | Incorrect answer |
+| 18 GiB | 18 s | Q3 | 17.98 GiB | Allocation failure |
+| 18 GiB | 18 s | Q8 | 17.67 GiB | Allocation failure |
+| 18 GiB | 18 s | Q18 | 17.51 GiB | Timeout |
+| 28 GiB | 18 s | Q3 | 27.39 GiB | Timeout |
+| 28 GiB | 18 s | Q8 | 27.76 GiB | Timeout |
+| 28 GiB | 18 s | Q18 | 17.87 GiB | Timeout |
+| 28 GiB | 36 s | Q3 | 27.89 GiB | Allocation failure |
+
+The follow-up used the same release library, resident data and pinned
+CPU as qualification. RSS came from the highest sampled Linux
+`VmHWM`, polled about every 40 ms during the isolated query worker.
+The address-space cap covers the loaded catalog and allocations.
+The worker inherits catalog pages through copy-on-write. Its RSS can
+include pages shared with the loader.
+
+The parser represents comma-separated sources as cross joins, while
+the executor's early WHERE filter requires explicit inner joins.
+Q3 therefore starts with 150,000 CUSTOMER rows × 1,500,000 ORDERS rows
+and appends candidate rows to the intermediate vector before the
+WHERE join predicates are applied. That first intermediate can attempt
+225 billion row combinations. Extracting the equality predicates for
+hash joins and applying selective filters before materialization are
+prerequisites for a useful SF1 sizing figure.
+
+See `memory-profile/memory.tsv` and `memory-profile-confirmation/memory.tsv`
+under the local evidence directory, with `native.log` in each cap's
+subdirectory.
