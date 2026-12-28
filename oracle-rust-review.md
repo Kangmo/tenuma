@@ -2686,3 +2686,28 @@ HA Transaction::finish. No change to positional HA schema encoding.
 The old CLI and pre-fix memory and HA failures now have passing tests.
 I45 remains open for direct standalone writes. Large parent scans and
 input memory limits remain follow-up work.
+
+### Standalone publication and NUMA verification
+
+Reviewed the CLI and listener startup paths through Store::load and
+local::open. The lock is acquired before parsing. It stays on the
+directory descriptor until Store drop. The directory path no longer
+changes through a public field. Missing directories are created before
+locking and ancestor directories are synced before use.
+
+Autocommit reaches Store::finish_statement, or uses the detached
+candidate in checked_write. Both persist through the owning lock.
+An explicit commit validates the candidate, writes staging, syncs the
+file, replaces the catalog, syncs its directory and then clears the
+open transaction. Save refuses publication of an active standalone
+transaction. Under an I/O error the process stops after the failed
+reply, and embedded SQL returns an error until the store reloads.
+Staging is outside the recovery reader. The lock owner removes a
+leftover staging file before staging the next publication.
+
+Review limits. On an error after rename, acknowledging either outcome
+would be unsound without reloading. The operation returns failure and
+the caller checks recovered state. Snapshot serialization remains
+whole-catalog. Directory replacement or out-of-band writes violate the
+standalone directory ownership assumption. Replica protocol and disk
+format in HA are independent of this path.

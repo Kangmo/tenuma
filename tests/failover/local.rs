@@ -150,10 +150,130 @@ insert into c values(2,3)
     assert!(store.load().is_err());
     assert_eq!(store.db.table("c").unwrap() as *const _, before);
     fs::remove_file(dir.0.join("journal.json")).unwrap();
+    drop(store);
     let result = shell(
         &dir,
         "alter table c rename column x to lost\ndelete from p\n",
     );
     assert_eq!(result.matches("ORA-").count(), 2, "{result}");
     assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+}
+
+#[test]
+fn standalone_fences_writers_and_discards_an_open_transaction_on_kill() {
+    use std::io::{BufRead, BufReader};
+
+    let dir = Cluster::new("local-kill");
+    assert!(shell(
+        &dir,
+        "create table t(id int primary key)\ninsert into t values(1)\n"
+    )
+    .contains("1 row inserted"));
+    let mut writer = Member(
+        Command::new(ORACLE)
+            .args(["--sql", "--numa", "off", "-d"])
+            .arg(&dir.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let input = writer.0.stdin.as_mut().unwrap();
+    writeln!(input, "begin\ninsert into t values(2)").unwrap();
+    let mut replies = BufReader::new(writer.0.stdout.take().unwrap());
+    let mut reply = String::new();
+    replies.read_line(&mut reply).unwrap();
+    replies.read_line(&mut reply).unwrap();
+    assert_eq!(reply, "Begin\n1 row inserted\n");
+
+    let contender = Command::new(ORACLE)
+        .args(["--sql", "--numa", "off", "-d"])
+        .arg(&dir.0)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(contender.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&contender.stderr).contains("already in use"));
+
+    drop(writer);
+    let pending = dir.0.join("db.json.next");
+    fs::write(&pending, "{partial").unwrap();
+    assert!(shell(&dir, "select * from t\n").contains("1 rows selected"));
+    assert!(shell(&dir, "insert into t values(3)\n").contains("1 row inserted"));
+    assert!(!pending.exists());
+    let recovered = shell(&dir, "select * from t order by id\n");
+    assert!(recovered.contains("2 rows selected") && recovered.contains("\n3.000000000000000"));
+    assert!(!recovered.contains("\n2.000000000000000"), "{recovered}");
+}
+
+#[test]
+#[ignore = "requires Linux strace syscall fault injection"]
+fn standalone_publication_errors_recover_a_complete_snapshot() {
+    for (operation, target, error, renamed) in [
+        ("write", "db.json.next", "ENOSPC", false),
+        ("fsync", "db.json.next", "EIO", false),
+        ("rename", "db.json.next", "EIO", false),
+        ("fsync", ".", "EIO", true),
+    ] {
+        let dir = Cluster::new("local-fault");
+        assert!(shell(
+            &dir,
+            "create table t(id int primary key)\ninsert into t values(1)\n"
+        )
+        .contains("1 row inserted"));
+        let root = dir.0.canonicalize().unwrap();
+        let trace = root.join("trace");
+        let fault = format!("inject={operation}:error={error}:when=1");
+        let mut child = Command::new("strace")
+            .args([
+                "-qq",
+                "-y",
+                "-e",
+                "trace=write,fsync,rename",
+                "-e",
+                &fault,
+                "-P",
+            ])
+            .arg(if target == "." {
+                root.clone()
+            } else {
+                root.join(target)
+            })
+            .arg("-o")
+            .arg(&trace)
+            .arg(ORACLE)
+            .args(["--sql", "--numa", "off", "-d"])
+            .arg(&root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        write!(
+            child.stdin.take().unwrap(),
+            "begin\ninsert into t values(2)\ncommit\nselect * from t\n"
+        )
+        .unwrap();
+        let outcome = child.wait_with_output().unwrap();
+        let log = fs::read_to_string(trace).unwrap();
+        assert_eq!(
+            log.matches("(INJECTED)").count(),
+            1,
+            "{operation} {target}: {log}"
+        );
+        assert_eq!(outcome.status.code(), Some(2), "{log}");
+        let reply = String::from_utf8(outcome.stdout).unwrap();
+        assert!(
+            reply.contains("ORA-01114")
+                && !reply.contains("Commit")
+                && !reply.contains("rows selected"),
+            "{reply}"
+        );
+        let present = if renamed { 2 } else { 1 };
+        let recovered = shell(&dir, "select * from t order by id\n");
+        assert!(
+            recovered.contains(&format!("{present} rows selected")),
+            "{recovered}"
+        );
+        assert!(shell(&dir, "insert into t values(3)\n").contains("1 row inserted"));
+    }
 }

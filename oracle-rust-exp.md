@@ -1243,3 +1243,13 @@ separate test and still fails for legacy JSON (I42).
   files and damaged metadata. A nullable value and an unresolved column
   require different treatment. Preserve original schema sources because
   earlier files cannot supply lost declarations.
+
+### Standalone publication failure on ENOSPC
+
+- Symptom. Injecting a disk-full error left a zero-byte db.json.
+- Cause. Opening the committed file with O_TRUNC preceded its write.
+- Resolution. Use an exclusive directory lock and publish a synced staged
+  snapshot through rename followed by directory sync. Stop SQL after an
+  I/O error and reopen to resolve the outcome.
+- Lesson. Test the filesystem boundary, including rename and subsequent
+  directory sync. Success in one syscall can precede an uncertain outcome.

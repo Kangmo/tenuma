@@ -85,6 +85,7 @@ pub(crate) fn starts_transaction(tokens: &[lexer::Tok]) -> bool {
 pub fn run_sql_with(sql: &str, store: &mut Store) -> String {
     let toks = crate::sql::lexer::Lexer::new(sql).tokens();
     if starts_transaction(&toks) {
+        if let Err(error) = store.check_persistence() { return storage_error(error); }
         return if store.try_begin() { "Begin" } else { TRANSACTION_ACTIVE }.into();
     }
     let stmt = Parser::new(toks).parse();
@@ -1387,6 +1388,7 @@ fn storage_error(error: std::io::Error) -> String {
 }
 
 pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
+    if let Err(error) = store.check_persistence() { return storage_error(error); }
     if constraints::needs_snapshot(stmt, store) {
         return constraints::checked_write(stmt, store);
     }
@@ -1699,6 +1701,7 @@ mod tests {
         assert!(out.contains("1 rows selected."), "got: {}", out);
         let _ = st.commit();
         // persistence across restart
+        drop(st);
         let mut st2 = store_at(root);
         let out = exec_stmt(&sel(&["items"], &["*"]), &mut st2);
         assert!(out.contains("1 rows selected."), "persist lost: {}", out);
@@ -2566,8 +2569,9 @@ mod tests {
         // DATE column round-trips through the store (tycode 3)
         let out = crate::sql::run_sql_with("SELECT hired FROM emp WHERE id = 1", &mut st);
         assert!(out.contains("2020-01-15"), "date stored: {}", out);
-        let mut st2 = store_at(root);
-        let out = crate::sql::run_sql_with("SELECT hired FROM emp WHERE id = 1", &mut st2);
+        drop(st);
+        let mut st = store_at(root);
+        let out = crate::sql::run_sql_with("SELECT hired FROM emp WHERE id = 1", &mut st);
         assert!(out.contains("2020-01-15"), "date persisted: {}", out);
         // scalar functions
         let out = crate::sql::run_sql_with("SELECT UPPER(name) AS u FROM emp WHERE id = 1", &mut st);

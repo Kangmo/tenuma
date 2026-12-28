@@ -407,7 +407,7 @@ impl<'a> Batch<'a> {
     ) -> Result<Self, String> {
         parallel::check_limits(sql.len(), workers)?;
         let tables = &store.db.tables;
-        if store.root.is_some()
+        if store.root().is_some()
             || !store.db.synonyms.is_empty()
             || tables
                 .iter()

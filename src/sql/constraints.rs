@@ -173,9 +173,11 @@ pub(super) fn checked_write(stmt: &Statement, store: &mut Store) -> String {
     if reply.starts_with("ORA-") {
         return reply;
     }
-    candidate.root = store.root.clone();
-    if let Err(error) = commit(&mut candidate) {
+    if let Err(error) = validate_database(&candidate.db) {
         return error;
+    }
+    if let Err(error) = store.save_database(&candidate.db) {
+        return super::storage_error(error);
     }
     store.db = candidate.db;
     reply

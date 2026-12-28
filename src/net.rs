@@ -24,21 +24,21 @@ impl Server {
         let store_root = store_root.into();
         let mut store = Store::new(&store_root);
         store.load()?;
-        Ok(Self::with_store(port, Some(store_root), store))
+        Self::with_store(port, Some(store_root), store)
     }
 
     pub fn memory(port: u16) -> Self {
-        Self::with_store(port, None, Store::memory())
+        Self::with_store(port, None, Store::memory()).expect("memory store cannot fail to persist")
     }
 
-    fn with_store(port: u16, store_root: Option<String>, mut store: Store) -> Self {
-        store.seed_users();
-        Self {
+    fn with_store(port: u16, store_root: Option<String>, mut store: Store) -> std::io::Result<Self> {
+        store.seed_users()?;
+        Ok(Self {
             port,
             store_root,
             sid: AtomicU32::new(1),
             store: std::sync::Arc::new(Mutex::new(store)),
-        }
+        })
     }
 
     fn next_sid(&self) -> u32 { self.sid.fetch_add(1, Ordering::Relaxed) }

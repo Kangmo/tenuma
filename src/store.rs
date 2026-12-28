@@ -1,12 +1,14 @@
 // store.rs — resident tables with optional JSON persistence.
 mod json;
+mod local;
 mod lookup;
 mod partition;
 pub(crate) use partition::{Partition, Replacement, Undo};
 pub(crate) use lookup::{Lookups, Probe, ProbeGroup};
 use crate::sql::ast::*;
-use std::fs;
-use std::path::PathBuf;
+use std::fs::File;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
@@ -68,7 +70,9 @@ pub struct Store {
     pub(crate) reply_limit: Option<usize>,
     pub db: Db,
     /// None means volatile. No path, file access or JSON codec in this mode.
-    pub root: Option<PathBuf>,
+    root: Option<PathBuf>,
+    directory: Option<File>,
+    publication_failed: AtomicBool,
     transaction: Option<Db>,
     savepoints: Vec<(String, Db)>,
 }
@@ -79,28 +83,55 @@ impl Store {
     }
 
     pub fn new(root: impl AsRef<std::path::Path>) -> Self {
-        let root = root.as_ref().to_path_buf();
-        fs::create_dir_all(&root).ok();
-        Self { root: Some(root), ..Self::default() }
+        Self { root: Some(root.as_ref().to_path_buf()), ..Self::default() }
     }
 
-    /// Parse both files before replacing any live transaction state.
+    pub fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
+    }
+
+    /// Fence the directory, then parse both inputs before changing live state.
     pub fn load(&mut self) -> std::io::Result<()> {
         let Some(root) = &self.root else { return Ok(()) };
-        fs::create_dir_all(root)?;
-        let database = json::read(&root.join("db.json"))?;
+        let lock = if self.directory.is_none() { Some(local::open(root)?) } else { None };
+        let database = json::read(&root.join(local::CATALOG))?;
         let transaction = json::read(&root.join("journal.json"))?;
-        if let Some(db) = database { self.db = db; }
+        self.db = database.unwrap_or_default();
         self.transaction = transaction;
         self.savepoints.clear();
+        if lock.is_some() {
+            self.directory = lock;
+        }
+        self.publication_failed.store(false, Ordering::Relaxed);
         Ok(())
+    }
+
+    pub fn check_persistence(&self) -> std::io::Result<()> {
+        if self.publication_failed.load(Ordering::Relaxed) {
+            Err(std::io::Error::other("standalone publication failed. Reopen the store to determine the committed state"))
+        } else if self.root.is_some() && self.directory.is_none() {
+            Err(std::io::Error::other("load the standalone store before use"))
+        } else {
+            Ok(())
+        }
     }
 
     pub fn save(&self) -> std::io::Result<()> {
-        if let Some(root) = &self.root {
-            fs::write(root.join("db.json"), json::encode(&self.db)?)?;
+        if self.root.is_some() && self.transaction.is_some() {
+            return Err(std::io::Error::other("use commit to publish an active transaction"));
         }
-        Ok(())
+        self.save_database(&self.db)
+    }
+
+    pub(crate) fn save_database(&self, db: &Db) -> std::io::Result<()> {
+        let Some(root) = &self.root else { return Ok(()) };
+        self.check_persistence()?;
+        let dir = self.directory.as_ref().expect("loaded standalone directory");
+        let result = json::encode(db).and_then(|bytes| local::publish(root, dir, bytes.as_bytes()));
+        if result.is_err() {
+            self.publication_failed.store(true, Ordering::Relaxed);
+        }
+        result
     }
 
     /// Explicit snapshots share tables until the first mutation of each table.
@@ -140,7 +171,7 @@ impl Store {
 
     pub(crate) fn commit_checked(&mut self) -> Result<(), CommitError> {
         crate::sql::validate_database(&self.db).map_err(CommitError::Reference)?;
-        self.save().map_err(CommitError::Storage)?;
+        self.save_database(&self.db).map_err(CommitError::Storage)?;
         self.transaction = None;
         self.savepoints.clear();
         Ok(())
@@ -169,9 +200,10 @@ impl Store {
     }
 
     pub fn mutate(&mut self, f: impl FnOnce(&mut Db)) -> std::io::Result<()> {
+        self.check_persistence()?;
         self.begin();
         f(&mut self.db);
-        self.save()
+        Ok(())
     }
 }
 
@@ -201,7 +233,7 @@ mod store_tests {
 
 impl Store {
     /// Seed the ORACLE_USERS table (SYS/SYSTEM/SCOTT/OE/HR/APPS) on first run.
-    pub fn seed_users(&mut self) {
+    pub fn seed_users(&mut self) -> std::io::Result<()> {
         if self.db.table("ORACLE_USERS").is_none() {
             self.db.add_table(crate::sql::ast::Table {
                 name: "ORACLE_USERS".into(),
@@ -219,8 +251,9 @@ impl Store {
                     vec![Value::Text("APPS".into()), Value::Text("MANAGER".into())],
                 ],
             });
-            let _ = self.finish_statement();
+            self.finish_statement()?;
         }
+        Ok(())
     }
 }
 

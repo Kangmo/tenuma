@@ -1,6 +1,17 @@
 #!/usr/bin/env bash
 # Kill only our own isolated test VM. No host mount, network or KVM access.
 set -euo pipefail
+case "${1:-ha}" in
+    ha)
+        fixture=tests/fixtures/power-guest.sh
+        phases=(open staging acknowledged recovered reused final)
+        ;;
+    standalone)
+        fixture=tests/fixtures/power-standalone.sh
+        phases=(open staging acknowledged final)
+        ;;
+    *) echo 'Usage: tests/power-loss.sh [ha|standalone]' >&2; exit 2;;
+esac
 kernel=${KERNEL:-work/resident/kernel}
 [[ -f $kernel && -r $kernel ]] || { echo "Set KERNEL to a readable x86-64 bzImage" >&2; exit 2; }
 kernel=$(realpath -- "$kernel")
@@ -17,7 +28,7 @@ cp -L --parents "$loader" "$root"
 while read -r library; do
     cp -L --parents "$library" "$root"
 done < <(awk '/=> \// {print $3}' "$dir/libraries")
-cp tests/fixtures/power-guest.sh "$root/init"
+cp "$fixture" "$root/init"
 chmod +x "$root/init"
 touch "$root/oracle-power-guest"
 (cd "$root"; find . -print0 | cpio --quiet --owner=0:0 -o -0 -H newc >"$dir/init.cpio")
@@ -34,7 +45,7 @@ cut_power() {
 trap cut_power EXIT
 trap 'exit 1' INT TERM
 ulimit -v 4194304
-for phase in open staging acknowledged recovered reused final; do
+for phase in "${phases[@]}"; do
     log=$dir/$phase.log
     : >"$log"  # The parent can poll before the child redirects its output.
     (cd "$dir"
@@ -60,4 +71,8 @@ for phase in open staging acknowledged recovered reused final; do
     grep -E '^(VERIFIED|BLOCKED|POWER_MARK)' "$log"
     echo "SIGKILL guest phase=$phase status=$status"
 done
-echo 'PASS guest resets during an open write, staged and acknowledged commits on new and reused slots'
+if [[ ${1:-ha} = standalone ]]; then
+    echo 'PASS standalone guest resets with open transactions, abandoned staging and acknowledged commits'
+else
+    echo 'PASS guest resets during an open write, staged and acknowledged commits on new and reused slots'
+fi

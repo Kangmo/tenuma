@@ -101,6 +101,7 @@ fn run() -> io::Result<()> {
             let line = line?;
             if !line.trim().is_empty() {
                 println!("{}", run_sql_with(&line, &mut store));
+                store.check_persistence()?;
             }
         }
     } else {

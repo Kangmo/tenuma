@@ -26,8 +26,8 @@ A complete `BEGIN ... END;` block on one line runs as PL/SQL.
 
 While foreign keys are present in the local catalog, a parent change
 that would leave an orphan fails at autocommit or explicit `COMMIT`
-with `ORA-02291`. A failed explicit local commit leaves the transaction
-open. Repair the child rows and commit again, or use `ROLLBACK`.
+with `ORA-02291`. A rejected reference check leaves the transaction open.
+Repair the child rows and commit again, or use `ROLLBACK`.
 The standalone `-d` store now persists declared keys, checks and defaults.
 A schema edit that leaves a key pointing to a missing column is rejected,
 including on an empty child. The shell and listener stop on invalid input
@@ -38,9 +38,18 @@ Back up existing directories before upgrading. The reader accepts legacy
 three- and four-field column records. It cannot recover constraints and
 defaults omitted by old writers. Recreate those declarations from the
 original schema and check the data. A subsequent write upgrades the file.
-Do not open upgraded files with an older binary. Standalone JSON is a
-single-writer convenience store with direct file replacement. Use HA for
-durable publication, crash recovery and failover.
+Do not open upgraded files with an older binary. On Linux, a standalone
+store takes an exclusive directory lock before loading. Each publication
+syncs a new `db.json.next`, atomically replaces `db.json`, and syncs the
+directory before acknowledgement. Recovery uses `db.json` and discards
+abandoned staging on the next successful write. A publication error
+terminates the CLI session. If the failure followed rename, the outcome
+is uncertain. Read the recovered state before retrying the transaction.
+
+Use a local filesystem that honors directory locks, atomic rename
+and file and directory synchronization. Leave the directory in place
+while a store has it open. Standalone uses one snapshot of the entire
+catalog per write. Use HA for replicated recovery and failover.
 
 Numeric literals use signed 64-bit integer magnitudes or finite binary64
 decimals and exponents. The lexer rejects malformed literals and out-of-range
@@ -320,7 +329,7 @@ For eligible numeric equality predicates on tables with at least 64 rows, each s
 
 ## Embedding and verification
 
-Call `oracle_rust::numa::configure("auto")?` before building a `Store::memory()` and pass it to `sql::run_sql_with`. For explicit transactions use `Store::begin`, `commit` and `rollback`. Snapshots share tables and copy a touched table on its first write. `sql::run_sql` uses a thread-local memory session. `Store::new(path)` plus `load()` retains the file-backed API. The public table vector now contains Arc handles. Use `Db::table_mut` for copy-on-write access.
+Call `oracle_rust::numa::configure("auto")?` before building a `Store::memory()` and pass it to `sql::run_sql_with`. For explicit transactions use `Store::begin`, `commit` and `rollback`. Snapshots share tables and copy a touched table on its first write. `sql::run_sql` uses a thread-local memory session. `Store::new(path)` plus `load()` retains the file-backed API. Call `root()` for the store path. `save()` requires no active standalone transaction. The public table vector now contains Arc handles. Use `Db::table_mut` for copy-on-write access.
 
 ```sh
 cargo test --release
@@ -386,6 +395,15 @@ restart. A delayed syscall trace checks
 that both directory syncs overlap, finish before the staged write and
 run again if an inactive slot is missing from one replica. This test
 uses the mounted filesystem. A power cut can have a different outcome.
+
+### Standalone guest power loss test
+
+Run `bash tests/power-loss.sh standalone` after building the release
+binary. The test boots a disposable ext4 guest and cuts power with an
+open standalone transaction, abandoned staging, and an acknowledged
+commit. The injected syscall cases are in
+`cargo test --release --test failover local:: -- --include-ignored`.
+They require strace.
 
 ### Guest power loss test
 

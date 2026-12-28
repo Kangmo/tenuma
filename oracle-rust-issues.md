@@ -900,3 +900,13 @@ readable file. This is a code-review finding, without a forced power-loss
 test on that path. Fence the directory, stage and sync the replacement,
 rename and sync the directory, then inject failures at each boundary.
 Use HA for durable publication in the meantime. Resolved no.
+
+### I45 — Resolved for standalone local publication
+
+Injected ENOSPC into the old writer after opening db.json and reproduced
+loss of its acknowledged content. The writer now holds a directory lock
+across load and publication. Staged write, staged file sync and rename
+errors recover the old snapshot. A directory sync error after rename
+returns an uncertain outcome and stops the session. Process kill and
+ext4 guest power cuts recovered acknowledged transactions and discarded
+unfinished work. Full snapshots remain the standalone write unit.

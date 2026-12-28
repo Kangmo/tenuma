@@ -31,14 +31,14 @@ fn typed_snapshots_share_untouched_tables_and_preserve_constraints() {
     assert_eq!(store.db.table("t").unwrap().rows.len(), 2);
     store.load().unwrap();
     store.save().unwrap();
-    assert!(store.root.is_none());
+    assert!(store.root().is_none());
 }
 
 #[test]
 fn memory_server_seeds_users_without_a_directory() {
     let server = Server::memory(0);
     let store = server.store.lock().unwrap();
-    assert!(store.root.is_none());
+    assert!(store.root().is_none());
     assert!(oracle_rust::auth::check(&store, "SCOTT", "TIGER").is_ok());
 }
 

@@ -2315,3 +2315,20 @@ results and times query receipt through consumption and ACK.
 - EXISTS / GAP. I43 still requires controlled attribution. I45 requires
   fenced standalone replacement and failure injection. Physical multi-node
   validation, capacity limits and full language coverage remain outstanding.
+
+### Standalone atomic publication and NUMA verification
+
+- COMPOSITION / HAVE. Reuse Linux file locking and the HA file-sync sequence.
+  Hold a directory lock before reading and until Store drop. Create a
+  private snapshot on the same filesystem, sync it, replace db.json,
+  and sync the directory before replying. Keep a failed store unavailable
+  to SQL until a fresh open resolves the disk state.
+- COMPOSITION / HAVE. Reproduce stale-writer and direct-truncation failures.
+  Cover abandoned staging, interrupted open transactions, successful
+  recovery, and injected write, sync and rename errors. Use disposable
+  databases. Retain the legacy catalog reader.
+- EXISTS / HAVE. Physical node 0 ran in Docker with CPUs 1 and 65.
+  The guest verified separate CPU and memory masks and takeover.
+- EXISTS / GAP. The physical two-node command rejected node 1 before
+  starting any container. The current host exposes a single memory node.
+  A system with multiple exposed physical nodes is required.

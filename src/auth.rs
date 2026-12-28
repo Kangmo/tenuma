@@ -64,13 +64,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
         let mut st = Store::new(root);
         st.load().unwrap();
-        st.seed_users();
+        st.seed_users().unwrap();
         let users = users_from(&st);
         assert!(users.iter().any(|(u, pw)| u == "SYS" && pw == "ORACLE"), "users: {:?}", users);
         assert!(check(&st, "SYS", "ORACLE").is_ok(), "SYS/ORACLE should pass");
         assert!(check(&st, "SYS", "WRONG").is_err(), "wrong password must fail");
         assert!(check(&st, "NOBODY", "X").is_err(), "unknown user must fail");
         // persistence: re-load store, users survive
+        drop(st);
         let mut st2 = Store::new(root);
         st2.load().unwrap();
         assert_eq!(users_from(&st2).len(), users.len(), "users not persisted");
