@@ -48,7 +48,7 @@
 
 | # | Issue | Status |
 |---|-------|--------|
-| 1 | TTC greeting checksum (ORA-12569 vs sqlplus) | root cause found via zword RE (below) — fix direction: drop the unsolicited greeting, speak real TNS framing |
+| 1 | TTC greeting checksum (ORA-12569 vs sqlplus) | root cause found via zword RE (below); superseded by goal change 2026-12-28 — `sqlplus` wire interop no longer required, evidence retained |
 | 2 | REA needs Node ≥24.22.1 | mitigated (work/node v24.24.0); superseded by zword (below) |
 | 3 | Reference server not runnable (no oracle user) | open — evidence via artifacts |
 | 4 | auth hardcoded vs store users | resolved in M2 (ORACLE_USERS table + users_from) |

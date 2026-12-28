@@ -1,5 +1,9 @@
 # SQL syntax gaps — oracle-rust vs Oracle SQL reference
 
+**Compatibility target (2026-12-28 goal change):** SQL language
+compatibility — this audit is the acceptance ledger. Wire/`sqlplus`
+compatibility is out of scope.
+
 Reference used: `work/OracleSQL.g4` (the only SQL syntax spec in the repo).
 No HTML syntax document was found in the repo or `$HOME` (searched 2026-12-25);
 if Larry supplied an HTML reference (e.g. Oracle SQL Language Reference

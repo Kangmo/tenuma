@@ -6,6 +6,12 @@ current fulfilment state; the milestone history lives in
 `oracle-rust-plan.md`, open defects in `oracle-rust-issues.md`, and the
 mental-trace ledger in `oracle-rust-review.md`.
 
+**Goal change (2026-12-28):** compatibility is sustained at the **SQL and
+PL/SQL language level only**. Wire/protocol compatibility with `sqlplus`
+(TNS/TCX) is dropped as a requirement; the M9 checksum/ACCEPT work stays
+as evidence and local-transport support only. The acceptance ledgers are
+`oracle-rust-sql-gaps.md` and `oracle-rust-plsql-gaps.md`.
+
 ## Target
 
 Download the Linux binary of the **Oracle Database server** (DBMS) and use REA to
@@ -26,12 +32,14 @@ reverse engineer it; build an Oracle DBMS server binary from scratch in Rust.
    server; `-srvr`/`-server` is explicit, `-l`/`--listen` sets the port
    (default 1521), `-d`/`--datadir` sets the data home, `-h`/`--help`
    prints usage.
-2. **Listener / TNS** — PARTIAL (M9, open issue I1). The server speaks
+2. **Listener / TNS** — DONE as local transport (M9); `sqlplus` wire
+   compatibility explicitly NOT required (goal change 2026-12-28, issue I1
+   withdrawn). The server speaks
    self-consistent TTC/TNS framing with both packet checksums solved
    (`nsck16`, `ce1a556`) and an `nsgetaddr`-shaped ACCEPT body, verified
-   against a from-scratch raw client. Real `sqlplus` still fails at
-   `ORA-12561` (`nsevSetNT` client event-state failure) — the remaining
-   protocol blocker. The server is client-first: it waits for CONNECT and
+   against a from-scratch raw client. (Real `sqlplus` fails at
+   `ORA-12561` / `nsevSetNT`, but that is no longer a defect under the
+   2026-12-28 goal.) The server is client-first: it waits for CONNECT and
    sends no unsolicited greeting.
 3. **SQL surface** — DONE for the audited surface (M10–M11l, M17a–f).
    DDL (tables, indexes, views, sequences, synonyms, types, procedures),
@@ -41,6 +49,8 @@ reverse engineer it; build an Oracle DBMS server binary from scratch in Rust.
    SAMPLE, LATERAL/TABLE(), limited MODEL, transactions, and a broad
    scalar/aggregate function set. Residual gaps and limitations are listed
    in `oracle-rust-sql-gaps.md` and `oracle-rust-issues.md`.
+   Compatibility criterion (2026-12-28): SQL language compatibility per
+   `oracle-rust-sql-gaps.md`, not wire interop with any client.
 4. **Storage** — DONE (M3). Persistent file store (`db.json` + `journal.json`)
    under the data home, COMMIT/ROLLBACK with snapshot restore, restart
    persistence. No redo/control files and no B-tree: indexes are metadata
@@ -71,9 +81,11 @@ reverse engineer it; build an Oracle DBMS server binary from scratch in Rust.
 
 ## Non-goals (explicit)
 
-- Full TNS/TCX protocol parity with JDBC/ODBC clients; RMAN; parallel
-  execution; multi-user concurrency and row locking (`FOR UPDATE` is a
-  parsed no-op by design); persistent PL/SQL packages/routines.
+- Wire/protocol compatibility with `sqlplus`, JDBC, or ODBC clients
+  (TNS/TCX parity) — dropped 2026-12-28; local TTC framing is retained
+  only for the project's own raw client. RMAN; parallel execution;
+  multi-user concurrency and row locking (`FOR UPDATE` is a parsed
+  no-op by design); persistent PL/SQL packages/routines.
 - Byte-level compatibility with the reference data-file formats.
 
 ## Design decisions
@@ -100,7 +112,9 @@ reverse engineer it; build an Oracle DBMS server binary from scratch in Rust.
   result packet.
 - TPC-H (5 queries) and TPC-C (600 transactions) harnesses: all ok,
   see `work/tpch/results.md` / `work/tpcc/results.md`.
-- `sqlplus` interop: blocked at `ORA-12561` — see `oracle-rust-issues.md` I1.
+- Compatibility target: SQL and PL/SQL language surface
+  (`oracle-rust-sql-gaps.md`, `oracle-rust-plsql-gaps.md`).
+  `sqlplus` wire interop is not required (goal change 2026-12-28).
 
 ## 2026-12-27 owner priority — resident SQL and NUMA
 - Run the working set in RAM with no database file operations or serialization on the memory path. Retain explicit persistent mode, typed rollback, savepoints and existing SQL/PLSQL behavior.

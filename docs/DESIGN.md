@@ -31,7 +31,7 @@ src/
    seq(4)+reserved(2)+payload+CRC32BE. Greeting on accept, LOGIN(0x01) auth, query(0x03)
    with results. Verified with `work/test_server.py` (`crc_ok: true` on every packet).
 4. **SQL surface.** Lexer/parser/executor hand-written; mirrors the reference's observable
-   surface: `sqlplus`-visible DDL/DML, `WHERE`, `ORDER BY`, `LIMIT`, `COMMIT`/`ROLLBACK`,
+   surface: SQL/PL/SQL-visible DDL/DML, `WHERE`, `ORDER BY`, `LIMIT`, `COMMIT`/`ROLLBACK`,
    `SELECT 1 FROM DUAL`, error strings like `ORA-00942: table or view does not exist`.
 5. **Auth.** Credential check against `DEFAULT_USERS` constants (SYS=ORACLE, SYSTEM=SYSTEM,
    SCOTT=TIGER, OE=OE, HR=HR, APPS=MANAGER); future milestone stores users in `db.json`.
@@ -45,4 +45,5 @@ src/
   `encode_parse_roundtrip`) — create/insert/select/update/delete/commit/rollback/persist.
 - Raw TTC client round-trip (`work/test_server.py`): greeting crc_ok, login→ACK, query→
   result packet with the SQL text echoed back.
-- sqlplus interop blocked at greeting checksum (`ORA-12569`) — see `oracle-rust-exp.md` #1.
+- `sqlplus` wire interop not required (goal change 2026-12-28; M9
+  checksum/ACCEPT findings retained as evidence in `oracle-rust-exp.md` #1).

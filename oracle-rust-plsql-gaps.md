@@ -1,5 +1,9 @@
 # PL/SQL coverage through M39ac2t
 
+**Compatibility target (2026-12-28 goal change):** PL/SQL language
+compatibility — this audit is the acceptance ledger. Wire/`sqlplus`
+compatibility is out of scope.
+
 Implemented in M12: anonymous blocks, typed declarations
 (`:=`, `DEFAULT`, `CONSTANT`, `NOT NULL` accepted), assignment,
 `SELECT ... INTO`, `IF`/`ELSIF`/`ELSE`, `LOOP`, `WHILE`, `FOR` (incl.

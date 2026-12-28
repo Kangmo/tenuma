@@ -2673,6 +2673,20 @@ remain open.
   or multi-process guarantee. Trusted catalog input and sufficient RAM
   remain assumptions. Keep recovery instructions directed to HA.
 
+## Goal change (2026-12-28) — SQL/PL/SQL compatibility only
+
+- Owner direction: no `sqlplus` (wire/protocol) compatibility required;
+  compatibility is sustained at the SQL and PL/SQL language level.
+  Mental trace of the doc set: req requirement 2 and verification line,
+  plan M9 row / risk #1 / next-milestones M18, issue I1 (now withdrawn,
+  not fixed), handoff summary/blockers/decisions, `docs/DESIGN.md`,
+  the exp ledger row 1, and the compatibility-target notes added to
+  `oracle-rust-sql-gaps.md` / `oracle-rust-plsql-gaps.md`. Historical
+  M9 evidence was left intact (it documents what was solved); only
+  status/requirement claims changed. `work/` scratch notes untouched.
+- The scope review covers documentation. Verified the current
+  requirements, plan and handoff agree on I1 and M18.
+
 ### M39ac3b — post-commit review of 4a626ba
 
 Verified capture 96 and 69 graph roots in src and tests. Checked actual
@@ -2711,7 +2725,6 @@ the caller checks recovered state. Snapshot serialization remains
 whole-catalog. Directory replacement or out-of-band writes violate the
 standalone directory ownership assumption. Replica protocol and disk
 format in HA are independent of this path.
-
 
 ### Review of eb0e8c7
 

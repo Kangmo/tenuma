@@ -10,7 +10,10 @@ From-scratch Rust reimplementation of an Oracle Database server (23ai-compatible
 API surface), derived from binary analysis of the reference binary
 (`work/oracle-bin/dbms/opt/oracle/product/23ai/dbhomeFree/bin/oracle`, 522 MB,
 symbol-rich setuid ELF), REA, and live runs of the reference tools (`sqlplus`,
-`tnslsnr`).
+`tnslsnr`). **Compatibility target (2026-12-28 goal change):** SQL and
+PL/SQL language compatibility only — wire/protocol compatibility with
+`sqlplus` is dropped; the M9 protocol evidence is retained for the local
+transport only.
 
 ## Milestones
 
@@ -25,7 +28,7 @@ symbol-rich setuid ELF), REA, and live runs of the reference tools (`sqlplus`,
 | M6 | Open-source parser interop | `sqlparser` `OracleDialect` as the SQL parser (test-only use retained) | `OracleDialect` unit tests | `62e1f1e` |
 | M7 | Multi-table JOIN | `FROM a JOIN b ON` support | new tests green; all prior tests pass | `99c1a35` |
 | M8 | LLVM/MLIR toolchain | clang+mlir built from source (`work/llvm-project`); native pipeline via dlopen | `llvm-config --version` -> 24.0.0; `mlir-opt` present | — |
-| M9 | Protocol parity (open) | TNS checksums (`nsck16`) + `nsgetaddr` ACCEPT body; client-first, no greeting | both checksums pass in sqlplus; remaining blocker `ORA-12561` (`nsevSetNT`) — issue I1 | `ce1a556` |
+| M9 | Protocol parity (closed by scope, 2026-12-28) | TNS checksums (`nsck16`) + `nsgetaddr` ACCEPT body; client-first, no greeting | both checksums solved; `sqlplus` interop dropped by goal change — issue I1 withdrawn | `ce1a556` |
 | M10 | SQL surface completion | LIKE/ESCAPE, IN, BETWEEN, IS [NOT] NULL, GROUP BY/HAVING, aggregates, set ops, DATE/TIMESTAMP literals, FOR UPDATE (parse) | new surface tests green; all prior tests green | `1637047` |
 | M11a | Correctness traps + core functions | CASE/DECODE/CAST/binds/quoted ids; silent-NULL/Empty traps fixed | tests green | `7097374` |
 | M11b | Subqueries, derived tables, CTEs | scalar/`IN`/`EXISTS` subqueries, FROM-subqueries, `WITH` | tests green | `9641b59` |
@@ -69,11 +72,11 @@ symbol-rich setuid ELF), REA, and live runs of the reference tools (`sqlplus`,
 
 1. Start from the **free 23ai RPM** (downloaded, sha256 in `oracle-rust-req.md`)
    because it is the supported no-license Linux server binary; the Rust
-   build targets the same SQL surface (`sqlplus`-visible behavior), not the
+   build targets the same SQL/PL/SQL surface, not the
    proprietary internals.
 2. `oracle` binary name and `sqlplus`/`tnslsnr` sibling layout are preserved
-   as observed; the Rust build emits `oracle` (server) and reuses
-   `sqlplus`-style CLI verbs where the reference does.
+   as observed; the Rust build emits `oracle` (server) for local
+   SQL/PL/SQL clients.
 3. Parser, executor, and storage are written from scratch in Rust (no
    `sqlparser` in the execution path, no SQLite) so the clone is genuinely
    rebuilt, not a wrapper.
@@ -88,9 +91,11 @@ symbol-rich setuid ELF), REA, and live runs of the reference tools (`sqlplus`,
 
 ## Risks / open questions
 
-1. **sqlplus interop remains blocked** at `ORA-12561` (`nsevSetNT`) after
-   checksums and ACCEPT body were solved — see issue I1. Until it closes,
-   only the from-scratch raw client can talk to the server.
+1. **Compatibility risk is now language-level, not wire-level.**
+   `sqlplus` interop is out of scope (goal change 2026-12-28, issue I1
+   withdrawn). Remaining compatibility risk: SQL/PL/SQL surface gaps
+   (issues I4, I5, I7, I8; audits in `oracle-rust-sql-gaps.md` /
+   `oracle-rust-plsql-gaps.md`).
 2. **Join performance**: nested-loop joins dominate TPC-H Q5 (≈1.9 s of the
    2.16 s total). Hash/merge join strategies are the main performance lever.
 3. **No concurrency**: single-user engine; `FOR UPDATE` is a parsed no-op,
@@ -105,7 +110,7 @@ symbol-rich setuid ELF), REA, and live runs of the reference tools (`sqlplus`,
 
 | # | Milestone | Target | Blocking issues |
 |---|-----------|--------|-----------------|
-| M18 | sqlplus interop | trace `nsevSetNT` client event-state setup; accept a real `sqlplus` login | I1 |
+| M18 | sqlplus interop — **DROPPED 2026-12-28** | goal change: SQL/PL/SQL compatibility only; no wire interop work | — |
 | M19 | Real DATE/TIMESTAMP type | date value type, arithmetic, `TO_DATE`/`TO_CHAR` formats | I4 |
 | M20 | Indexes + constraint persistence | B-tree/hash indexes, persist table-level constraints | I5 |
 | M21 | PL/SQL depth | packages, records/collections, dynamic SQL, parameterized cursors | I7 |

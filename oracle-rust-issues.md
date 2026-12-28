@@ -8,11 +8,13 @@ in `oracle-rust-review.md`.
 
 ## Resident service update, 2026-12-27
 
-I3 and the reload portion of I5 concern the legacy JSON path. The HA service persists typed table constraints and verifies the catalog and table checksums. M25 added temporary hash probes to eligible joins. CREATE INDEX remains metadata only. I1 remains open. The new multi-session SQL path uses a local Unix socket.
+I3 and the reload portion of I5 concern the legacy JSON path. The HA service persists typed table constraints and verifies the catalog and table checksums. M25 added temporary hash probes to eligible joins. CREATE INDEX remains metadata only. The new multi-session SQL path uses a local Unix socket.
+
+The 2026-12-28 language compatibility scope withdraws issue I1.
 
 ## Open issues
 
-### I1 — Real `sqlplus` cannot connect: `ORA-12561` (`nsevSetNT`)
+### I1 — Real `sqlplus` cannot connect: `ORA-12561` (`nsevSetNT`) — WITHDRAWN (goal change 2026-12-28)
 
 - **Milestone:** M9 (`ce1a556`).
 - **Reproduce:** start `./target/release/oracle -l 1521`, then connect with
@@ -28,11 +30,11 @@ I3 and the reload portion of I5 concern the legacy JSON path. The HA service per
   failure is client-side event state set during CONNECT processing, not
   a packet byte the server controls. Evidence: `oracle-rust-exp.md`
   "M9 ACCEPT — checksum + response-body findings".
-- **Solution:** trace which CONNECT-processing path in `libclntsh`
-  (`nscon` / `nsprecv` / `nsprcvs`) sets `field_80`/`field_8` for the
-  response handler, or find the pre-ACCEPT interaction the client
-  expects. Next milestone M18.
-- **Resolved:** no.
+- **Solution:** none required. Goal changed 2026-12-28: compatibility is
+  sustained at the SQL and PL/SQL language level; `sqlplus`/JDBC/ODBC
+  wire interop is out of scope. The M9 checksum/ACCEPT work remains as
+  local-transport evidence only.
+- **Resolved:** withdrawn (closed by goal change, not by fix).
 
 ### I2 — `extract_sql` heuristic can truncate SQL
 
@@ -173,7 +175,7 @@ I3 and the reload portion of I5 concern the legacy JSON path. The HA service per
 | Hardcoded auth (`DEFAULT_USERS` only) | M2 | Credential table `ORACLE_USERS` + `users_from` |
 | Parser SQL surface gaps (GROUP BY, IN, LIKE, JOIN, UNION, …) | M10 | Parser/executor rewrite, `1637047` |
 | Silent-NULL / `Statement::Empty` traps | M11a | Errors raised instead of silent defaults, `7097374` |
-| M9 greeting checksum (ORA-12569) | M9 | Client-first framing + `nsck16` dual checksums, `ce1a556` (superseded by I1) |
+| M9 greeting checksum (ORA-12569) | M9 | Client-first framing + `nsck16` dual checksums, `ce1a556` (I1 later withdrawn by goal change 2026-12-28) |
 | SQL gaps verified missing (INSERT ALL/FIRST, CONNECT BY, PIVOT, SYNONYM, …) | M17a–f | Implemented and tested, 56/56 green |
 | Doc filename placeholders (`ooo-*`, then literal `subject-*`) | — | Renamed to `oracle-rust-*`, rule 10 pinned, `bc6a05a` |
 

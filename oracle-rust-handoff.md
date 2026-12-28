@@ -1,5 +1,17 @@
 # CTO Handoff — oracle-rust
 
+## Goal change, 2026-12-28
+
+Compatibility is now sustained at the **SQL and PL/SQL language level
+only**. Wire/protocol compatibility with `sqlplus` (TNS/TCX) is dropped
+as a requirement: the M9 checksum/ACCEPT work stays as evidence and
+local-transport support, issue I1 is withdrawn, and milestone M18
+(`sqlplus` interop) is cancelled. Open work is language compatibility
+(see `oracle-rust-sql-gaps.md`, `oracle-rust-plsql-gaps.md`, issues
+I4/I5/I7/I8), resident/HA execution, and benchmarks. This scope
+applies to both the resident engine update and the historical
+snapshot below.
+
 ## Resident engine update, 2026-12-28
 
 The current entry points and deployment commands are in [README.md](README.md). The original handoff below is a historical snapshot.
@@ -86,10 +98,10 @@ Database 23ai server surface, derived by reverse-engineering the free
 packet captures. It is a working single-user SQL + PL/SQL engine with
 MLIR lowering and native x86-64 code generation, plus TPC-H/TPC-C
 benchmark harnesses. It is **not** a drop-in Oracle replacement: real
-`sqlplus` still cannot connect (one protocol blocker, §Blockers), there
-is no concurrency, and storage is a flat file store. The honest picture is
-below; nothing in this document is a benchmark claim beyond what the
-harnesses actually measured.
+`sqlplus` wire interop is no longer a requirement (goal change
+2026-12-28 — see note above), there is no concurrency, and storage is a
+flat file store. The honest picture is below; nothing in this document
+is a benchmark claim beyond what the harnesses actually measured.
 
 ## What was delivered
 
@@ -120,7 +132,7 @@ harnesses actually measured.
 | TPC-H (Q1/Q5/Q6/Q12/Q22) | all ok; sum of medians ≈ 2,163 ms |
 | TPC-C | 600/600 succeeded; 7.91 txn/s (single-threaded) |
 | Raw TTC client round-trip | login → ACK, query → result packet |
-| Real `sqlplus` | **blocked** — `ORA-12561` (see §Blockers) |
+| Real `sqlplus` | not required — goal change 2026-12-28 (I1 withdrawn) |
 
 Benchmark caveats (read before quoting): teaching-clone harnesses, not
 canonical TPC runs. Joins are nested-loop (TPC-H Q5 alone is ≈1.9 s of
@@ -142,12 +154,12 @@ uncompilable. Dependencies: `libc`, `regex`, and `sqlparser` (test-only).
 
 ## Blockers and known limitations
 
-1. **`sqlplus` interop (highest priority).** Both TNS packet checksums
-   and the ACCEPT response body were solved by reverse-engineering
-   `libclntsh`; the client now fails at `ORA-12561` inside its own
-   `nsevSetNT` event-state setup during CONNECT processing — a
-   client-side state issue, not a server packet byte. Tracked as
-   issue I1; next milestone M18 is to trace that path.
+1. **`sqlplus` interop — DROPPED (goal change 2026-12-28).** Both TNS
+   packet checksums and the ACCEPT response body were solved by
+   reverse-engineering `libclntsh`; the client fails at `ORA-12561`
+   inside its own `nsevSetNT` event-state setup during CONNECT
+   processing. No fix is required: compatibility is sustained at the
+   SQL/PL/SQL language level. Issue I1 withdrawn; M18 cancelled.
 2. **Single-user, no locking.** `FOR UPDATE` is a parsed no-op;
    commits happen per statement. Multi-user use needs a locking design
    (proposed M22).
@@ -160,11 +172,10 @@ uncompilable. Dependencies: `libc`, `regex`, and `sqlparser` (test-only).
 
 ## Decisions needed from the CTO
 
-- **Protocol vs. features:** fund M18 (`sqlplus` interop) next, or
-  prioritize engine depth (M19–M21: real date type, real indexes,
-  PL/SQL packages)? Interop unblocks every external client, but the
-  remaining blocker is inside client event-state handling and may be a
-  long RE effort.
+- **Language-compatibility priority:** fund SQL/PL/SQL surface depth
+  next (M19 real date type, M20 indexes, M21 PL/SQL packages — issues
+  I4/I5/I7) or resident/HA execution work? Wire interop is off the
+  table under the 2026-12-28 goal change.
 - **Concurrency scope:** is a locking/transaction-isolation design
   (M22) in scope for this project, or does single-user remain the
   product definition?
@@ -184,7 +195,7 @@ cargo build --release
 ## Documentation map
 
 - `oracle-rust-req.md` — requirements and fulfilment state
-- `oracle-rust-plan.md` — milestone table (M0–M17f, bench) + proposed M18–M23
+- `oracle-rust-plan.md` — milestone table (M0–M17f, bench) + proposed M19–M23 (M18 dropped)
 - `oracle-rust-issues.md` — open issues with reproduce/root cause/solution
 - `oracle-rust-exp.md` — RE evidence, pitfalls, M9 wire-format findings
 - `oracle-rust-review.md` — mental-trace review ledger per milestone
