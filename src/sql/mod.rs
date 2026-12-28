@@ -3029,4 +3029,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    #[test]
+    fn tpch_correlated_exists_and_in() {
+        // Q4/Q22 shape: EXISTS / IN subqueries correlated on a qualified
+        // outer reference must be evaluated per outer row.
+        let root = "work/test-tpch-correlated";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        crate::sql::run_sql_with("CREATE TABLE ord (orderkey INT, custkey INT, orderdate DATE, priority VARCHAR2(10))", &mut st);
+        crate::sql::run_sql_with("CREATE TABLE li (orderkey INT, shipdate DATE, commitdate DATE, receiptdate DATE)", &mut st);
+        for row in [
+            "INSERT INTO ord VALUES (1, 10, DATE '1994-06-01', '1-URGENT')",
+            "INSERT INTO ord VALUES (2, 10, DATE '1994-06-01', '1-URGENT')",
+            "INSERT INTO ord VALUES (3, 11, DATE '1994-06-01', '2-HIGH')",
+            "INSERT INTO li VALUES (1, DATE '1994-07-01', DATE '1994-06-15', DATE '1994-07-02')",
+            "INSERT INTO li VALUES (2, DATE '1994-05-01', DATE '1994-06-15', DATE '1994-07-02')",
+            "INSERT INTO li VALUES (3, DATE '1994-07-01', DATE '1994-06-15', DATE '1994-07-02')",
+        ] { crate::sql::run_sql_with(row, &mut st); }
+        let out = crate::sql::run_sql_with(
+            "SELECT COUNT(*) FROM ord WHERE priority = '1-URGENT' AND EXISTS (SELECT * FROM li WHERE li.orderkey = ord.orderkey AND li.shipdate > li.commitdate)", &mut st);
+        assert!(out.contains("1"), "correlated EXISTS: {}", out);
+        let out = crate::sql::run_sql_with(
+            "SELECT COUNT(*) FROM ord WHERE priority = '1-URGENT' AND NOT EXISTS (SELECT * FROM li WHERE li.orderkey = ord.orderkey AND li.shipdate > li.commitdate)", &mut st);
+        assert!(out.contains("1"), "correlated NOT EXISTS: {}", out);
+        let out = crate::sql::run_sql_with(
+            "SELECT COUNT(*) FROM ord WHERE orderkey IN (SELECT orderkey FROM li WHERE li.orderkey = ord.orderkey AND li.shipdate > DATE '1994-06-15')", &mut st);
+        assert!(out.contains("2"), "correlated IN: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
 }

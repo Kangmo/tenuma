@@ -384,6 +384,233 @@ fn resolve_subqueries(expr: &Expr, store: &mut Store) -> Result<Expr, String> {
     }
 }
 
+/// True when an expression contains a subquery node (scalar, IN, EXISTS,
+/// or quantified) that may reference outer query columns.
+fn contains_subquery_node(expr: &Expr) -> bool {
+    match expr {
+        Expr::Subquery(_) | Expr::InSubquery { .. } | Expr::Exists(_)
+        | Expr::Quantified { .. } => true,
+        Expr::Bin { left, right, .. } => contains_subquery_node(left) || contains_subquery_node(right),
+        Expr::Un { inner, .. } => contains_subquery_node(inner),
+        Expr::Call { args, .. } => args.iter().any(contains_subquery_node),
+        Expr::Case { base, whens, else_ } => base.as_ref().is_some_and(|b| contains_subquery_node(b))
+            || whens.iter().any(|(w, r)| contains_subquery_node(w) || contains_subquery_node(r))
+            || else_.as_ref().is_some_and(|e| contains_subquery_node(e)),
+        Expr::Cast { expr, .. } => contains_subquery_node(expr),
+        Expr::In { expr, list, .. } => contains_subquery_node(expr) || list.iter().any(contains_subquery_node),
+        Expr::Like { expr, pattern, escape, .. } => contains_subquery_node(expr) || contains_subquery_node(pattern)
+            || escape.as_ref().is_some_and(|e| contains_subquery_node(e)),
+        Expr::Between { expr, lo, hi, .. } => contains_subquery_node(expr) || contains_subquery_node(lo) || contains_subquery_node(hi),
+        Expr::IsNull { expr, .. } => contains_subquery_node(expr),
+        Expr::DistinctFrom { left, right, .. } => contains_subquery_node(left) || contains_subquery_node(right),
+        Expr::QuantifiedValues { left, .. } => contains_subquery_node(left),
+        _ => false,
+    }
+}
+
+/// Resolve subqueries in `expr` for one outer row: qualified references
+/// into the outer row are substituted with literals inside each
+/// subquery before it executes, then the existing (uncorrelated)
+/// resolver folds the result. Unqualified outer references are not
+/// substituted (inner scope wins); TPC-H correlates by qualified name.
+fn resolve_subqueries_row(expr: &Expr, store: &mut Store, outer: &sqlmod::RowCtx) -> Result<Expr, String> {
+    resolve_subqueries(&substitute_outer_in_expr(expr, outer), store)
+}
+
+fn substitute_outer_in_expr(expr: &Expr, outer: &sqlmod::RowCtx) -> Expr {
+    match expr {
+        Expr::Subquery(query) => Expr::Subquery(Box::new(substitute_outer_in_stmt(query, outer))),
+        Expr::InSubquery { expr, subquery, negated } => Expr::InSubquery {
+            expr: Box::new(substitute_outer_in_expr(expr, outer)),
+            subquery: Box::new(substitute_outer_in_stmt(subquery, outer)),
+            negated: *negated,
+        },
+        Expr::Exists(query) => Expr::Exists(Box::new(substitute_outer_in_stmt(query, outer))),
+        Expr::Quantified { op, left, subquery, all } => Expr::Quantified {
+            op: op.clone(),
+            left: Box::new(substitute_outer_in_expr(left, outer)),
+            subquery: Box::new(substitute_outer_in_stmt(subquery, outer)),
+            all: *all,
+        },
+        Expr::Bin { op, left, right } => Expr::Bin {
+            op: op.clone(),
+            left: Box::new(substitute_outer_in_expr(left, outer)),
+            right: Box::new(substitute_outer_in_expr(right, outer)),
+        },
+        Expr::Un { op, inner } => Expr::Un { op: op.clone(), inner: Box::new(substitute_outer_in_expr(inner, outer)) },
+        Expr::Call { name, args, distinct } => Expr::Call {
+            name: name.clone(),
+            args: args.iter().map(|a| substitute_outer_in_expr(a, outer)).collect(),
+            distinct: *distinct,
+        },
+        Expr::Case { base, whens, else_ } => Expr::Case {
+            base: base.as_ref().map(|b| Box::new(substitute_outer_in_expr(b, outer))),
+            whens: whens.iter().map(|(w, r)| (substitute_outer_in_expr(w, outer), substitute_outer_in_expr(r, outer))).collect(),
+            else_: else_.as_ref().map(|e| Box::new(substitute_outer_in_expr(e, outer))),
+        },
+        Expr::Cast { expr, ty } => Expr::Cast { expr: Box::new(substitute_outer_in_expr(expr, outer)), ty: ty.clone() },
+        Expr::In { expr, list, negated } => Expr::In {
+            expr: Box::new(substitute_outer_in_expr(expr, outer)),
+            list: list.iter().map(|a| substitute_outer_in_expr(a, outer)).collect(),
+            negated: *negated,
+        },
+        Expr::Like { expr, pattern, escape, negated } => Expr::Like {
+            expr: Box::new(substitute_outer_in_expr(expr, outer)),
+            pattern: Box::new(substitute_outer_in_expr(pattern, outer)),
+            escape: escape.as_ref().map(|e| Box::new(substitute_outer_in_expr(e, outer))),
+            negated: *negated,
+        },
+        Expr::Between { expr, lo, hi, negated } => Expr::Between {
+            expr: Box::new(substitute_outer_in_expr(expr, outer)),
+            lo: Box::new(substitute_outer_in_expr(lo, outer)),
+            hi: Box::new(substitute_outer_in_expr(hi, outer)),
+            negated: *negated,
+        },
+        Expr::IsNull { expr, negated } => Expr::IsNull { expr: Box::new(substitute_outer_in_expr(expr, outer)), negated: *negated },
+        Expr::DistinctFrom { left, right, negated } => Expr::DistinctFrom {
+            left: Box::new(substitute_outer_in_expr(left, outer)),
+            right: Box::new(substitute_outer_in_expr(right, outer)),
+            negated: *negated,
+        },
+        Expr::QuantifiedValues { op, left, values, all } => Expr::QuantifiedValues {
+            op: op.clone(),
+            left: Box::new(substitute_outer_in_expr(left, outer)),
+            values: values.clone(),
+            all: *all,
+        },
+        other => other.clone(),
+    }
+}
+
+/// Substitute qualified outer references inside a subquery statement.
+/// A reference is substituted only when its owner is an outer table
+/// and not shadowed by one of this query's own tables or aliases.
+fn substitute_outer_in_stmt(stmt: &Statement, outer: &sqlmod::RowCtx) -> Statement {
+    match stmt {
+        Statement::Select { tables, joins, cols, select_exprs, where_expr, group_by, having, order, limit, distinct, for_update, derived, offset, fetch_with_ties, grouping_sets, fetch_percent, sample, connect_by, connect_start, connect_nocycle, pivot, model_rules } => {
+            let mut shadowed: Vec<String> = tables.clone();
+            for join in joins { shadowed.push(join.rhs_table.clone()); }
+            for (alias, _, _) in derived { shadowed.push(alias.clone()); }
+            let sub = |e: &Expr| substitute_outer_cols(e, outer, &shadowed);
+            Statement::Select {
+                tables: tables.clone(),
+                joins: joins.iter().map(|join| JoinSpec {
+                    on_expr: join.on_expr.as_ref().map(&sub),
+                    ..join.clone()
+                }).collect(),
+                cols: cols.clone(),
+                select_exprs: select_exprs.iter().map(&sub).collect(),
+                where_expr: where_expr.as_ref().map(&sub),
+                group_by: group_by.iter().map(&sub).collect(),
+                having: having.as_ref().map(&sub),
+                order: order.clone(),
+                limit: *limit,
+                distinct: *distinct,
+                for_update: *for_update,
+                derived: derived.iter().map(|(name, query, columns)| {
+                    (name.clone(), Box::new(substitute_outer_in_stmt(query, outer)), columns.clone())
+                }).collect(),
+                offset: *offset,
+                fetch_with_ties: *fetch_with_ties,
+                grouping_sets: grouping_sets.iter().map(|set| set.iter().map(&sub).collect()).collect(),
+                fetch_percent: *fetch_percent,
+                sample: *sample,
+                connect_by: connect_by.as_ref().map(&sub),
+                connect_start: connect_start.as_ref().map(&sub),
+                connect_nocycle: *connect_nocycle,
+                pivot: pivot.clone(),
+                model_rules: model_rules.clone(),
+            }
+        }
+        Statement::Compound { left, op, all, right, order, limit } => Statement::Compound {
+            left: Box::new(substitute_outer_in_stmt(left, outer)),
+            op: op.clone(),
+            all: *all,
+            right: Box::new(substitute_outer_in_stmt(right, outer)),
+            order: order.clone(),
+            limit: *limit,
+        },
+        other => other.clone(),
+    }
+}
+
+fn substitute_outer_cols(expr: &Expr, outer: &sqlmod::RowCtx, shadowed: &[String]) -> Expr {
+    match expr {
+        Expr::Col(name) => {
+            let reference = sqlmod::column_ref::ColumnRef::parse(name);
+            let owner = match reference.owner {
+                Some(owner) if !shadowed.iter().any(|t| t.eq_ignore_ascii_case(owner)) => owner,
+                _ => return expr.clone(),
+            };
+            if !outer.tables.iter().any(|t| t.eq_ignore_ascii_case(owner)) {
+                return expr.clone();
+            }
+            outer.lookup(name).map(Expr::Lit).unwrap_or_else(|| expr.clone())
+        }
+        Expr::Bin { op, left, right } => Expr::Bin {
+            op: op.clone(),
+            left: Box::new(substitute_outer_cols(left, outer, shadowed)),
+            right: Box::new(substitute_outer_cols(right, outer, shadowed)),
+        },
+        Expr::Un { op, inner } => Expr::Un { op: op.clone(), inner: Box::new(substitute_outer_cols(inner, outer, shadowed)) },
+        Expr::Call { name, args, distinct } => Expr::Call {
+            name: name.clone(),
+            args: args.iter().map(|a| substitute_outer_cols(a, outer, shadowed)).collect(),
+            distinct: *distinct,
+        },
+        Expr::Case { base, whens, else_ } => Expr::Case {
+            base: base.as_ref().map(|b| Box::new(substitute_outer_cols(b, outer, shadowed))),
+            whens: whens.iter().map(|(w, r)| (substitute_outer_cols(w, outer, shadowed), substitute_outer_cols(r, outer, shadowed))).collect(),
+            else_: else_.as_ref().map(|e| Box::new(substitute_outer_cols(e, outer, shadowed))),
+        },
+        Expr::Cast { expr, ty } => Expr::Cast { expr: Box::new(substitute_outer_cols(expr, outer, shadowed)), ty: ty.clone() },
+        Expr::In { expr, list, negated } => Expr::In {
+            expr: Box::new(substitute_outer_cols(expr, outer, shadowed)),
+            list: list.iter().map(|a| substitute_outer_cols(a, outer, shadowed)).collect(),
+            negated: *negated,
+        },
+        Expr::Like { expr, pattern, escape, negated } => Expr::Like {
+            expr: Box::new(substitute_outer_cols(expr, outer, shadowed)),
+            pattern: Box::new(substitute_outer_cols(pattern, outer, shadowed)),
+            escape: escape.as_ref().map(|e| Box::new(substitute_outer_cols(e, outer, shadowed))),
+            negated: *negated,
+        },
+        Expr::Between { expr, lo, hi, negated } => Expr::Between {
+            expr: Box::new(substitute_outer_cols(expr, outer, shadowed)),
+            lo: Box::new(substitute_outer_cols(lo, outer, shadowed)),
+            hi: Box::new(substitute_outer_cols(hi, outer, shadowed)),
+            negated: *negated,
+        },
+        Expr::IsNull { expr, negated } => Expr::IsNull { expr: Box::new(substitute_outer_cols(expr, outer, shadowed)), negated: *negated },
+        Expr::DistinctFrom { left, right, negated } => Expr::DistinctFrom {
+            left: Box::new(substitute_outer_cols(left, outer, shadowed)),
+            right: Box::new(substitute_outer_cols(right, outer, shadowed)),
+            negated: *negated,
+        },
+        Expr::Subquery(query) => Expr::Subquery(Box::new(substitute_outer_in_stmt(query, outer))),
+        Expr::InSubquery { expr, subquery, negated } => Expr::InSubquery {
+            expr: Box::new(substitute_outer_cols(expr, outer, shadowed)),
+            subquery: Box::new(substitute_outer_in_stmt(subquery, outer)),
+            negated: *negated,
+        },
+        Expr::Exists(query) => Expr::Exists(Box::new(substitute_outer_in_stmt(query, outer))),
+        Expr::Quantified { op, left, subquery, all } => Expr::Quantified {
+            op: op.clone(),
+            left: Box::new(substitute_outer_cols(left, outer, shadowed)),
+            subquery: Box::new(substitute_outer_in_stmt(subquery, outer)),
+            all: *all,
+        },
+        Expr::QuantifiedValues { op, left, values, all } => Expr::QuantifiedValues {
+            op: op.clone(),
+            left: Box::new(substitute_outer_cols(left, outer, shadowed)),
+            values: values.clone(),
+            all: *all,
+        },
+        Expr::Prior(inner) => Expr::Prior(Box::new(substitute_outer_cols(inner, outer, shadowed))),
+        other => other.clone(),
+    }
+}
+
 fn contains_window(e: &Expr) -> bool {
     match e {
         Expr::Window { .. } => true,
@@ -593,9 +820,12 @@ fn general_rows(
             let _ = for_update; // parsed; row locking is out of scope for the clone
             let mut local = scope::materialize(store, derived, tables, joins)?;
             let store = local.as_mut().unwrap_or(store);
+                // Correlated subqueries must be resolved per outer row;
+                // leave the WHERE unresolved until rows are materialized.
+                let correlated_where = where_expr.as_ref().is_some_and(contains_subquery_node);
                 let where_expr = match where_expr {
-                    Some(w) => Some(resolve_subqueries(w, store)?),
-                    None => None,
+                    Some(w) if !correlated_where => Some(resolve_subqueries(w, store)?),
+                    other => other.clone(),
                 };
                 // Plain tables can stay resident until the Scan op consumes
                 // the predicate. Other sources need materialization first.
@@ -634,6 +864,29 @@ fn general_rows(
                     });
                 }
                 let (out_cols, mut proj_raw) = expand_select(cols, select_exprs, &col_defs, &tabs)?;
+                // Correlated WHERE: resolve each row's subqueries against
+                // that row, then drop the WHERE so the pipeline does not
+                // re-apply the unresolved expression.
+                let where_expr = if correlated_where {
+                    if resident {
+                        let name = tables.first().cloned().unwrap_or_default();
+                        rows = store.db.table(&name).map(|t| t.rows.clone()).unwrap_or_default();
+                    }
+                    if let Some(w) = &where_expr {
+                        let mut kept = Vec::with_capacity(rows.len());
+                        for row in rows {
+                            let ctx = sqlmod::RowCtx::new(&col_defs, &row, &tabs);
+                            let resolved = resolve_subqueries_row(w, store, &ctx)?;
+                            if sqlmod::truthy(sqlmod::eval(&resolved, &ctx)) {
+                                kept.push(row);
+                            }
+                        }
+                        rows = kept;
+                    }
+                    None
+                } else {
+                    where_expr
+                };
                 if let Some(cond) = connect_by {
                     let cond = resolve_subqueries(cond, store)?;
                     let start = match connect_start { Some(s_) => Some(resolve_subqueries(s_, store)?), None => None };
