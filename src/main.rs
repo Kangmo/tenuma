@@ -96,7 +96,7 @@ fn run() -> io::Result<()> {
     }
     if local {
         let mut store = directory.map_or_else(Store::memory, Store::new);
-        store.load();
+        store.load()?;
         for line in io::stdin().lock().lines() {
             let line = line?;
             if !line.trim().is_empty() {
@@ -106,7 +106,7 @@ fn run() -> io::Result<()> {
     } else {
         let port = port.unwrap_or(1521);
         let listener = match directory {
-            Some(path) => Server::new(port, path),
+            Some(path) => Server::try_new(port, path)?,
             None => Server::memory(port),
         };
         listener.run();

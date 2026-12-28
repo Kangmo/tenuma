@@ -29,7 +29,7 @@ fn typed_snapshots_share_untouched_tables_and_preserve_constraints() {
     store.commit().unwrap();
     store.rollback().unwrap();
     assert_eq!(store.db.table("t").unwrap().rows.len(), 2);
-    store.load();
+    store.load().unwrap();
     store.save().unwrap();
     assert!(store.root.is_none());
 }
@@ -153,4 +153,33 @@ fn reference_checks_allow_repair_or_rollback_before_publication() {
     assert!(run_sql_with("commit", &mut store).starts_with("ORA-02291"));
     store.rollback().unwrap();
     assert_eq!(run_sql_with("select * from p", &mut store), committed);
+}
+
+#[test]
+fn reference_bindings_protect_empty_and_nullable_tables() {
+    let mut store = Store::memory();
+    for sql in [
+        "create table p(a int,b int,primary key(a,b))",
+        "create table c(x int,y int,foreign key(x,y) references p)",
+    ] {
+        assert!(run_sql_with(sql, &mut store).contains("created"));
+    }
+    for sql in [
+        "alter table c rename column x to lost",
+        "alter table p rename column b to lost",
+        "alter table c drop column y",
+        "create table bad(i int,foreign key(i,i) references p)",
+        "create table bad(i int,foreign key(i) references p)",
+        "create table bad(i int,foreign key(i) references p(missing))",
+    ] {
+        let reply = run_sql_with(sql, &mut store);
+        assert!(reply.starts_with("ORA-"), "{sql} returned {reply}");
+        assert_eq!(store.db.count(), 2);
+    }
+    assert_eq!(
+        run_sql_with("insert into c values(null,3)", &mut store),
+        "1 row inserted"
+    );
+    assert!(run_sql_with("drop table p", &mut store).starts_with("ORA-02291"));
+    assert_eq!(store.db.count(), 2);
 }

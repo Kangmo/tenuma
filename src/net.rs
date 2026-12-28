@@ -17,10 +17,14 @@ pub struct Server {
 
 impl Server {
     pub fn new(port: u16, store_root: impl Into<String>) -> Self {
+        Self::try_new(port, store_root).expect("unable to load standalone database")
+    }
+
+    pub fn try_new(port: u16, store_root: impl Into<String>) -> std::io::Result<Self> {
         let store_root = store_root.into();
         let mut store = Store::new(&store_root);
-        store.load();
-        Self::with_store(port, Some(store_root), store)
+        store.load()?;
+        Ok(Self::with_store(port, Some(store_root), store))
     }
 
     pub fn memory(port: u16) -> Self {

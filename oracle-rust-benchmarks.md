@@ -6665,3 +6665,122 @@ changed. The one-worker run made 24 system calls and four workers
 made 89 on both inputs. The isolated UPDATE probes made none.
 Virtual HA failover, guest power resets and the five-query local
 analytical smoke test passed.
+
+## Standalone restart and key binding, 2026-12-28
+
+M39ac3b compares e69371a with versioned local persistence and shared
+reference binding. The strict warehouse plan has no foreign keys.
+A change in this table cannot be attributed to faster constraint checks.
+The [19 SQL shapes](tests/benchmark/tpcc/warehouse-sql.md), seeds,
+reference executable and expected outputs are unchanged. The clocks
+exclude fixture loading, SQL preparation and C scheduling. Execution
+includes the SQL reply writer. The C reference returns typed results.
+Neither timer includes replication. Rates are local mixed requests/s.
+
+Each group uses 15 rounds alternating order. CPU denotes the first of
+the contiguous pinned workers. All 720 runs matched their expected
+outputs. Paired changes are medians of ratios, so they may differ from
+the ratio of two group medians.
+
+| Seed | Workers | CPU | Prior SQL | SQL | Paired | Wins | Prepare ms | Execute ms | Scan C | Indexed C | C / SQL |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 2 | 287,328 | 290,833 | +1.66% | 12/15 | 23.119 | 2.063 | 215,543 | 1,349,546 | 4.64× |
+| A | 1 | 44 | 292,782 | 294,985 | +0.40% | 10/15 | 22.849 | 2.034 | 227,494 | 1,362,782 | 4.62× |
+| A | 2 | 2 | 390,650 | 391,662 | +0.47% | 10/15 | 17.204 | 1.532 | 289,379 | 1,033,166 | 2.64× |
+| A | 2 | 44 | 398,291 | 397,894 | +0.37% | 9/15 | 16.583 | 1.508 | 318,153 | 1,103,714 | 2.77× |
+| A | 4 | 2 | 600,857 | 603,157 | +0.11% | 8/15 | 12.281 | 0.995 | 272,104 | 768,675 | 1.27× |
+| A | 4 | 44 | 680,624 | 707,095 | +1.88% | 11/15 | 11.532 | 0.849 | 336,267 | 992,713 | 1.40× |
+| B | 1 | 2 | 287,125 | 289,375 | +1.28% | 12/15 | 22.760 | 2.073 | 218,956 | 1,363,277 | 4.71× |
+| B | 1 | 44 | 289,979 | 293,809 | +0.69% | 13/15 | 22.514 | 2.042 | 222,593 | 1,368,825 | 4.66× |
+| B | 2 | 2 | 389,190 | 392,175 | +0.21% | 8/15 | 16.451 | 1.530 | 298,596 | 1,077,402 | 2.75× |
+| B | 2 | 44 | 391,890 | 397,276 | +1.28% | 8/15 | 16.149 | 1.510 | 344,960 | 1,133,502 | 2.85× |
+| B | 4 | 2 | 604,252 | 617,950 | +0.01% | 8/15 | 11.858 | 0.971 | 271,735 | 759,703 | 1.23× |
+| B | 4 | 44 | 702,047 | 711,302 | +0.46% | 8/15 | 11.384 | 0.844 | 331,584 | 952,847 | 1.34× |
+
+Median change over 180 pairs was +0.65%, with 117 wins. A further
+432 executions compared the new binary with two identical prior copies
+in rotating order. The control spread is the median absolute difference
+between those copies. The four-worker shift is inside that spread.
+
+| Workers | CPU | Groups | Control | Spread | SQL vs midpoint | Wins |
+|---:|---|---:|---:|---:|---:|---:|
+| 1 | 2 | 24 | +0.04% | 1.03% | +0.75% | 19 |
+| 1 | 44 | 24 | +0.07% | 0.48% | +0.98% | 20 |
+| 1 | Both | 48 | +0.07% | 0.75% | +0.81% | 39 |
+| 2 | 2 | 24 | -0.12% | 1.03% | +0.47% | 16 |
+| 2 | 44 | 24 | +0.07% | 0.69% | +0.32% | 16 |
+| 2 | Both | 48 | +0.00% | 0.94% | +0.35% | 32 |
+| 4 | 2 | 24 | -1.28% | 5.93% | +3.47% | 15 |
+| 4 | 44 | 24 | -0.25% | 2.78% | +0.69% | 15 |
+| 4 | Both | 48 | -0.37% | 3.80% | +1.46% | 30 |
+
+One-worker controls rose 0.81% compared with e69371a. That does not
+settle I43 against 4f85067. Repeat the three builds on identical masks
+before attributing a change to layout or generated instructions.
+
+### Allocations for a composite reference at commit
+
+The direct in-memory probe uses the existing global allocation meter
+from tests/benchmark/tpcc/costs/meter.rs, CPU 44 and the previous and
+current release libraries. Create P(A,B,PRIMARY KEY(A,B)) containing
+(2,3). Populate C(X,Y) with N copies of that pair outside the meter.
+Declare FOREIGN KEY(X,Y) REFERENCES P(A,B) or omit the target list to
+use the composite primary key. Begin a snapshot. Measure Store::commit
+only. Finally replace Y in the last child with 8 and require ORA-02291.
+This isolates final validation from INSERT and SQL preparation.
+
+| Children | Prior explicit allocations | Prior implicit allocations | New allocations, either form | New bytes |
+|---:|---:|---:|---:|---:|
+| 1 | 2 | 5 | 1 | 32 |
+| 64 | 128 | 320 | 1 | 32 |
+| 1,024 | 2,048 | 5,120 | 1 | 32 |
+| 8,192 | 16,384 | 40,960 | 1 | 32 |
+
+At 8,192 rows the previous requests totaled 524,288 and 933,888 bytes.
+The resolver now builds one pair of positions per component for the
+whole scan. A missing last key still fails all sizes. The parent has
+one row here. Larger parents can still require a linear search for
+every child, and individual write validation binds separately.
+
+For the warehouse traces, the one-worker execution window recorded
+844 allocations, 11 reallocations and 24 munmap calls for each seed.
+Four workers recorded 873 allocations, 10 reallocations and 90 or 93
+system calls, including worker launch and teardown. The isolated
+1,024-row count, projection and UPDATE samples had zero system calls.
+The five adapted analytical queries completed with a sum of medians of
+8.097 ms. This is a smoke measurement on the small resident fixture.
+
+### Restart, publication and failure checks
+
+Debug and release passed 288 tests each. Both live shells protected
+the saved bytes on seven rejected commands. The release passed the
+explicit NUMA placement and publication fault tests, four durable batch
+comparisons, scoped shared replies, warm promotion, failback, cold
+restart and guest resets. Docker on physical node 0 recovered the
+acknowledged warehouse ID 9 and total 125 at generation 9 after SIGKILL,
+discarded private ID 2 and total 130 and still rejected parent deletion.
+The two-node case ran in a VM with one member per virtual memory node.
+
+
+### Requests with individual HA commits
+
+The [durable driver](tests/benchmark/tpcc/commits.rs) measures each
+request through the local service. Each run has 400 separately committed
+writes and 200 reads. Unlike the prepared worker benchmark, the clock
+includes client framing, server processing and publication. These are
+single runs per client count, without a claim of statistical significance.
+
+| Seed | Clients | Requests/s | p50 ms | p95 ms | p99 ms |
+|---|---:|---:|---:|---:|---:|
+| A | 1 | 41.50 | 34.258 | 41.236 | 47.264 |
+| A | 2 | 42.01 | 65.515 | 82.893 | 89.659 |
+| A | 4 | 40.12 | 83.822 | 164.534 | 179.351 |
+| B | 1 | 39.72 | 33.447 | 43.612 | 50.400 |
+| B | 2 | 40.77 | 66.362 | 81.434 | 95.159 |
+| B | 4 | 40.87 | 103.137 | 164.724 | 173.643 |
+
+All six trials reached generation 402 with zero serialization retries.
+For each trial the driver killed a primary with an open warehouse edit,
+then verified all nine tables after standby takeover and again after a
+cold restart. A separate shared-client comparison checked the bytes
+in 64 alternating pairs against a reused socket buffer.

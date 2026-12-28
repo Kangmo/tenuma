@@ -1227,3 +1227,19 @@ transaction open for a repair or rollback. A raw byte comparison
 on the active file distinguishes rejection before saving from an
 error returned after an invalid write. Reopening metadata is a
 separate test and still fails for legacy JSON (I42).
+
+### M39ac3b · standalone schema loss and unbound keys
+
+- Symptom. A fresh process accepted an orphan, deleted its parent and
+  accepted duplicate keys and a negative CHECK value. A quoted comma and
+  bracket split a single UTF-8 row into two.
+- Cause. The encoder wrote column flags only. The scanner counted
+  delimiters inside text, silently defaulted constraints and ignored
+  parse failures. A missing local column also skipped row validation.
+- Resolution. Use typed versioned schema metadata and an ordered map
+  visitor. Stage both inputs. Resolve key columns before traversing child
+  rows. Reject broken declarations at publication even for empty children.
+- Lesson. Check two independent processes, file bytes on rejection, old
+  files and damaged metadata. A nullable value and an unresolved column
+  require different treatment. Preserve original schema sources because
+  earlier files cannot supply lost declarations.

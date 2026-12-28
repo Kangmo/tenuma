@@ -1166,34 +1166,6 @@ thread_local! {
     static KEY_BINDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-pub(crate) fn validate_references(db: &crate::store::Db, table: &Table, candidate: &[Value]) -> Result<(), String> {
-    // Foreign keys: every non-NULL local key must exist in the parent table.
-    for fk in &table.constraints.foreign_keys {
-        let local: Vec<usize> = fk.cols.iter().filter_map(|n| col_index(table, n)).collect();
-        if local.len() != fk.cols.len() || local.iter().any(|&i| candidate.get(i).map(Value::is_null).unwrap_or(true)) { continue; }
-        let parent = db.table(&fk.ref_table)
-            .ok_or_else(|| "ORA-02291: referenced table missing".to_string())?;
-        let ref_idxs: Vec<usize> = if fk.ref_cols.is_empty() {
-            let pk: Vec<String> = if !parent.constraints.primary_key.is_empty() {
-                parent.constraints.primary_key.clone()
-            } else {
-                parent.cols.iter().filter(|c| c.primary_key).map(|c| c.name.clone()).collect()
-            };
-            pk.iter().filter_map(|n| col_index(parent, n)).collect()
-        } else {
-            fk.ref_cols.iter().filter_map(|n| col_index(parent, n)).collect()
-        };
-        if ref_idxs.len() != fk.cols.len() { return Err("ORA-02291: referenced key missing".into()); }
-        let found = parent.rows.iter().any(|prow| {
-            local.iter().zip(&ref_idxs).all(|(&li, &ri)| {
-                cmp_val(candidate.get(li).unwrap_or(&Value::Null), prow.get(ri).unwrap_or(&Value::Null)) == std::cmp::Ordering::Equal
-            })
-        });
-        if !found { return Err("ORA-02291: integrity constraint violated - parent key not found".to_string()); }
-    }
-    Ok(())
-}
-
 /// Compatibility helper for already materialized, output-only rows.
 pub fn sort_and_limit_rows(cols: &[String], rows: &mut Vec<Vec<Value>>, order: &[(String, bool, bool)], limit: Option<i64>) {
     mlir::sort_materialized(cols, rows, order, limit);
@@ -1646,7 +1618,7 @@ mod tests {
 
     fn store_at(root: &str) -> Store {
         let mut st = Store::new(root);
-        st.load();
+        st.load().unwrap();
         st
     }
 

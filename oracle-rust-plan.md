@@ -2287,3 +2287,31 @@ results and times query receipt through consumption and ACK.
 - EXISTS / GAP. I43. Trace the one-worker timing decline with matching
   allocation and per-group controls. Physical multi-node coverage,
   native feature completeness and production qualification remain open.
+
+### M39ac3b — standalone restart and I42
+
+- COMPOSITION / HAVE. Reproduce with two real CLI lifetimes. Save versioned
+  table records using the existing Column and TableConstraints serializers,
+  preserve primitive rows with a local adapter and read legacy three- and
+  four-field columns. Preserve table order, key precision, checked defaults,
+  quoted text and transaction rollback. Prior missing metadata cannot be inferred.
+- COMPOSITION / HAVE. Reject malformed catalog structure and unknown versions
+  before serving SQL or seeding authentication. Stage both files before
+  replacing a live catalog. Leave HA bincode, session-only objects and the
+  prepared execution path unchanged. Compare the same two prepared traces
+  with the previous build and both Clang variants. Recheck kill recovery,
+  promotion, reset, clients and allocations. Separate gap for atomic local
+  publication on interrupted writes and concurrent access.
+- COMPOSITION / HAVE. A follow-up corruption probe changed a local key
+  name in the file. A second probe renamed the SQL child column. Both
+  allowed parent deletion. Check binding of all local and referenced key
+  columns before saving and at load. Stage standalone schema edits through
+  the existing detached candidate to avoid an unreadable committed file.
+- COMPOSITION / HAVE. The memory shell reproduces the same rename defect.
+  Bind foreign key slots once per declaration for the commit scan. Use
+  the same resolver for a single row, including nullable keys, implicit
+  primary keys and rejection of missing and repeated columns. Recheck
+  empty-child renames under memory and after HA restart.
+- EXISTS / GAP. I43 still requires controlled attribution. I45 requires
+  fenced standalone replacement and failure injection. Physical multi-node
+  validation, capacity limits and full language coverage remain outstanding.

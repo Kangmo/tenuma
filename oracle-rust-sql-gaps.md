@@ -110,7 +110,7 @@ Done: `STDDEV`/`VARIANCE` (sample, M11h), `LISTAGG`, `MEDIAN` (M11k). Done (M17e
 
 | Feature | Status | Gap |
 |---|---|---|
-| `CREATE TABLE` (columns, types, lengths) | done | constraints parsed and enforced on INSERT/UPDATE/INSERT...SELECT/MERGE (M11f); table-level constraints not persisted across reload |
+| `CREATE TABLE` (columns, types, lengths) | done | constraints parsed and enforced on INSERT/UPDATE/INSERT...SELECT/MERGE (M11f); new standalone and HA snapshots both retain table constraints |
 | `CREATE TABLE … AS SELECT` | done | columns/rows copied from query (M11i) |
 | `CREATE INDEX` | done (subset) | multi-column + UNIQUE + USING trailer (M11g); metadata only, no B-tree, no function-based indexes |
 | `ALTER TABLE ADD COLUMN` | done | ADD/DROP/MODIFY/RENAME TO/RENAME [COLUMN] (M11i, M17d) |

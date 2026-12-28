@@ -1,18 +1,123 @@
 //! Column locations belong to the bound schema. Values, uniqueness proofs
 //! and references are checked against the executing transaction.
 use super::Statement;
-use super::{col_index, eval, keys_match, validate_references, RowCtx, Table, Value};
+use super::{col_index, eval, keys_match, RowCtx, Table, Value};
 use crate::store::{CommitError, Db, Store};
 
-// A parent edit can invalidate rows that the statement never visited.
-// Check the final candidate, including any repairs earlier in the transaction.
+// Resolve declarations even for empty tables. Missing columns cannot be
+// treated as NULL values in an otherwise valid child key.
+fn check_key(table: &Table, names: &[String]) -> Result<(), String> {
+    if names.is_empty() {
+        return Err("ORA-02291: empty key".into());
+    }
+    for (i, name) in names.iter().enumerate() {
+        if col_index(table, name).is_none()
+            || names[..i]
+                .iter()
+                .any(|other| other.eq_ignore_ascii_case(name))
+        {
+            return Err(format!(
+                "ORA-02291: invalid key column {}.{name}",
+                table.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+struct Reference<'a> {
+    parent: &'a Table,
+    slots: Vec<(usize, usize)>,
+}
+
+impl<'a> Reference<'a> {
+    fn bind(db: &'a Db, child: &Table, key: &super::ast::ForeignKey) -> Result<Self, String> {
+        check_key(child, &key.cols)?;
+        let parent = db
+            .table(&key.ref_table)
+            .ok_or_else(|| "ORA-02291: referenced table missing".to_string())?;
+        let target = if key.ref_cols.is_empty() {
+            &parent.constraints.primary_key
+        } else {
+            &key.ref_cols
+        };
+        let mut slots = Vec::with_capacity(key.cols.len());
+        let mut inline = parent
+            .cols
+            .iter()
+            .enumerate()
+            .filter(|(_, col)| col.primary_key);
+        if !target.is_empty() {
+            check_key(parent, target)?;
+        }
+        let missing = || "ORA-02291: referenced key missing".to_string();
+        if !target.is_empty() && target.len() != key.cols.len() {
+            return Err(missing());
+        }
+        for (i, name) in key.cols.iter().enumerate() {
+            let local = col_index(child, name).ok_or_else(missing)?;
+            let remote = if target.is_empty() {
+                inline.next().map(|(slot, _)| slot)
+            } else {
+                col_index(parent, &target[i])
+            };
+            slots.push((local, remote.ok_or_else(missing)?));
+        }
+        if target.is_empty() && inline.next().is_some() {
+            return Err(missing());
+        }
+        Ok(Self { parent, slots })
+    }
+
+    fn validate(&self, row: &[Value]) -> Result<(), String> {
+        if self
+            .slots
+            .iter()
+            .any(|&(local, _)| row.get(local).is_some_and(Value::is_null))
+        {
+            return Ok(());
+        }
+        let found = self.parent.rows.iter().any(|parent| {
+            self.slots.iter().all(|&(local, remote)| {
+                row.get(local)
+                    .zip(parent.get(remote))
+                    .is_some_and(|(a, b)| super::cmp_val(a, b) == std::cmp::Ordering::Equal)
+            })
+        });
+        if found {
+            Ok(())
+        } else {
+            Err("ORA-02291: integrity constraint violated - parent key not found".into())
+        }
+    }
+}
+
+// Bind once per key for a full publication scan. Single-row writes share
+// the resolver and the parent lookup with the commit and recovery paths.
+fn validate_references<'r>(
+    db: &Db,
+    table: &Table,
+    rows: impl Iterator<Item = &'r [Value]> + Clone,
+) -> Result<(), String> {
+    for key in &table.constraints.foreign_keys {
+        let reference = Reference::bind(db, table, key)?;
+        for row in rows.clone() {
+            reference.validate(row)?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_database(db: &Db) -> Result<(), String> {
     for table in &db.tables {
-        if !table.constraints.foreign_keys.is_empty() {
-            for row in &table.rows {
-                validate_references(db, table, row)?;
-            }
+        let rules = &table.constraints;
+        if !rules.primary_key.is_empty() {
+            check_key(table, &rules.primary_key)?;
         }
+        for names in &rules.unique_sets {
+            check_key(table, names)?;
+        }
+        validate_references(db, table, table.rows.iter().map(Vec::as_slice))?;
     }
     Ok(())
 }
@@ -25,6 +130,16 @@ pub(super) fn commit(store: &mut Store) -> Result<(), String> {
 }
 
 pub(super) fn needs_snapshot(stmt: &Statement, store: &Store) -> bool {
+    if !store.local_autocommit() {
+        return false;
+    }
+    // DDL can invalidate a key before the first child row exists.
+    if matches!(
+        stmt,
+        Statement::CreateTable(..) | Statement::RenameColumn(..) | Statement::DropColumn(..)
+    ) {
+        return true;
+    }
     matches!(
         stmt,
         Statement::Update(..)
@@ -35,19 +150,16 @@ pub(super) fn needs_snapshot(stmt: &Statement, store: &Store) -> bool {
             | Statement::Truncate(_)
             | Statement::DropTable(..)
             | Statement::RenameTable(..)
-            | Statement::RenameColumn(..)
-            | Statement::DropColumn(..)
             | Statement::ModifyColumn(..)
             | Statement::CreateSynonym(..)
             | Statement::DropSynonym(_)
             | Statement::CreateDatabase(_)
             | Statement::DropDatabase(_)
-    ) && store.local_autocommit()
-        && store
-            .db
-            .tables
-            .iter()
-            .any(|table| !table.constraints.foreign_keys.is_empty())
+    ) && store
+        .db
+        .tables
+        .iter()
+        .any(|table| !table.constraints.foreign_keys.is_empty())
 }
 
 pub(super) fn checked_write(stmt: &Statement, store: &mut Store) -> String {
@@ -165,7 +277,7 @@ impl WriteRules {
                 return Err("ORA-02290: check constraint violated".into());
             }
         }
-        validate_references(db, table, candidate)
+        validate_references(db, table, std::iter::once(candidate))
     }
 
     pub(super) fn validate_all<'a>(

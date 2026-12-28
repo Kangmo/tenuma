@@ -1,6 +1,6 @@
 # Oracle Rust Clone
 
-Rust SQL and PL/SQL engine with a volatile local session, optional legacy JSON persistence and a durable multi-session primary and standby service. Build and run a local SQL session from the project root.
+Rust SQL and PL/SQL engine with a volatile local session, optional standalone JSON persistence and a durable multi-session primary and standby service. Build and run a local SQL session from the project root.
 
 ```sh
 cargo build --release
@@ -26,8 +26,19 @@ While foreign keys are present in the local catalog, a parent change
 that would leave an orphan fails at autocommit or explicit `COMMIT`
 with `ORA-02291`. A failed explicit local commit leaves the transaction
 open. Repair the child rows and commit again, or use `ROLLBACK`.
-The standalone `-d` JSON format loses foreign-key declarations when
-reopened. Use the HA service for persistent reference enforcement.
+The standalone `-d` store now persists declared keys, checks and defaults.
+A schema edit that leaves a key pointing to a missing column is rejected,
+including on an empty child. The shell and listener stop on invalid input
+before processing SQL. Rust callers must handle the result of `Store::load`.
+Use `Server::try_new` to handle a startup failure without a panic.
+
+Back up existing directories before upgrading. The reader accepts legacy
+three- and four-field column records. It cannot recover constraints and
+defaults omitted by old writers. Recreate those declarations from the
+original schema and check the data. A subsequent write upgrades the file.
+Do not open upgraded files with an older binary. Standalone JSON is a
+single-writer convenience store with direct file replacement. Use HA for
+durable publication, crash recovery and failover.
 
 Numeric literals use signed 64-bit integer magnitudes or finite binary64
 decimals and exponents. The lexer rejects malformed literals and out-of-range

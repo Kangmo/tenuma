@@ -872,3 +872,31 @@ strings and use the current unmetered cost runner for borrowed output.
   retained both repaired keys and again rejected parent deletion.
   Resolved yes for catalogs with active foreign keys. I42 tracks
   restoration of local JSON metadata.
+
+### I42 — Resolved in M39ac3b
+
+Reopening the standalone file previously omitted all table constraints
+and column expressions. The versioned format retains both. Two-process
+tests now reject orphaning changes, duplicate composite keys and bad
+CHECK values. Malformed catalogs and journals fail before startup.
+Resolved yes for new files, including the table metadata part of I5.
+Old omitted declarations require the original schema. The I3 scanner
+was replaced. Fuzzing and resource limits still need separate evidence.
+
+### I44 — Unbound foreign keys after DDL, M39ac3b
+
+Rename a local key column and delete the parent. The row check formerly
+treated an unresolved position as an exemption. Both memory and restarted
+HA reproduced the deletion risk. Validate the complete key before scanning,
+including on an empty child. Reject unsupported key-breaking DDL without
+publishing its candidate. Resolved yes for the tested key bindings.
+
+### I45 — Standalone file publication, M39ac3b
+
+Interrupt a standalone save during db.json replacement or run two writers
+on the same directory. Store::save directly writes the destination and
+does not fence another process. A partial write can destroy the last
+readable file. This is a code-review finding, without a forced power-loss
+test on that path. Fence the directory, stage and sync the replacement,
+rename and sync the directory, then inject failures at each boundary.
+Use HA for durable publication in the meantime. Resolved no.

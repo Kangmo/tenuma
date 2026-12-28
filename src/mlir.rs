@@ -745,7 +745,7 @@ mod parse_tests {
             let cwd = std::env::current_dir().unwrap(); println!("TEST_CWD={:?}", cwd); let _ = std::fs::remove_dir_all("work/test-native-join"); let root = "work/test-native-join";
             let _ = std::fs::remove_dir_all(root);
             let mut st = Store::new(root);
-            st.load();
+            st.load().unwrap();
             crate::sql::exec_stmt(&Statement::CreateTable("orders".into(), vec![
                 Column { name: "id".into(), ty: ColTy::Int, len: 0, ..Default::default() },
                 Column { name: "customer_id".into(), ty: ColTy::Int, len: 0, ..Default::default() },

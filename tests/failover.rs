@@ -751,6 +751,9 @@ mod writers;
 #[path = "failover/appends.rs"]
 mod appends;
 
+#[path = "failover/local.rs"]
+mod local;
+
 #[test]
 fn local_transaction_spellings_match_the_ha_session() {
     let dir = Cluster::new("transaction-start");
@@ -948,6 +951,7 @@ fn parent_references_are_checked_at_ha_publication_and_after_restart() {
     drop(first);
     let mut restarted = dir.start("0");
     let mut reader = dir.primary("0", &mut restarted);
+    reader.check("alter table c rename column pid to lost", "ORA-02291");
     reader.check("delete from p", "ORA-02291");
     reader.check("select id from p", "9.000000000000000");
     reader.check("select pid from c", "9.000000000000000");

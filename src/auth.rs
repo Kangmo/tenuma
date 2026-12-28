@@ -63,7 +63,7 @@ mod tests {
         let root = "work/test-store-auth";
         let _ = std::fs::remove_dir_all(root);
         let mut st = Store::new(root);
-        st.load();
+        st.load().unwrap();
         st.seed_users();
         let users = users_from(&st);
         assert!(users.iter().any(|(u, pw)| u == "SYS" && pw == "ORACLE"), "users: {:?}", users);
@@ -72,7 +72,7 @@ mod tests {
         assert!(check(&st, "NOBODY", "X").is_err(), "unknown user must fail");
         // persistence: re-load store, users survive
         let mut st2 = Store::new(root);
-        st2.load();
+        st2.load().unwrap();
         assert_eq!(users_from(&st2).len(), users.len(), "users not persisted");
         let _ = std::fs::remove_dir_all(root);
     }

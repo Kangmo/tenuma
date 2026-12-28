@@ -2641,3 +2641,34 @@ validation. Explicit SQL keeps the existing private view, with
 independent rollback and repair tests. No new correctness defect
 found. Verified the measured release and capture 95. I42 and I43
 remain open.
+
+### M39ac3b — standalone catalog and reference binding, pre-commit
+
+- Reproduced I42, a legacy quoted-value split and unsupported version
+  acceptance against the old CLI. Two real lifetimes now distinguish
+  rejected writes from a successful edit. Confirmed I44 with serialized
+  damage, a memory ALTER, empty child and recovered HA member.
+- Traced main::run and Server::try_new through Store::load. Database and
+  optional transaction are staged separately. Neither replaces the live
+  state if the second input fails. Errors carry the file path. Test callers
+  now explicitly unwrap the Result. The legacy Server::new convenience
+  API panics on a load error. CLI startup propagates it before user seeding.
+- The JSON visitor preserves order, rejects duplicate or mismatched table
+  names, invalid type codes, flags, wrong widths and trailing data. New
+  schemas use existing serde types. A raw column slice borrows its input
+  only until decoding. Row encoders borrow values and reject nonfinite
+  numbers. Negative zero, subnormal floats and signed limits are tested.
+  This reader is structural validation plus reference checks, without a
+  complete semantic audit of historical data or a file-size budget.
+- Checked statement dispatch through the generated call, detached candidate
+  and explicit deferred commit. CREATE TABLE, DROP COLUMN and RENAME COLUMN
+  validate declarations before publication. Both edges of a reference must
+  bind before a NULL can suppress the row lookup. The explicit target length
+  is checked before indexing. An implicit primary key uses declaration order
+  or marked inline columns. Missing, repeated and surplus slots reject.
+  The parent loop uses checked row access. Reuse ends with the borrowed
+  table version and cannot cross a mutation. HA publication already calls
+  the shared validator. No HA wire or binary record changed.
+- Remaining risk I45. The direct standalone writer has no interrupted-save
+  or multi-process guarantee. Trusted catalog input and sufficient RAM
+  remain assumptions. Keep recovery instructions directed to HA.

@@ -33,7 +33,7 @@ pub struct ForeignKey {
 }
 
 /// Table-level constraints parsed from `CREATE TABLE` (kept on `Table`,
-/// enforced on INSERT/UPDATE/MERGE; not persisted to disk).
+/// included in both standalone and HA snapshots).
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
 pub struct TableConstraints {
     /// Table-level `PRIMARY KEY (cols)`.
