@@ -559,12 +559,81 @@ fn contains_subquery_node(expr: &Expr) -> bool {
 /// resolver folds the result. Unqualified outer references are not
 /// substituted (inner scope wins); TPC-H correlates by qualified name.
 fn resolve_subqueries_row(expr: &Expr, store: &mut Store, outer: &sqlmod::RowCtx) -> Result<Expr, String> {
-    if let Expr::Subquery(query) = expr {
-        if let Some(value) = decorrelate_scalar_aggregate(query, store, outer)? {
-            return Ok(Expr::Lit(value));
+    resolve_subqueries(&decorrelate_expr(expr, store, outer)?, store)
+}
+
+/// Walk an expression, decorrelating scalar aggregate subqueries where
+/// possible and substituting outer references in the rest.
+fn decorrelate_expr(expr: &Expr, store: &mut Store, outer: &sqlmod::RowCtx) -> Result<Expr, String> {
+    match expr {
+        Expr::Subquery(query) => {
+            if let Some(value) = decorrelate_scalar_aggregate(query, store, outer)? {
+                return Ok(Expr::Lit(value));
+            }
+            Ok(Expr::Subquery(Box::new(substitute_outer_in_stmt(query, outer, store))))
         }
+        Expr::InSubquery { expr, subquery, negated } => Ok(Expr::InSubquery {
+            expr: Box::new(decorrelate_expr(expr, store, outer)?),
+            subquery: Box::new(substitute_outer_in_stmt(subquery, outer, store)),
+            negated: *negated,
+        }),
+        Expr::Exists(query) => Ok(Expr::Exists(Box::new(substitute_outer_in_stmt(query, outer, store)))),
+        Expr::Quantified { op, left, subquery, all } => Ok(Expr::Quantified {
+            op: op.clone(),
+            left: Box::new(decorrelate_expr(left, store, outer)?),
+            subquery: Box::new(substitute_outer_in_stmt(subquery, outer, store)),
+            all: *all,
+        }),
+        Expr::Bin { op, left, right } => Ok(Expr::Bin {
+            op: op.clone(),
+            left: Box::new(decorrelate_expr(left, store, outer)?),
+            right: Box::new(decorrelate_expr(right, store, outer)?),
+        }),
+        Expr::Un { op, inner } => Ok(Expr::Un { op: op.clone(), inner: Box::new(decorrelate_expr(inner, store, outer)?) }),
+        Expr::Call { name, args, distinct } => Ok(Expr::Call {
+            name: name.clone(),
+            args: args.iter().map(|a| decorrelate_expr(a, store, outer)).collect::<Result<Vec<_>, _>>()?,
+            distinct: *distinct,
+        }),
+        Expr::Case { base, whens, else_ } => Ok(Expr::Case {
+            base: base.as_ref().map(|b| decorrelate_expr(b, store, outer)).transpose()?.map(Box::new),
+            whens: whens.iter().map(|(w, r)| -> Result<(Expr, Expr), String> {
+                Ok((decorrelate_expr(w, store, outer)?, decorrelate_expr(r, store, outer)?))
+            }).collect::<Result<Vec<_>, _>>()?,
+            else_: else_.as_ref().map(|e| decorrelate_expr(e, store, outer)).transpose()?.map(Box::new),
+        }),
+        Expr::Cast { expr, ty } => Ok(Expr::Cast { expr: Box::new(decorrelate_expr(expr, store, outer)?), ty: ty.clone() }),
+        Expr::In { expr, list, negated } => Ok(Expr::In {
+            expr: Box::new(decorrelate_expr(expr, store, outer)?),
+            list: list.iter().map(|a| decorrelate_expr(a, store, outer)).collect::<Result<Vec<_>, _>>()?,
+            negated: *negated,
+        }),
+        Expr::Like { expr, pattern, escape, negated } => Ok(Expr::Like {
+            expr: Box::new(decorrelate_expr(expr, store, outer)?),
+            pattern: Box::new(decorrelate_expr(pattern, store, outer)?),
+            escape: escape.as_ref().map(|e| decorrelate_expr(e, store, outer)).transpose()?.map(Box::new),
+            negated: *negated,
+        }),
+        Expr::Between { expr, lo, hi, negated } => Ok(Expr::Between {
+            expr: Box::new(decorrelate_expr(expr, store, outer)?),
+            lo: Box::new(decorrelate_expr(lo, store, outer)?),
+            hi: Box::new(decorrelate_expr(hi, store, outer)?),
+            negated: *negated,
+        }),
+        Expr::IsNull { expr, negated } => Ok(Expr::IsNull { expr: Box::new(decorrelate_expr(expr, store, outer)?), negated: *negated }),
+        Expr::DistinctFrom { left, right, negated } => Ok(Expr::DistinctFrom {
+            left: Box::new(decorrelate_expr(left, store, outer)?),
+            right: Box::new(decorrelate_expr(right, store, outer)?),
+            negated: *negated,
+        }),
+        Expr::QuantifiedValues { op, left, values, all } => Ok(Expr::QuantifiedValues {
+            op: op.clone(),
+            left: Box::new(decorrelate_expr(left, store, outer)?),
+            values: values.clone(),
+            all: *all,
+        }),
+        other => Ok(other.clone()),
     }
-    resolve_subqueries(&substitute_outer_in_expr(expr, outer, store), store)
 }
 
 thread_local! {
