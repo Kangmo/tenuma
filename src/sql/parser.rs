@@ -1087,7 +1087,7 @@ impl Parser {
             else { None };
 
         // ---- WHERE / GROUP BY / HAVING / ORDER BY / LIMIT / FETCH / FOR UPDATE ----
-        let where_expr = self.opt_where();
+        let mut where_expr = self.opt_where();
         let mut connect_by: Option<Expr> = None;
         let mut connect_start: Option<Expr> = None;
         let mut connect_nocycle = false;
@@ -1111,7 +1111,18 @@ impl Parser {
                 loop { group_by.push(self.condition()); if !self.eat_punct(',') { break; } }
             }
         }
-        let having = if self.eat_kw("HAVING") { Some(self.condition()) } else { None };
+        let mut having = if self.eat_kw("HAVING") { Some(self.condition()) } else { None };
+        // Bind FROM aliases to real table names in WHERE/GROUP BY/HAVING
+        // (select expressions were bound above), so downstream planning
+        // can match qualified references by table name.
+        if !self.aliases.is_empty() {
+            if let Some(w) = where_expr.as_mut() { super::column_ref::bind_projection(w, &self.aliases); }
+            for g in group_by.iter_mut() { super::column_ref::bind_projection(g, &self.aliases); }
+            for set in grouping_sets.iter_mut() { for g in set.iter_mut() { super::column_ref::bind_projection(g, &self.aliases); } }
+            if let Some(h) = having.as_mut() { super::column_ref::bind_projection(h, &self.aliases); }
+            if let Some(c) = connect_by.as_mut() { super::column_ref::bind_projection(c, &self.aliases); }
+            if let Some(s) = connect_start.as_mut() { super::column_ref::bind_projection(s, &self.aliases); }
+        }
         let mut model_rules: Vec<crate::sql::ast::ModelRule> = Vec::new();
         if self.eat_kw("MODEL") {
             if self.eat_kw("MAIN") { self.ident(); }
