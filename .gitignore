@@ -53,3 +53,6 @@ work/libnative_pipeline.so
 
 # Local verification runs
 /work/resident/
+
+# Verified local archives of retired build and verification artifacts
+/work/backup/m39ac3b/

@@ -1,5 +1,7 @@
 # Oracle Rust Clone
 
+See the [engineering history, performance results and next steps](oracle-rust-engineering-history.md).
+
 Rust SQL and PL/SQL engine with a volatile local session, optional standalone JSON persistence and a durable multi-session primary and standby service. Build and run a local SQL session from the project root.
 
 ```sh

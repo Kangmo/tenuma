@@ -9,3 +9,7 @@ The active engineering log is [history-oracle-rust.md](history-oracle-rust.md). 
 [history-oracle-rust.md](history-oracle-rust.md) remains the active log.
 It records the compact prepared-expression layout, the dispatch
 experiment, the verified release and the outstanding timing issues.
+
+The [engineering history and next steps](oracle-rust-engineering-history.md)
+consolidates the implementation, defect fixes, prepared comparisons,
+durable HA results, cleanup record and commit index through 2ae6557.
