@@ -116,20 +116,34 @@ fn extract_cross_equality(
         }
         conjuncts.push(expr);
     }
+    // TPC-H column names are unique across tables (p_*, ps_*, ...), so
+    // resolve by name: prefer a qualified owner match, fall back to a
+    // unique bare-name match on this side of the join.
     let resolve_left = |expr: &Expr| -> Option<usize> {
         let Expr::Col(name) = expr else { return None };
         let reference = sqlmod::column_ref::ColumnRef::parse(name);
-        let owner = reference.owner?;
-        col_defs.iter().zip(tabs.iter())
-            .position(|(c, t)| t.eq_ignore_ascii_case(owner) && reference.matches(&c.name))
+        if let Some(owner) = reference.owner {
+            if let Some(position) = col_defs.iter().zip(tabs.iter())
+                .position(|(c, t)| t.eq_ignore_ascii_case(owner) && reference.matches(&c.name)) {
+                return Some(position);
+            }
+        }
+        let matches: Vec<usize> = col_defs.iter().enumerate()
+            .filter(|(_, c)| reference.matches(&c.name)).map(|(i, _)| i).collect();
+        if matches.len() == 1 { Some(matches[0]) } else { None }
     };
     let resolve_right = |expr: &Expr| -> Option<usize> {
         let Expr::Col(name) = expr else { return None };
         let reference = sqlmod::column_ref::ColumnRef::parse(name);
-        if !reference.owner?.eq_ignore_ascii_case(right_table) {
-            return None;
+        if let Some(owner) = reference.owner {
+            if !owner.eq_ignore_ascii_case(right_table) {
+                return None;
+            }
+            return right_cols.iter().position(|c| reference.matches(&c.name));
         }
-        right_cols.iter().position(|c| reference.matches(&c.name))
+        let matches: Vec<usize> = right_cols.iter().enumerate()
+            .filter(|(_, c)| reference.matches(&c.name)).map(|(i, _)| i).collect();
+        if matches.len() == 1 { Some(matches[0]) } else { None }
     };
     for conjunct in conjuncts {
         let Expr::Bin { op, left, right } = conjunct else { continue };
@@ -151,6 +165,7 @@ fn extract_cross_equality(
 /// pairs before any equality is applied. Only the iteration order
 /// changes; the full WHERE still runs afterwards.
 fn reorder_comma_joins(
+    store: &Store,
     tables: &[String],
     joins: &[JoinSpec],
     where_expr: Option<&Expr>,
@@ -172,23 +187,39 @@ fn reorder_comma_joins(
         }
         conjuncts.push(expr);
     }
-    let owner_of = |expr: &Expr| -> Option<String> {
+    let all_tables: Vec<String> = std::iter::once(tables.first().cloned().unwrap_or_default())
+        .chain(joins.iter().map(|j| j.rhs_table.clone())).collect();
+    // Map each column name to its owning table (TPC-H names are unique
+    // across the join set); qualified owners are resolved first.
+    let table_of = |expr: &Expr| -> Option<String> {
         let Expr::Col(name) = expr else { return None };
-        sqlmod::column_ref::ColumnRef::parse(name).owner.map(str::to_owned)
+        let reference = sqlmod::column_ref::ColumnRef::parse(name);
+        if let Some(owner) = reference.owner {
+            if all_tables.iter().any(|t| t.eq_ignore_ascii_case(owner)) {
+                return Some(owner.to_string());
+            }
+        }
+        let mut found: Option<String> = None;
+        for table in &all_tables {
+            let Some(definition) = store.db.table(table) else { continue };
+            if definition.cols.iter().any(|c| reference.matches(&c.name)) {
+                if found.is_some() { return None; } // ambiguous name
+                found = Some(table.clone());
+            }
+        }
+        found
     };
     let mut edges: Vec<(String, String)> = Vec::new();
     for conjunct in &conjuncts {
         if let Expr::Bin { op, left, right } = conjunct {
             if op == "=" {
-                if let (Some(a), Some(b)) = (owner_of(left), owner_of(right)) {
+                if let (Some(a), Some(b)) = (table_of(left), table_of(right)) {
                     if !a.eq_ignore_ascii_case(&b) { edges.push((a, b)); }
                 }
             }
         }
     }
     if edges.is_empty() { return (tables.to_vec(), joins.to_vec()); }
-    let all_tables: Vec<String> = std::iter::once(tables.first().cloned().unwrap_or_default())
-        .chain(joins.iter().map(|j| j.rhs_table.clone())).collect();
     let degree = |name: &str| edges.iter().filter(|(a, b)| a.eq_ignore_ascii_case(name) || b.eq_ignore_ascii_case(name)).count();
     let mut order: Vec<String> = Vec::new();
     // Start from the most connected table; ties keep the original order.
@@ -229,7 +260,7 @@ fn build_projected_base(
     required: Option<&std::collections::HashSet<String>>,
     early: Option<&Expr>,
 ) -> Result<(Vec<Vec<Value>>, Vec<Column>, Vec<String>), String> {
-    let (tables, joins) = reorder_comma_joins(tables, joins, early);
+    let (tables, joins) = reorder_comma_joins(store, tables, joins, early);
     let primary = tables.first().cloned().unwrap_or_else(|| "DUAL".to_string());
     let (mut rows, mut col_defs, mut tabs): (Vec<Vec<Value>>, Vec<Column>, Vec<String>) =
         if primary.eq_ignore_ascii_case("DUAL") && joins.is_empty() {
@@ -344,6 +375,15 @@ fn build_projected_base(
         rows = next;
         col_defs = combined_defs;
         tabs = combined_tabs;
+        // Prune with the full WHERE as soon as every referenced table
+        // is joined (bind fails while any reference is still pending),
+        // instead of carrying unfiltered intermediates forward.
+        if let Some(w) = early {
+            let schema = sqlmod::RowCtx::new(&col_defs, &[], &tabs);
+            if let Some(test) = filter::Filter::bind(w, &schema, false) {
+                rows.retain(|row| test.matches(row));
+            }
+        }
     }
     Ok((rows, col_defs, tabs))
 }
