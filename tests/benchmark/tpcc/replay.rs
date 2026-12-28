@@ -1,7 +1,7 @@
 mod canonical;
 #[cfg(cost_probe)]
 mod costs;
-use oracle_rust::{
+use tenuma::{
     sql::{
         batch::{Batch, ReplyBuffers},
         exec_stmt,
@@ -64,7 +64,7 @@ fn main() {
     let parsed = match mode.as_str() {
         "text" | "export" => None,
         _ if workers.is_some() => {
-            Some(oracle_rust::sql::batch::parse_batch(&sql, workers.unwrap()).unwrap())
+            Some(tenuma::sql::batch::parse_batch(&sql, workers.unwrap()).unwrap())
         }
         "parsed" => Some(
             sql.iter()

@@ -1,5 +1,5 @@
 // Oracle DBMS server and local, single-session SQL entry point.
-use oracle_rust::{ha, net::Server, numa, sql::run_sql_with, store::Store};
+use tenuma::{ha, net::Server, numa, sql::run_sql_with, store::Store};
 use std::io::{self, BufRead};
 
 const USAGE: &str = "Usage: oracle [-srvr | --sql] [-l port] [--memory | -d dir] [--numa policy]

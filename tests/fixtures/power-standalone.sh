@@ -12,7 +12,7 @@ phase=$(sed 's/.*oracle_phase=\([a-z]*\).*/\1/' /proc/cmdline)
 mount -t ext4 -o commit=600 /dev/vda /disk
 root=/disk/db/local
 
-sql() { /oracle --sql --numa off -d "$root"; }
+sql() { /tenuma --sql --numa off -d "$root"; }
 
 expect_balance() {
     reply=$(echo 'select total from account' | sql)

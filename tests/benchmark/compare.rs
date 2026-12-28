@@ -70,7 +70,7 @@ fn build(dir: &Path, workload: &str, library: &str) {
     let mut source = fs::read_to_string(format!("src/bin/{workload}.rs")).unwrap();
     replace(
         &mut source,
-        "use oracle_rust::sql::run_sql_with;\nuse oracle_rust::store::Store;",
+        "use tenuma::sql::run_sql_with;\nuse tenuma::store::Store;",
         "include!(\"adapter.rs\");",
     );
     if workload == "tpch" {
@@ -102,7 +102,7 @@ fn build(dir: &Path, workload: &str, library: &str) {
         .args(["90", "rustc", "--edition=2021", "-O", "-Adead_code"])
         .arg(path)
         .args(["-L", "dependency=target/release/deps", "--extern"])
-        .arg(format!("oracle_rust={library}"))
+        .arg(format!("tenuma={library}"))
         .args(["-l", "dylib:+verbatim=libsqlite3.so.0", "-o"])
         .arg(dir.join(workload))
         .status()

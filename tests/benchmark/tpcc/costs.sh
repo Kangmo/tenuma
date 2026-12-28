@@ -14,7 +14,7 @@ for mode in plain meter; do
     if [[ $mode == meter ]]; then flags+=(--cfg count_alloc); fi
     timeout 90 rustc --edition=2021 -O --cfg cost_probe "${flags[@]}" "$src/replay.rs" \
         -o "$dir/$mode" -L dependency="$deps" --extern libc="${libs[0]}" \
-        --extern "oracle_rust=$PWD/target/release/liboracle_rust.rlib"
+        --extern "tenuma=$PWD/target/release/libtenuma.rlib"
 done
 
 # Count syscall entries once, ignoring resumed lines, markers and setup.

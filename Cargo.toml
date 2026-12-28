@@ -1,19 +1,19 @@
 [package]
-name = "oracle-rust"
+name = "tenuma"
 version = "0.1.0"
 edition = "2021"
 description = "Oracle DBMS server clone (23ai SQL surface) built from scratch in Rust"
 license = "MIT"
-repository = "https://github.com/larrykim/oracle-rust"
+repository = "https://github.com/Kangmo/tenuma"
 authors = ["Larry Kim <kangmo@example.com>"]
 readme = "README.md"
 
 [[bin]]
-name = "oracle"
+name = "tenuma"
 path = "src/main.rs"
 
 [lib]
-name = "oracle_rust"
+name = "tenuma"
 path = "src/lib.rs"
 
 [dependencies]

@@ -1,4 +1,4 @@
-// lib.rs — shared crate root for the oracle-rust server.
+// lib.rs — shared crate root for the tenuma server.
 pub mod auth;
 pub mod net;
 pub mod sql;

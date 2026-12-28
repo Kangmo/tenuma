@@ -1,4 +1,4 @@
-use oracle_rust::{sql::ast::Value, store::Store};
+use tenuma::{sql::ast::Value, store::Store};
 use std::fmt::Write;
 
 fn scaled(value: f64) -> String {

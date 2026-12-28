@@ -1,9 +1,9 @@
-use oracle_rust::sql::{
+use tenuma::sql::{
     batch::parse_batch,
     lexer::{Lexer, Tok},
     run_sql_with,
 };
-use oracle_rust::store::Store;
+use tenuma::store::Store;
 
 #[test]
 fn exponent_literals_preserve_value_and_plsql_range_tokens() {

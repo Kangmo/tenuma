@@ -7,10 +7,10 @@ mkdir -p work/resident
 dir=$(mktemp -d "$root/work/resident/tpcc.XXXXXXXX")
 echo "Trace directory $dir"
 export TMPDIR="$dir"
-lib=${LIB:-$root/target/release/liboracle_rust.rlib}
+lib=${LIB:-$root/target/release/libtenuma.rlib}
 build() {
     rustc --edition=2021 -O "$1" -o "$dir/$2" -L dependency="$root/target/release/deps" \
-        --extern "oracle_rust=$lib"
+        --extern "tenuma=$lib"
 }
 build "$src/export.rs" export
 "$dir/export" "$dir/driver.rs"

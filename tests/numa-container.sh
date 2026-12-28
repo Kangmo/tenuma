@@ -8,10 +8,10 @@ bb=/probe/busybox
 cd /state
 $bb mkfifo input results
 oracle() {
-    /probe/loader --library-path /probe/lib /probe/oracle --memory --sql --numa "$1"
+    /probe/loader --library-path /probe/lib /probe/tenuma --memory --sql --numa "$1"
 }
 # Keep the process live while inspecting its kernel page accounting.
-/probe/loader --library-path /probe/lib /probe/oracle --memory --sql --numa auto <input >results &
+/probe/loader --library-path /probe/lib /probe/tenuma --memory --sql --numa auto <input >results &
 pid=$!
 exec 3>input
 exec 4<results

@@ -14,11 +14,11 @@ extern "C" {
     fn sqlite3_close(db: *mut c_void) -> c_int;
     fn sqlite3_errmsg(db: *mut c_void) -> *const c_char;
 }
-// db is null only for the oracle-rust control. A successful open transfers
+// db is null only for the tenuma control. A successful open transfers
 // one connection to this owner and Drop closes it after synchronous queries.
 struct Store {
     db: *mut c_void,
-    original: oracle_rust::store::Store,
+    original: tenuma::store::Store,
     indexed: bool,
 }
 impl Store {
@@ -31,7 +31,7 @@ impl Store {
         }
         Self {
             db,
-            original: oracle_rust::store::Store::memory(),
+            original: tenuma::store::Store::memory(),
             indexed: mode == "indexed",
         }
     }
@@ -103,7 +103,7 @@ fn add_secondary_indexes(store: &mut Store) {
 
 fn run_sql_with(sql: &str, store: &mut Store) -> String {
     if store.db.is_null() {
-        return oracle_rust::sql::run_sql_with(sql, &mut store.original);
+        return tenuma::sql::run_sql_with(sql, &mut store.original);
     }
     let translated = CString::new(
         sql.replace("DATE '", "'")

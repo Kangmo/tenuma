@@ -7,10 +7,10 @@ dir=$(mktemp -d "$PWD/work/resident/docker-numa.XXXXXX")
 mkdir "$dir/sync" "$dir/probe" "$dir/probe/lib"
 cp tests/numa-container.sh "$dir/probe/check"
 cp /bin/busybox "$dir/probe/busybox"
-cp target/release/oracle "$dir/probe/oracle"
+cp target/release/tenuma "$dir/probe/tenuma"
 cp -L /lib64/ld-linux-x86-64.so.2 "$dir/probe/loader"
 # Only stage the application's linked libraries. The base image supplies no code.
-/lib64/ld-linux-x86-64.so.2 --list target/release/oracle >"$dir/libraries"
+/lib64/ld-linux-x86-64.so.2 --list target/release/tenuma >"$dir/libraries"
 for library in $(awk '/=> \// {print $3}' "$dir/libraries"); do
     cp -L "$library" "$dir/probe/lib/"
 done

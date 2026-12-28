@@ -19,9 +19,9 @@ else
 fi
 # A leftover test barrier is outside the published state.
 if test -p "$root/CURRENT.next"; then rm "$root/CURRENT.next"; fi
-/oracle --ha "$root" --member 0 >/server.log 2>&1 &
+/tenuma --ha "$root" --member 0 >/server.log 2>&1 &
 server=$!
-sql() { timeout 12 /oracle --connect "$root"; }
+sql() { timeout 12 /tenuma --connect "$root"; }
 status() { echo STATUS | sql; }
 for attempt in $(seq 1 160); do
     kill -0 "$server"
@@ -93,7 +93,7 @@ SQL
         grep -qx Commit /setup
         check 2 100 200 1
         mkfifo /input
-        /oracle --connect "$root" </input >/private &
+        /tenuma --connect "$root" </input >/private &
         client=$!
         exec 3>/input
         printf '%s\n' begin 'update accounts set balance=0 where id=1' \

@@ -1,6 +1,6 @@
 // This integration binary runs one test so allocator counts cannot include
 // another query running in parallel. Count allocations, never elapsed time.
-use oracle_rust::{sql::run_sql_with, store::Store};
+use tenuma::{sql::run_sql_with, store::Store};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 

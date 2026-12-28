@@ -1,4 +1,4 @@
-// tpch.rs — TPC-H style benchmark harness for the oracle-rust teaching clone.
+// tpch.rs — TPC-H style benchmark harness for the tenuma teaching clone.
 //
 // Author: Larry Kim
 //
@@ -15,8 +15,8 @@
 // existing row on every insert. Every adaptation is recorded in
 // work/tpch/results.md together with any exact engine errors.
 
-use oracle_rust::sql::run_sql_with;
-use oracle_rust::store::Store;
+use tenuma::sql::run_sql_with;
+use tenuma::store::Store;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -532,12 +532,12 @@ fn engine_commit() -> String {
 }
 
 fn main() {
-    println!("TPC-H harness for oracle-rust (author: Larry Kim)");
+    println!("TPC-H harness for tenuma (author: Larry Kim)");
     let commit = engine_commit();
     println!("Engine commit: {}", commit);
 
     let policy = std::env::var("ORACLE_NUMA").unwrap_or_else(|_| "auto".into());
-    let placement = oracle_rust::numa::configure(&policy).expect("NUMA placement failed");
+    let placement = tenuma::numa::configure(&policy).expect("NUMA placement failed");
     println!("Volatile in-memory store, NUMA {placement}");
     let mut store = Store::memory();
     let mut failures: Vec<FailureRecord> = Vec::new();

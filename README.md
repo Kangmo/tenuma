@@ -1,4 +1,4 @@
-# Oracle Rust Clone
+# tenuma
 
 See the [engineering history, performance results and next steps](oracle-rust-engineering-history.md).
 
@@ -6,7 +6,7 @@ Rust SQL and PL/SQL engine with a volatile local session, optional standalone JS
 
 ```sh
 cargo build --release
-./target/release/oracle --sql <<'SQL'
+./target/release/tenuma --sql <<'SQL'
 CREATE TABLE items (id NUMBER PRIMARY KEY, label VARCHAR2(20))
 INSERT INTO items VALUES (1, 'alpha'), (2, 'beta')
 SELECT * FROM items ORDER BY id
@@ -78,8 +78,8 @@ source positions until the scan succeeds. Empty scans return on entry.
 To inspect generated-code returns, enable tracing when starting a new process.
 
 ```sh
-ORACLE_SQL_TRACE=1 ORACLE_PLSQL_TRACE=1 ./target/release/oracle --sql --memory < tests/fixtures/native-expr.sql
-ORACLE_SQL_TRACE=1 ./target/release/oracle --sql --memory < tests/fixtures/mutations.sql
+ORACLE_SQL_TRACE=1 ORACLE_PLSQL_TRACE=1 ./target/release/tenuma --sql --memory < tests/fixtures/native-expr.sql
+ORACLE_SQL_TRACE=1 ./target/release/tenuma --sql --memory < tests/fixtures/mutations.sql
 ```
 
 Trace lines go to stderr after native calls return. Leave tracing off for timings.
@@ -92,14 +92,14 @@ Use a private directory on a persistent Linux filesystem shared by both members 
 
 ```sh
 mkdir -m 700 work/cluster
-target/release/oracle --ha work/cluster --member 0 --numa node:0
-target/release/oracle --ha work/cluster --member 1 --numa node:1
+target/release/tenuma --ha work/cluster --member 0 --numa node:0
+target/release/tenuma --ha work/cluster --member 1 --numa node:1
 ```
 
 Use another terminal for each client. The same Unix socket follows the primary.
 
 ```sh
-target/release/oracle --connect work/cluster <<'SQL'
+target/release/tenuma --connect work/cluster <<'SQL'
 STATUS
 CREATE TABLE accounts (id INT PRIMARY KEY, balance INT CHECK (balance >= 0))
 INSERT INTO accounts VALUES (1,100),(2,100)
@@ -137,8 +137,8 @@ the largest of these on the stream. Size the slot for the expected
 reply distribution and number of concurrent clients.
 
 ```sh
-target/release/oracle --connect work/cluster --shared-replies
-target/release/oracle --connect work/cluster --shared-replies --batch-workers 4 < workload.sql
+target/release/tenuma --connect work/cluster --shared-replies
+target/release/tenuma --connect work/cluster --shared-replies --batch-workers 4 < workload.sql
 ```
 
 The option requires a successful handshake before submitting SQL. A
@@ -183,7 +183,7 @@ incomplete response as a disconnect. Never retry a write blindly.
 
 ### Borrow replies in a Rust application
 
-Use `oracle_rust::ha::SharedClient` to read the returned bytes inside
+Use `tenuma::ha::SharedClient` to read the returned bytes inside
 a callback. The connection negotiates the same slot as the CLI. Only
 connect to a trusted server in a private directory. The constructor is
 unsafe because the original publisher retains a writable mapping. It
@@ -191,7 +191,7 @@ must leave a published reply unchanged until the client acknowledges it,
 including after a timeout or disconnect.
 
 ```rust
-use oracle_rust::ha::{SharedClient, SharedReply};
+use tenuma::ha::{SharedClient, SharedReply};
 use std::{io, path::Path, time::Duration};
 
 /// # Safety
@@ -294,9 +294,9 @@ with reliable Linux file locks, sync and atomic no-replace rename. The parent
 directory must exist. Choose fresh destination names outside the source.
 
 ```sh
-target/release/oracle --backup work/cluster --to work/backup-001
-target/release/oracle --restore work/backup-001 --to work/recovered
-target/release/oracle --ha work/recovered --member 0
+target/release/tenuma --backup work/cluster --to work/backup-001
+target/release/tenuma --restore work/backup-001 --to work/recovered
+target/release/tenuma --ha work/recovered --member 0
 ```
 
 The source can stay online. Snapshot acquisition waits up to 15 seconds for
@@ -329,7 +329,7 @@ For eligible numeric equality predicates on tables with at least 64 rows, each s
 
 ## Embedding and verification
 
-Call `oracle_rust::numa::configure("auto")?` before building a `Store::memory()` and pass it to `sql::run_sql_with`. For explicit transactions use `Store::begin`, `commit` and `rollback`. Snapshots share tables and copy a touched table on its first write. `sql::run_sql` uses a thread-local memory session. `Store::new(path)` plus `load()` retains the file-backed API. Call `root()` for the store path. `save()` requires no active standalone transaction. The public table vector now contains Arc handles. Use `Db::table_mut` for copy-on-write access.
+Call `tenuma::numa::configure("auto")?` before building a `Store::memory()` and pass it to `sql::run_sql_with`. For explicit transactions use `Store::begin`, `commit` and `rollback`. Snapshots share tables and copy a touched table on its first write. `sql::run_sql` uses a thread-local memory session. `Store::new(path)` plus `load()` retains the file-backed API. Call `root()` for the store path. `save()` requires no active standalone transaction. The public table vector now contains Arc handles. Use `Db::table_mut` for copy-on-write access.
 
 ```sh
 cargo test --release
@@ -346,7 +346,7 @@ These adapted, single-threaded teaching workloads write reports under `work/tpch
 Give each independent database exactly one memory node and CPUs from that same node. The test runs from the project root on x86-64 Linux with glibc, static BusyBox at `/bin/busybox`, Docker and a local image without declared volumes. It uses the release binary, host loader and linked libraries from a read-only mount. No image pull or new host service is required.
 
 ```sh
-cargo build --release --bin oracle
+cargo build --release --bin tenuma
 # Example topology with CPU 0 on node 0 and CPU 1 on node 1
 IMAGE=busybox:local sh tests/docker-numa.sh 0:0 1:1
 # Single-node example with logical CPUs 1 and 65
@@ -415,7 +415,7 @@ built in. The test uses `wait_for_partner` to identify a blocked FIFO
 open. It was exercised with Ubuntu 7.0.0-56-generic.
 
 ```sh
-cargo build --release --locked --bin oracle
+cargo build --release --locked --bin tenuma
 KERNEL=work/resident/kernel bash tests/power-loss.sh
 ```
 
@@ -433,8 +433,8 @@ so the test cannot verify physical drive power-loss behavior.
 ## Parallel SQL batches
 
 For a closed list of SQL strings, parse them with
-`oracle_rust::sql::batch::parse_batch(&sql, workers)`. Then call
-`oracle_rust::sql::batch::Batch::prepare(&mut store, &statements, workers)`
+`tenuma::sql::batch::parse_batch(&sql, workers)`. Then call
+`tenuma::sql::batch::Batch::prepare(&mut store, &statements, workers)`
 and then `execute()`. Use 1 to 64 workers on a resident store. The plan
 splits table-local reads, inserts and updates across scoped workers and
 returns replies in statement order. A failed worker rolls back the whole
@@ -528,12 +528,12 @@ to a single client invocation. Create the tables first using the regular
 client. This example uses two independent tables in a fresh HA database.
 
 ```sh
-target/release/oracle --connect work/cluster <<'SQL'
+target/release/tenuma --connect work/cluster <<'SQL'
 CREATE TABLE balances (id NUMBER PRIMARY KEY, balance NUMBER)
 INSERT INTO balances VALUES(1,100)
 CREATE TABLE audit_events (id NUMBER PRIMARY KEY, amount NUMBER)
 SQL
-target/release/oracle --connect work/cluster --batch-workers 2 <<'SQL'
+target/release/tenuma --connect work/cluster --batch-workers 2 <<'SQL'
 UPDATE balances SET balance=balance+10 WHERE id=1
 INSERT INTO audit_events VALUES(1,10)
 SELECT balance FROM balances WHERE id=1

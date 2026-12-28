@@ -1,4 +1,4 @@
-use oracle_rust::{net::Server, sql::run_sql_with, store::Store};
+use tenuma::{net::Server, sql::run_sql_with, store::Store};
 
 #[test]
 fn typed_snapshots_share_untouched_tables_and_preserve_constraints() {
@@ -39,12 +39,12 @@ fn memory_server_seeds_users_without_a_directory() {
     let server = Server::memory(0);
     let store = server.store.lock().unwrap();
     assert!(store.root().is_none());
-    assert!(oracle_rust::auth::check(&store, "SCOTT", "TIGER").is_ok());
+    assert!(tenuma::auth::check(&store, "SCOTT", "TIGER").is_ok());
 }
 
 #[test]
 fn convenience_sql_is_local_to_each_thread() {
-    use oracle_rust::sql::run_sql;
+    use tenuma::sql::run_sql;
     run_sql("CREATE TABLE private_table (n NUMBER)");
     assert!(run_sql("SELECT * FROM private_table").contains("0 rows selected"));
     let fresh = std::thread::spawn(|| run_sql("SELECT * FROM private_table"))

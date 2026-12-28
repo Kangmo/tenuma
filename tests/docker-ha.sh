@@ -27,7 +27,7 @@ launch() {
         --cpuset-mems "${2%%:*}" --cpuset-cpus "${2#*:}" \
         --mount "type=bind,src=$dir/probe,dst=/probe,readonly" \
         --mount "type=bind,src=$cluster,dst=/cluster" \
-        --entrypoint /probe/loader "$IMAGE" --library-path /probe/lib /probe/oracle \
+        --entrypoint /probe/loader "$IMAGE" --library-path /probe/lib /probe/tenuma \
         --ha /cluster --member "$1" --numa auto
 }
 verify_masks() {
@@ -37,7 +37,7 @@ verify_masks() {
     test "$(awk '/^Cpus_allowed_list:/ {print $2}' "/proc/$pid/status")" = "${2#*:}"
 }
 sql() {
-    timeout 6 target/release/oracle --connect "$cluster"
+    timeout 6 target/release/tenuma --connect "$cluster"
 }
 primary() {
     for attempt in $(seq 1 80); do
@@ -73,7 +73,7 @@ kill_member() {
 }
 # Verify both sides of one multi-worker publication on every successor.
 batch() {
-    timeout 12 target/release/oracle --connect "$cluster" --batch-workers 2
+    timeout 12 target/release/tenuma --connect "$cluster" --batch-workers 2
 }
 verify_batch() {
     actual=$(printf '%s\n' 'select v from batch_a where id=1' 'select v from batch_b where id=1' \
@@ -135,7 +135,7 @@ SQL
     # Keep stdin open until the server dies. Closing earlier would test
     # normal disconnect rollback instead of process crash recovery.
     mkfifo "$dir/input"
-    timeout 90 target/release/oracle --connect "$cluster" <"$dir/input" >"$dir/replies" &
+    timeout 90 target/release/tenuma --connect "$cluster" <"$dir/input" >"$dir/replies" &
     client=$!
     exec 3>"$dir/input"
     printf '%s\n' 'begin' 'update accounts set balance=0 where id=1' \
@@ -192,7 +192,7 @@ SQL
 caught_up "$second" 1
 # Hold a real session open while a second client checks isolation.
 mkfifo "$dir/input"
-timeout 90 target/release/oracle --connect "$cluster" <"$dir/input" >"$dir/replies" &
+timeout 90 target/release/tenuma --connect "$cluster" <"$dir/input" >"$dir/replies" &
 client=$!
 exec 3>"$dir/input"
 printf 'begin\ninsert into t values(99)\n' >&3

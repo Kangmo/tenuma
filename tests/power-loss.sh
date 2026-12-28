@@ -21,9 +21,9 @@ echo "Power test evidence in $dir"
 root=$dir/root
 mkdir -p "$root"/{bin,dev,proc,sys,disk}
 cp /bin/busybox "$root/bin/"
-cp target/release/oracle "$root/oracle"
+cp target/release/tenuma "$root/tenuma"
 loader=/lib64/ld-linux-x86-64.so.2
-"$loader" --list "$root/oracle" >"$dir/libraries"
+"$loader" --list "$root/tenuma" >"$dir/libraries"
 cp -L --parents "$loader" "$root"
 while read -r library; do
     cp -L --parents "$library" "$root"

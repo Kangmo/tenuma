@@ -1,5 +1,5 @@
 use super::Sample;
-use oracle_rust::{
+use tenuma::{
     mlir::{format_result, select_rows},
     sql::{
         ast::{Statement, Value},

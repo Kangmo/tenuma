@@ -2,7 +2,7 @@
 # Compare the real Unix-socket endpoint with a verified text replay, then
 # SIGKILL only the disposable primary started below and compare every row.
 set -euo pipefail
-oracle=$PWD/target/release/oracle
+oracle=$PWD/target/release/tenuma
 check_shared=false
 if [[ $# == 2 && $2 == --check-shared ]]; then
     check_shared=true

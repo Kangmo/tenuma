@@ -1,7 +1,7 @@
 //! Scratch-row CPU probe. Run in a verified trace directory containing
 //! load.sql. Each layout borrows the same STOCK values and keeps one row
 //! live. Time reset separately from reset, fill and consume combined.
-use oracle_rust::{
+use tenuma::{
     sql::{ast::Value, run_sql_with},
     store::Store,
 };

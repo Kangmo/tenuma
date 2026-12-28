@@ -65,7 +65,7 @@ impl SharedClient {
     /// escape the callback when they depend on the reply.
     ///
     /// ```compile_fail
-    /// # use oracle_rust::ha::SharedClient;
+    /// # use tenuma::ha::SharedClient;
     /// fn escape(client: &mut SharedClient) -> &[u8] {
     ///     client.query("status", |reply| reply.bytes()).unwrap()
     /// }

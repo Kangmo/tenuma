@@ -1,4 +1,4 @@
-use oracle_rust::{sql::run_sql_with, store::Store};
+use tenuma::{sql::run_sql_with, store::Store};
 
 fn fixture() -> Store {
     let mut db = Store::memory();

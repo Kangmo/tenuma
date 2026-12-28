@@ -130,7 +130,7 @@ insert into c values(2,3)
     assert_eq!(created.matches("1 row inserted").count(), 2, "{created}");
     let path = dir.0.join("db.json");
     let saved = fs::read_to_string(&path).unwrap();
-    let mut store = oracle_rust::store::Store::new(&dir.0);
+    let mut store = tenuma::store::Store::new(&dir.0);
     store.load().unwrap();
     let before = store.db.table("c").unwrap() as *const _;
     for (field, bad) in [

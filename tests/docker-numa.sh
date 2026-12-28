@@ -1,6 +1,6 @@
 #!/bin/sh
 # Usage: IMAGE=<local image> sh tests/docker-numa.sh NODE:CPULIST [...]
-# Run at the repository root after cargo build --release --bin oracle.
+# Run at the repository root after cargo build --release --bin tenuma.
 set -eu
 . tests/docker-setup.sh
 pids=''

@@ -1,4 +1,4 @@
-use oracle_rust::{
+use tenuma::{
     sql::{
         ast::Statement,
         batch::{Batch, ReplyBuffers},
@@ -138,7 +138,7 @@ fn batch_keeps_untouched_rows_and_undoes_writes_across_workers() {
 
 #[test]
 fn parallel_front_end_preserves_input_order_and_rejects_invalid_limits() {
-    use oracle_rust::sql::batch::parse_batch;
+    use tenuma::sql::batch::parse_batch;
     let statements: Vec<_> = (0..131)
         .map(|i| format!("insert into a values({}, {})", i + 2, i * 2))
         .collect();
@@ -396,7 +396,7 @@ b'),(25,20,'end')";
 
 #[test]
 fn prepared_updates_keep_unassigned_storage_and_undo_mixed_writes() {
-    use oracle_rust::sql::ast::Value;
+    use tenuma::sql::ast::Value;
     let mut store = database();
     let ddl = "create table t(id int primary key, grp int, v int not null, label varchar2(24))";
     assert!(run_sql_with(ddl, &mut store).contains("created"));
@@ -466,7 +466,7 @@ fn prepared_updates_keep_unassigned_storage_and_undo_mixed_writes() {
 
 #[test]
 fn malformed_update_target_cannot_publish_an_earlier_cell() {
-    use oracle_rust::sql::ast::Value;
+    use tenuma::sql::ast::Value;
     let mut store = Store::memory();
     run_sql_with("create table t(id int, qty int)", &mut store);
     let table = store.db.table_mut("t").unwrap();
@@ -483,7 +483,7 @@ fn malformed_update_target_cannot_publish_an_earlier_cell() {
 
 #[test]
 fn signed_values_are_fully_prepared_without_writes_or_precision_loss() {
-    use oracle_rust::sql::ast::Value;
+    use tenuma::sql::ast::Value;
     let sql = [
         "insert into a(v,id) values(-2,-1),(+5,+2),(-0.0,3),(-1.25e+2,4),(-9007199254740993,5)",
         "insert into b values(-7,+3.5)",
@@ -792,7 +792,7 @@ fn prepared_set_ranges_follow_each_workers_table_order() {
 
 #[test]
 fn prepared_indexes_follow_writes_across_groups_and_snapshot_rollback() {
-    use oracle_rust::sql::ast::Value;
+    use tenuma::sql::ast::Value;
     let mut initial = Store::memory();
     for (name, base) in [("a", 0), ("b", 500)] {
         let ddl = format!("create table {name}(id int primary key, grp int, v int)");
@@ -854,7 +854,7 @@ fn prepared_indexes_follow_writes_across_groups_and_snapshot_rollback() {
 
 #[test]
 fn singleton_updates_reuse_storage_and_recheck_keys_after_growth() {
-    use oracle_rust::sql::ast::Value;
+    use tenuma::sql::ast::Value;
     let mut store = database();
     let ddl = "create table w(id int primary key, city varchar2(20), total int not null)";
     assert!(run_sql_with(ddl, &mut store).contains("created"));

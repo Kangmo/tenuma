@@ -1,4 +1,4 @@
-# oracle-rust project rules (project AGENTS.md)
+# tenuma project rules (project AGENTS.md)
 
 Standing Larry rules in force for this folder:
 
@@ -21,8 +21,10 @@ Standing Larry rules in force for this folder:
 10. Every source change gets a mental-trace review (all callers/callees) logged in
     `oracle-rust-review.md`; unresolved issues go in `oracle-rust-issues.md` with reproduce/root cause/
     solution/resolved fields. In the parent template, `<subject>` / `ooo` means
-    the actual project subject — `oracle-rust` here (the directory and Cargo
-    package name). Never use the literal words `subject` or `ooo` as a filename
+    the actual project subject — `tenuma` here (the Cargo package name).
+    The existing `oracle-rust-*.md` files are the historical ledger and keep
+    their original filenames; new docs use the `tenuma` subject prefix.
+    Never use the literal words `subject` or `ooo` as a filename
     prefix; sibling projects do the same (e.g. `rust-gen-req.md`,
     `pdf-to-voice-plan.md`).
 11. Author of record: Larry Kim (`github.com/_kangmo`). Language of record: English.

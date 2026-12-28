@@ -1,4 +1,4 @@
-use oracle_rust::{
+use tenuma::{
     mlir::select_rows,
     sql::{batch::parse_batch, run_sql_with},
     store::Store,
@@ -202,7 +202,7 @@ fn hidden_order_constant_keys_tie_and_numeric_quotes_stay_names() {
 
 #[test]
 fn hidden_order_legacy_row_helper_preserves_multikey_priority() {
-    use oracle_rust::sql::{ast::Value::Int, sort_and_limit_rows};
+    use tenuma::sql::{ast::Value::Int, sort_and_limit_rows};
     let mut rows = vec![
         vec![Int(2), Int(8)],
         vec![Int(1), Int(3)],

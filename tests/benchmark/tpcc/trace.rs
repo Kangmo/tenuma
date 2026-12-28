@@ -1,5 +1,5 @@
 use super::canonical;
-use oracle_rust::store::Store;
+use tenuma::store::Store;
 use std::{cell::RefCell, fs};
 
 #[derive(Default)]

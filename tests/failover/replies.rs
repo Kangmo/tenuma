@@ -303,7 +303,7 @@ fn pending_mapped_reply_does_not_decide_commit_or_rollback() {
 
 #[test]
 fn borrowed_shared_replies_survive_switching_paths_and_server_exit() {
-    use oracle_rust::ha::{SharedClient, SharedReply};
+    use tenuma::ha::{SharedClient, SharedReply};
     const CAPACITY: usize = 128 * 1024;
     let dir = Cluster::new("shared-client");
     let (writer, mut control, _) = message_fixture(&dir, CAPACITY, 48);
@@ -376,7 +376,7 @@ fn borrowed_shared_replies_survive_switching_paths_and_server_exit() {
 #[test]
 #[ignore = "timing comparison on a dedicated machine"]
 fn compare_shared_client_with_reused_socket_buffer() {
-    use oracle_rust::ha::{SharedClient, SharedReply};
+    use tenuma::ha::{SharedClient, SharedReply};
 
     const SLOT: usize = 2 * 1024 * 1024;
     let dir = Cluster::new("shared-client-timing");

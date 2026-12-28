@@ -1,5 +1,5 @@
 //! Integers in a shared binary64 candidate bucket must remain distinct.
-use oracle_rust::{
+use tenuma::{
     sql::{
         ast::Value,
         batch::{parse_batch, Batch},

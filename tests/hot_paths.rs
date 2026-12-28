@@ -1,4 +1,4 @@
-use oracle_rust::{sql::run_sql_with, store::Store};
+use tenuma::{sql::run_sql_with, store::Store};
 
 fn fixture() -> Store {
     let mut db = Store::memory();
@@ -88,7 +88,7 @@ fn one_prepared_predicate_handles_numeric_null_and_text_rows() {
 
 #[test]
 fn indexed_candidates_survive_writes_and_never_escape_their_snapshot() {
-    use oracle_rust::sql::ast::Value;
+    use tenuma::sql::ast::Value;
     let mut db = Store::memory();
     run_sql_with("create table t(id int, v int)", &mut db);
     let rows = (0..300)

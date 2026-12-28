@@ -230,7 +230,7 @@ select k,v from dest order by k
 
 #[test]
 fn merge_keeps_quoted_dots_in_destination_names() {
-    use oracle_rust::{sql::run_sql_with, store::Store};
+    use tenuma::{sql::run_sql_with, store::Store};
 
     let mut store = Store::memory();
     for statement in [
@@ -324,11 +324,11 @@ select dest."cost.v", prices."cost.v" from dest join prices using(k)
 
 #[test]
 fn quoted_keys_and_payloads_bind_in_prepared_native_queries() {
-    use oracle_rust::sql::{
+    use tenuma::sql::{
         batch::{parse_batch, Batch},
         run_sql_with,
     };
-    use oracle_rust::store::Store;
+    use tenuma::store::Store;
     let mut store = Store::memory();
     for sql in [
         r#"create table dest(k int primary key,"cost.v" int,v int)"#,
