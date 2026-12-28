@@ -144,11 +144,92 @@ fn extract_cross_equality(
     None
 }
 
+/// Reorder pure comma joins (all `CROSS`, no ON/USING) so each step
+/// attaches a table that has a WHERE equality against an already
+/// joined table, starting from the most connected table. Without
+/// this, Q2's `part, supplier` first join materializes 2 billion
+/// pairs before any equality is applied. Only the iteration order
+/// changes; the full WHERE still runs afterwards.
+fn reorder_comma_joins(
+    tables: &[String],
+    joins: &[JoinSpec],
+    where_expr: Option<&Expr>,
+) -> (Vec<String>, Vec<JoinSpec>) {
+    let comma_only = !joins.is_empty()
+        && joins.iter().all(|j| j.kind == "CROSS" && j.on_expr.is_none() && j.lhs_col.is_empty() && j.rhs_col.is_empty());
+    let Some(where_expr) = where_expr.filter(|_| comma_only) else {
+        return (tables.to_vec(), joins.to_vec());
+    };
+    let mut conjuncts = Vec::new();
+    let mut stack = vec![where_expr];
+    while let Some(expr) = stack.pop() {
+        if let Expr::Bin { op, left, right } = expr {
+            if op == "and" {
+                stack.push(left);
+                stack.push(right);
+                continue;
+            }
+        }
+        conjuncts.push(expr);
+    }
+    let owner_of = |expr: &Expr| -> Option<String> {
+        let Expr::Col(name) = expr else { return None };
+        sqlmod::column_ref::ColumnRef::parse(name).owner.map(str::to_owned)
+    };
+    let mut edges: Vec<(String, String)> = Vec::new();
+    for conjunct in &conjuncts {
+        if let Expr::Bin { op, left, right } = conjunct {
+            if op == "=" {
+                if let (Some(a), Some(b)) = (owner_of(left), owner_of(right)) {
+                    if !a.eq_ignore_ascii_case(&b) { edges.push((a, b)); }
+                }
+            }
+        }
+    }
+    if edges.is_empty() { return (tables.to_vec(), joins.to_vec()); }
+    let all_tables: Vec<String> = std::iter::once(tables.first().cloned().unwrap_or_default())
+        .chain(joins.iter().map(|j| j.rhs_table.clone())).collect();
+    let degree = |name: &str| edges.iter().filter(|(a, b)| a.eq_ignore_ascii_case(name) || b.eq_ignore_ascii_case(name)).count();
+    let mut order: Vec<String> = Vec::new();
+    // Start from the most connected table; ties keep the original order.
+    let mut best = (0usize, 0usize);
+    for (index, name) in all_tables.iter().enumerate() {
+        if degree(name) > best.0 { best = (degree(name), index); }
+    }
+    order.push(all_tables[best.1].clone());
+    while order.len() < all_tables.len() {
+        let next = all_tables.iter().find(|candidate| {
+            !order.iter().any(|chosen| chosen.eq_ignore_ascii_case(candidate))
+                && edges.iter().any(|(a, b)| {
+                    (a.eq_ignore_ascii_case(candidate) && order.iter().any(|c| b.eq_ignore_ascii_case(c)))
+                        || (b.eq_ignore_ascii_case(candidate) && order.iter().any(|c| a.eq_ignore_ascii_case(c)))
+                })
+        }).cloned().or_else(|| all_tables.iter().find(|candidate| {
+            !order.iter().any(|chosen| chosen.eq_ignore_ascii_case(candidate))
+        }).cloned());
+        let Some(next) = next else { break };
+        order.push(next);
+    }
+    // Comma joins carry no predicate, so rebuild one spec per
+    // non-primary table in the new order (the original specs belong
+    // to the original primary).
+    let ordered_joins: Vec<JoinSpec> = order.iter().skip(1).map(|name| JoinSpec {
+        kind: "CROSS".into(),
+        lhs_table: String::new(),
+        lhs_col: String::new(),
+        rhs_table: name.clone(),
+        rhs_col: String::new(),
+        on_expr: None,
+    }).collect();
+    (order, ordered_joins)
+}
+
 fn build_projected_base(
     store: &Store, tables: &[String], joins: &[JoinSpec],
     required: Option<&std::collections::HashSet<String>>,
     early: Option<&Expr>,
 ) -> Result<(Vec<Vec<Value>>, Vec<Column>, Vec<String>), String> {
+    let (tables, joins) = reorder_comma_joins(tables, joins, early);
     let primary = tables.first().cloned().unwrap_or_else(|| "DUAL".to_string());
     let (mut rows, mut col_defs, mut tabs): (Vec<Vec<Value>>, Vec<Column>, Vec<String>) =
         if primary.eq_ignore_ascii_case("DUAL") && joins.is_empty() {
@@ -381,6 +462,30 @@ fn resolve_subqueries(expr: &Expr, store: &mut Store) -> Result<Expr, String> {
         }),
         Expr::IsNull { expr, negated } => Ok(Expr::IsNull { expr: Box::new(resolve_subqueries(expr, store)?), negated: *negated }),
         other => Ok(other.clone()),
+    }
+}
+
+/// True when an expression mentions the ROWNUM pseudo-column, whose
+/// value depends on scan position (so it must not be pushed early).
+fn contains_rownum(expr: &Expr) -> bool {
+    match expr {
+        Expr::Col(name) => name.eq_ignore_ascii_case("ROWNUM"),
+        Expr::Bin { left, right, .. } => contains_rownum(left) || contains_rownum(right),
+        Expr::Un { inner, .. } => contains_rownum(inner),
+        Expr::Call { args, .. } => args.iter().any(contains_rownum),
+        Expr::Case { base, whens, else_ } => base.as_ref().is_some_and(|b| contains_rownum(b))
+            || whens.iter().any(|(w, r)| contains_rownum(w) || contains_rownum(r))
+            || else_.as_ref().is_some_and(|e| contains_rownum(e)),
+        Expr::Cast { expr, .. } => contains_rownum(expr),
+        Expr::In { expr, list, .. } => contains_rownum(expr) || list.iter().any(contains_rownum),
+        Expr::Like { expr, pattern, escape, .. } => contains_rownum(expr) || contains_rownum(pattern)
+            || escape.as_ref().is_some_and(|e| contains_rownum(e)),
+        Expr::Between { expr, lo, hi, .. } => contains_rownum(expr) || contains_rownum(lo) || contains_rownum(hi),
+        Expr::IsNull { expr, .. } => contains_rownum(expr),
+        Expr::DistinctFrom { left, right, .. } => contains_rownum(left) || contains_rownum(right),
+        Expr::QuantifiedValues { left, .. } => contains_rownum(left),
+        Expr::Quantified { left, .. } => contains_rownum(left),
+        _ => false,
     }
 }
 
@@ -851,7 +956,7 @@ fn general_rows(
                     } else { None };
                     let early = where_expr.as_ref().filter(|_| sample.is_none()
                         && joins.iter().all(|join| join.kind == "INNER" || join.kind == "CROSS")
-                        && required.as_ref().is_some_and(|names| !names.contains("ROWNUM")));
+                        && !where_expr.as_ref().is_some_and(|w| contains_rownum(w)));
                     build_projected_base(store, tables, joins, required.as_ref(), early)?
                 };
                 if let Some((percent, seed)) = sample {

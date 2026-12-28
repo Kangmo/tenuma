@@ -3058,4 +3058,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    #[test]
+    fn tpch_comma_join_reorders_to_connected_tables() {
+        // The first-listed tables have no equality between them; the
+        // join must attach each table through the linking table (c)
+        // instead of materializing the a x b Cartesian product.
+        let root = "work/test-tpch-join-reorder";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        for ddl in [
+            "CREATE TABLE a (id INT, v INT)",
+            "CREATE TABLE b (id INT, w INT)",
+            "CREATE TABLE c (aid INT, bid INT)",
+        ] { crate::sql::run_sql_with(ddl, &mut st); }
+        for row in [
+            "INSERT INTO a VALUES (1, 10)",
+            "INSERT INTO a VALUES (2, 20)",
+            "INSERT INTO b VALUES (1, 100)",
+            "INSERT INTO b VALUES (2, 200)",
+            "INSERT INTO c VALUES (1, 2)",
+            "INSERT INTO c VALUES (2, 1)",
+        ] { crate::sql::run_sql_with(row, &mut st); }
+        let out = crate::sql::run_sql_with(
+            "SELECT a.v, b.w FROM a, b, c WHERE a.id = c.aid AND b.id = c.bid ORDER BY a.v", &mut st);
+        assert!(out.contains("10") && out.contains("200") && out.contains("20") && out.contains("100"), "reordered join: {}", out);
+        let out = crate::sql::run_sql_with(
+            "SELECT COUNT(*) FROM a, b, c WHERE a.id = c.aid AND b.id = c.bid", &mut st);
+        assert!(out.contains("2"), "reordered join count: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
 }
