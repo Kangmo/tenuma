@@ -722,12 +722,12 @@ fn decorrelate_scalar_aggregate(
     if DECORRELATED_GROUPS.with(|cache| cache.borrow().contains_key(&cache_key)) {
         let wanted: Vec<Value> = keys.iter().map(|(_, outer_expr)| sqlmod::eval(outer_expr, outer)).collect();
         if wanted.iter().any(Value::is_null) { return Ok(Some(Value::Null)); }
-        let groups = DECORRELATED_GROUPS.with(|cache| cache.borrow().get(&cache_key).cloned());
-        let value = groups.and_then(|groups| {
-            groups.into_iter().find(|(key, _)| {
-                key.len() == wanted.len()
-                    && key.iter().zip(&wanted).all(|(a, b)| sqlmod::cmp_val(a, b).is_eq())
-            }).map(|(_, agg)| agg)
+        let value = DECORRELATED_GROUPS.with(|cache| {
+            let cache = cache.borrow();
+            let Some(groups) = cache.get(&cache_key) else { return None };
+            groups.binary_search_by(|(key, _)| {
+                key.iter().zip(&wanted).map(|(a, b)| sqlmod::cmp_val(a, b)).find(|o| *o != std::cmp::Ordering::Equal).unwrap_or(std::cmp::Ordering::Equal)
+            }).ok().map(|index| groups[index].1.clone())
         });
         return Ok(Some(value.unwrap_or(Value::Null)));
     }
@@ -765,6 +765,10 @@ fn decorrelate_scalar_aggregate(
             let (key, agg) = row.split_at(row.len().checked_sub(1)?);
             Some((key.to_vec(), agg.first()?.clone()))
         }).collect();
+        let mut groups = groups;
+        groups.sort_by(|(a, _), (b, _)| {
+            a.iter().zip(b).map(|(x, y)| sqlmod::cmp_val(x, y)).find(|o| *o != std::cmp::Ordering::Equal).unwrap_or(std::cmp::Ordering::Equal)
+        });
         DECORRELATED_GROUPS.with(|cache| { cache.borrow_mut().insert(cache_key.clone(), groups); });
     }
     let wanted: Vec<Value> = keys.iter().map(|(_, outer_expr)| sqlmod::eval(outer_expr, outer)).collect();
