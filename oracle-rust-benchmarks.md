@@ -6800,3 +6800,13 @@ The [full report](docs/oracle-rust-prepared-benchmarks-2026-12-28.md)
 contains the 19 isolated and mixed statement rates, transaction
 breakdown, five analytical query rates and published comparisons
 for TimesTen, Volt, SingleStore, Exasol and ClickHouse.
+
+## TPC-H SF1 query validation, 2026-12-28
+
+Release 581ca82 attempted all 22 TPC-H QGEN queries on 8,661,245 DBGEN
+rows at scale factor 1. No query produced a validated answer. The
+generated suite returned 11 SQL errors, 10 allocation failures under
+an 18 GiB address-space cap and one timeout. Nine permitted syntax
+retries and five Appendix B variants yielded no validated rates.
+The [SF1 report](docs/oracle-rust-tpch-sf1-2026-12-28.md) records each
+query outcome, the Q6 numeric boundary reproduction and the run scope.

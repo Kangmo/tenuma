@@ -1,6 +1,6 @@
 # Oracle Rust infographic brief
 
-Five landscape pages for database engineers and technical evaluators. Show SQL throughput in requests per second and analytical time in milliseconds. Label benchmark and failure-test scope on the page where each result appears.
+Five landscape pages for database engineers and technical evaluators. Show SQL throughput in requests per second and analytical throughput in verified queries per second. Label benchmark and failure-test scope on the page where each result appears.
 
 ## Page 1 · A database built around resident data
 
@@ -55,27 +55,44 @@ Use the 28 December 2026 baseline from the prepared comparison.
 
 Sources [prepared comparison](../oracle-rust-benchmarks.md#standalone-restart-and-key-binding-2026-12-28), [19 SQL shapes](../tests/benchmark/tpcc/warehouse-sql.md).
 
-## Page 4 · TPC-H-style analytical latency
+## Page 4 · TPC-H scale factor 1
 
-Use the 28 December 2026 analytical smoke run.
+**Headline:** 0 of 22 generated TPC-H queries validated
 
-**Headline:** Five resident analytical queries total 8.097 ms
+**Copy:** Oracle Rust attempted all 22 QGEN queries on the SF1 DBGEN dataset with 8,661,245 resident rows across eight tables. LINEITEM accounted for 6,001,215 rows. Each answer had to match the kit’s reference result before throughput measurement.
 
-**Copy:** The analytical harness loads a small synthetic dataset with 13,027 LINEITEM rows, warms up, then records three query runs. Show the individual medians and the sum of those medians.
-
-| Query | Work | Median ms |
+| Query | Generated SQL outcome | Verified queries/s |
 |---|---|---:|
-| Q1 | Pricing summary | 2.789 |
-| Q5 | Local supplier volumes | 2.768 |
-| Q6 | Revenue | 0.413 |
-| Q12 | Shipping modes | 0.945 |
-| Q22 | Volumes by region | 1.181 |
+| Q1 | SQL error | — |
+| Q2 | Memory limit | — |
+| Q3 | Memory limit | — |
+| Q4 | SQL error | — |
+| Q5 | SQL error | — |
+| Q6 | SQL error | — |
+| Q7 | Memory limit | — |
+| Q8 | Memory limit | — |
+| Q9 | Memory limit | — |
+| Q10 | SQL error | — |
+| Q11 | Memory limit | — |
+| Q12 | SQL error | — |
+| Q13 | SQL error | — |
+| Q14 | SQL error | — |
+| Q15 | SQL error | — |
+| Q16 | Memory limit | — |
+| Q17 | Memory limit | — |
+| Q18 | Timed out | — |
+| Q19 | Memory limit | — |
+| Q20 | SQL error | — |
+| Q21 | Memory limit | — |
+| Q22 | SQL error | — |
 
-**Hero visual:** Draw one bar per query on a shared millisecond axis. Give the 8.097 ms aggregate its own label. The displayed query medians are rounded independently. Their sum can differ by 0.001 ms from the reported aggregate.
+**Hero visual:** Show a 22-cell grid with each query’s outcome. Show counts for SQL errors, memory limits and timeouts. Use a dash for unavailable rates.
 
-**Chart footnote:** Adapted queries on a small resident fixture. The total excludes load and warm-up. This is a local analytical smoke measurement.
+**Follow-up result:** Throughput unavailable after 14 additional attempts with permitted syntax or approved variants.
 
-Sources [benchmark ledger](../oracle-rust-benchmarks.md#standalone-restart-and-key-binding-2026-12-28), [analytical harness](../src/bin/tpch.rs).
+**Chart footnote:** One pinned CPU, 18 GiB worker virtual-memory limit and an 18-second first-result deadline. Local query validation only. Comparison with official TPC Benchmark Results is invalid.
+
+Sources [full SF1 run and follow-up attempts](oracle-rust-tpch-sf1-2026-12-28.md), [TPC-H specification](https://www.tpc.org/tpc_documents_current_versions/pdf/tpc-h_v3.0.1.pdf).
 
 ## Page 5 · Commit and recover
 

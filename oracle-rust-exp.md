@@ -1253,3 +1253,15 @@ separate test and still fails for legacy JSON (I42).
   I/O error and reopen to resolve the outcome.
 - Lesson. Test the filesystem boundary, including rename and subsequent
   directory sync. Success in one syscall can precede an uncertain outcome.
+
+### TPC-H SF1 decimal predicate boundary
+
+- Symptom. Q6 returned 75,207,768.19 after accepting equivalent date syntax.
+  The kit answer is 123,141,078.23.
+- Cause. The computed floating-point upper bound excludes 0.07 from an
+  inclusive discount range. A three-row SQL probe reproduces the omission.
+- Resolution. Kept throughput unavailable. Summed the original DBGEN
+  rows using integer arithmetic and reproduced both totals by including
+  and excluding the 0.07 bucket.
+- Lesson. Validate answers before timing. Include both computed decimal
+  bounds in regression cases.

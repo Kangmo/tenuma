@@ -910,3 +910,16 @@ errors recover the old snapshot. A directory sync error after rename
 returns an uncertain outcome and stops the session. Process kill and
 ext4 guest power cuts recovered acknowledged transactions and discarded
 unfinished work. Full snapshots remain the standalone write unit.
+
+### I46 — TPC-H SF1 qualification, 2026-12-28 benchmark milestone
+
+Reproduce using the [SF1 run](docs/oracle-rust-tpch-sf1-2026-12-28.md).
+The generated queries hit SQL errors, worker allocation failures and a
+deadline. The permitted syntax retries exposed four incorrect answers.
+Q6 uses a floating-point computed bound that excludes discount 0.07.
+The per-query report records the remaining failures. Operator-level
+causes of the resource failures and the other wrong answers remain open.
+
+Fix exact-decimal predicate arithmetic and QGEN syntax support, then
+trace row estimates and memory use through the affected operators.
+Re-run qualification before publishing throughput. Resolved no.
