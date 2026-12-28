@@ -715,6 +715,22 @@ fn decorrelate_scalar_aggregate(
         }
     }
     if keys.is_empty() { return Ok(None); }
+    // Key by the subquery statement's address: it is stable for the
+    // duration of one outer query, so the grouped statement is built
+    // and executed once. Cleared on any non-read statement.
+    let cache_key = format!("addr:{:p}", query);
+    if DECORRELATED_GROUPS.with(|cache| cache.borrow().contains_key(&cache_key)) {
+        let wanted: Vec<Value> = keys.iter().map(|(_, outer_expr)| sqlmod::eval(outer_expr, outer)).collect();
+        if wanted.iter().any(Value::is_null) { return Ok(Some(Value::Null)); }
+        let groups = DECORRELATED_GROUPS.with(|cache| cache.borrow().get(&cache_key).cloned());
+        let value = groups.and_then(|groups| {
+            groups.into_iter().find(|(key, _)| {
+                key.len() == wanted.len()
+                    && key.iter().zip(&wanted).all(|(a, b)| sqlmod::cmp_val(a, b).is_eq())
+            }).map(|(_, agg)| agg)
+        });
+        return Ok(Some(value.unwrap_or(Value::Null)));
+    }
     let grouped = Statement::Select {
         tables: tables.clone(),
         joins: joins.clone(),
@@ -743,7 +759,6 @@ fn decorrelate_scalar_aggregate(
         pivot: None,
         model_rules: Vec::new(),
     };
-    let cache_key = format!("{grouped:?}");
     if !DECORRELATED_GROUPS.with(|cache| cache.borrow().contains_key(&cache_key)) {
         let (_cols, rows) = select_rows(store, &grouped)?;
         let groups: Vec<(Vec<Value>, Value)> = rows.iter().filter_map(|row| {
