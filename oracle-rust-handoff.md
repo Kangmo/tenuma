@@ -194,6 +194,7 @@ cargo build --release
 
 ## Documentation map
 
+- [Native SQL and TPC-H implementation prompt](docs/sql-native-tpch-handoff-prompt.md)
 - `oracle-rust-req.md` — requirements and fulfilment state
 - `oracle-rust-plan.md` — milestone table (M0–M17f, bench) + proposed M19–M23 (M18 dropped)
 - `oracle-rust-issues.md` — open issues with reproduce/root cause/solution
