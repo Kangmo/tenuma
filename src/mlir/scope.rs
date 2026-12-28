@@ -4,7 +4,7 @@ use super::{select_rows, ColTy, Column, JoinSpec, Statement, Store, Table, Value
 
 pub(super) fn materialize(
     outer: &Store,
-    derived: &[(String, Box<Statement>)],
+    derived: &[(String, Box<Statement>, Vec<String>)],
     tables: &[String],
     joins: &[JoinSpec],
 ) -> Result<Option<Store>, String> {
@@ -28,8 +28,8 @@ pub(super) fn materialize(
     let mut local = Store::memory();
     local.db = outer.db.clone();
     local.reply_limit = outer.reply_limit;
-    for (name, query) in derived {
-        bind(&mut local, name, query)?;
+    for (name, query, columns) in derived {
+        bind(&mut local, name, query, columns)?;
     }
     for name in sources {
         if local.db.table(name).is_some() {
@@ -42,16 +42,31 @@ pub(super) fn materialize(
             .position(|(view, _)| view.eq_ignore_ascii_case(name))
         {
             // A view under construction must not recursively expand itself.
-            let (_, query) = local.db.views.swap_remove(index);
-            bind(&mut local, name, &query)?;
+            let (view_name, query) = local.db.views.swap_remove(index);
+            let columns = local.db.view_columns.iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(&view_name))
+                .map(|(_, columns)| columns.clone())
+                .unwrap_or_default();
+            bind(&mut local, name, &query, &columns)?;
         }
     }
     Ok(Some(local))
 }
 
-fn bind(local: &mut Store, name: &str, query: &Statement) -> Result<(), String> {
+fn bind(local: &mut Store, name: &str, query: &Statement, renames: &[String]) -> Result<(), String> {
     // Evaluate before shadowing so earlier definitions remain visible.
     let (names, rows) = select_rows(local, query)?;
+    if !renames.is_empty() && renames.len() != names.len() {
+        return Err(format!(
+            "ORA-00908: there are {} columns in the select list and {} columns in the view/derived list",
+            names.len(), renames.len()
+        ));
+    }
+    let names = if renames.is_empty() {
+        names
+    } else {
+        renames.to_vec()
+    };
     let ty = rows
         .iter()
         .find_map(|row| match row.first() {

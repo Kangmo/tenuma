@@ -990,7 +990,7 @@ fn substitute_vars_in_statement(statement: &Statement, env: &PlEnv) -> Statement
                 limit: *limit,
                 distinct: *distinct,
                 for_update: *for_update,
-                derived: derived.iter().map(|(name, query)| (name.clone(), Box::new(substitute_vars_in_statement(query, env)))).collect(),
+                derived: derived.iter().map(|(name, query, columns)| (name.clone(), Box::new(substitute_vars_in_statement(query, env)), columns.clone())).collect(),
                 offset: *offset,
                 fetch_with_ties: *fetch_with_ties,
                 grouping_sets: grouping_sets.iter().map(|set| set.iter().map(|expr| substitute_vars_in_expr(expr, env)).collect()).collect(),
@@ -1067,7 +1067,7 @@ fn substitute_vars_in_statement(statement: &Statement, env: &PlEnv) -> Statement
             rows.iter().map(|row| row.iter().map(|expr| substitute_vars_in_expr(expr, env)).collect()).collect(),
         ),
         Statement::CreateTableAs(name, query) => Statement::CreateTableAs(name.clone(), Box::new(substitute_vars_in_statement(query, env))),
-        Statement::CreateView(name, query) => Statement::CreateView(name.clone(), Box::new(substitute_vars_in_statement(query, env))),
+        Statement::CreateView(name, columns, query) => Statement::CreateView(name.clone(), columns.clone(), Box::new(substitute_vars_in_statement(query, env))),
         _ => statement.clone(),
     }
 }

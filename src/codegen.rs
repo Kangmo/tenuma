@@ -30,6 +30,19 @@ extern "C" {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NumType { Int, Float, Bool }
 
+/// True when the subtree contains a Float literal with a fractional
+/// part (a decimal literal such as `0.06`). Such arithmetic goes
+/// through exact decimal evaluation instead of f64 codegen.
+fn has_fractional_literal(expr: &Expr) -> bool {
+    match expr {
+        Expr::Lit(Value::Float(f)) => f.fract() != 0.0,
+        Expr::Bin { left, right, .. } => has_fractional_literal(left) || has_fractional_literal(right),
+        Expr::Un { inner, .. } => has_fractional_literal(inner),
+        Expr::Call { args, .. } => args.iter().any(has_fractional_literal),
+        _ => false,
+    }
+}
+
 /// Static numeric type of an expression, or None when the expression is not
 /// codegen-able. Column references have unknown type: they are allowed in
 /// arithmetic (resolved at run time) but division with two unknown/Int
@@ -42,6 +55,12 @@ pub(crate) fn codegen_type(expr: &Expr) -> Option<NumType> {
         Expr::Lit(_) => None,
         Expr::Col(_) => Some(NumType::Float), // unknown; resolved from the row at run time
         Expr::Bin { op, left, right } => {
+            // Decimal-literal arithmetic (e.g. .06 + 0.01) must use
+            // exact decimal semantics in eval_bin, not raw f64.
+            if matches!(op.as_str(), "+" | "-" | "*" | "/")
+                && (has_fractional_literal(left) || has_fractional_literal(right)) {
+                return None;
+            }
             let (l, r) = (codegen_type(left)?, codegen_type(right)?);
             match op.as_str() {
                 "+" | "-" | "*" => Some(if l == NumType::Float || r == NumType::Float { NumType::Float } else { NumType::Int }),

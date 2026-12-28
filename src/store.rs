@@ -22,6 +22,11 @@ pub struct Db {
     pub synonyms: Vec<(String, String)>,
     /// Session-scoped object type registrations: name -> kind (OBJECT / TABLE OF).
     pub types: Vec<(String, String)>,
+    /// Positional column renames for views, keyed by view name.
+    /// In-memory only (views are session-scoped); excluded from the
+    /// serialized catalog so older catalogs decode unchanged.
+    #[serde(skip)]
+    pub view_columns: Vec<(String, Vec<String>)>,
 }
 
 impl Db {
@@ -220,7 +225,7 @@ mod store_tests {
         let db = Db { synonyms: Vec::new(), types: Vec::new(), tables: vec![Arc::new(Table { name: "items".into(),
             cols: vec![Column { name: "id".into(), ty: ColTy::Int, len: 0, ..Default::default() }, Column { name: "label".into(), ty: ColTy::Text, len: 0, ..Default::default() }],
             rows: vec![vec![Value::Int(2), Value::Text("BETA".into())]], ..Default::default() })],
-            views: Vec::new(), routines: Vec::new() };
+            views: Vec::new(), routines: Vec::new(), view_columns: Vec::new() };
         let enc = encode_db(&db);
         println!("ENC: {}", enc);
         let parsed = json::parse_db(&enc).unwrap();

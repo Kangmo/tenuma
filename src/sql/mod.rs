@@ -237,6 +237,10 @@ pub(crate) fn comparison(op: &str) -> Option<fn(std::cmp::Ordering) -> bool> {
 /// `||` treats NULL as the empty string; comparisons and arithmetic yield
 /// UNKNOWN (Null) when an operand is NULL; AND/OR follow three-valued rules.
 pub fn eval_bin(op: &str, l: Value, r: Value) -> Value {
+    // Date +/- interval (and date +/- integer days) before anything else.
+    if matches!(op, "+" | "-") {
+        if let Some(shifted) = shift_date_operand(op, &l, &r) { return shifted; }
+    }
     match op {
         "and" => {
             let lf = matches!(l, Value::Bool(false)) || matches!(l, Value::Int(0));
@@ -271,24 +275,140 @@ pub fn eval_bin(op: &str, l: Value, r: Value) -> Value {
         ("%", Value::Float(a), Value::Int(b)) => if *b == 0 { Value::Null } else { Value::Float(a % (*b as f64)) },
         ("%", Value::Float(a), Value::Float(b)) => if *b == 0.0 { Value::Null } else { Value::Float(a % b) },
         ("+", Value::Int(a), Value::Int(b)) => Value::from_integer(i128::from(*a) + i128::from(*b)),
-        ("+", Value::Float(a), Value::Float(b)) => Value::Float(a + b),
-        ("+", Value::Int(a), Value::Float(b)) => Value::Float(*a as f64 + b),
-        ("+", Value::Float(a), Value::Int(b)) => Value::Float(a + *b as f64),
+        ("+", Value::Float(a), Value::Float(b)) => exact_decimal_bin(op, &l, &r).unwrap_or(Value::Float(a + b)),
+        ("+", Value::Int(a), Value::Float(b)) => exact_decimal_bin(op, &l, &r).unwrap_or(Value::Float(*a as f64 + b)),
+        ("+", Value::Float(a), Value::Int(b)) => exact_decimal_bin(op, &l, &r).unwrap_or(Value::Float(a + *b as f64)),
         ("+", Value::Text(a), Value::Text(b)) => Value::Text(format!("{}{}", a, b)),
         ("-", Value::Int(a), Value::Int(b)) => Value::from_integer(i128::from(*a) - i128::from(*b)),
-        ("-", Value::Float(a), Value::Float(b)) => Value::Float(a - b),
-        ("-", Value::Int(a), Value::Float(b)) => Value::Float(*a as f64 - b),
-        ("-", Value::Float(a), Value::Int(b)) => Value::Float(a - *b as f64),
+        ("-", Value::Float(a), Value::Float(b)) => exact_decimal_bin(op, &l, &r).unwrap_or(Value::Float(a - b)),
+        ("-", Value::Int(a), Value::Float(b)) => exact_decimal_bin(op, &l, &r).unwrap_or(Value::Float(*a as f64 - b)),
+        ("-", Value::Float(a), Value::Int(b)) => exact_decimal_bin(op, &l, &r).unwrap_or(Value::Float(a - *b as f64)),
         ("*", Value::Int(a), Value::Int(b)) => Value::from_integer(i128::from(*a) * i128::from(*b)),
-        ("*", Value::Float(a), Value::Float(b)) => Value::Float(a * b),
-        ("*", Value::Int(a), Value::Float(b)) => Value::Float(*a as f64 * b),
-        ("*", Value::Float(a), Value::Int(b)) => Value::Float(a * *b as f64),
+        ("*", Value::Float(a), Value::Float(b)) => exact_decimal_bin(op, &l, &r).unwrap_or(Value::Float(a * b)),
+        ("*", Value::Int(a), Value::Float(b)) => exact_decimal_bin(op, &l, &r).unwrap_or(Value::Float(*a as f64 * b)),
+        ("*", Value::Float(a), Value::Int(b)) => exact_decimal_bin(op, &l, &r).unwrap_or(Value::Float(a * *b as f64)),
         ("/", Value::Int(a), Value::Int(b)) if *b != 0 => Value::from_integer(i128::from(*a) / i128::from(*b)),
-        ("/", Value::Float(a), Value::Float(b)) => Value::Float(a / b),
-        ("/", Value::Int(a), Value::Float(b)) if *b != 0.0 => Value::Float(*a as f64 / b),
-        ("/", Value::Float(a), Value::Int(b)) if *b != 0 => Value::Float(a / *b as f64),
+        ("/", Value::Float(a), Value::Float(b)) => exact_decimal_bin(op, &l, &r).unwrap_or(Value::Float(a / b)),
+        ("/", Value::Int(a), Value::Float(b)) if *b != 0.0 => exact_decimal_bin(op, &l, &r).unwrap_or(Value::Float(*a as f64 / b)),
+        ("/", Value::Float(a), Value::Int(b)) if *b != 0 => exact_decimal_bin(op, &l, &r).unwrap_or(Value::Float(a / *b as f64)),
         (_, a, b) => comparison(op).map_or(Value::Null, |test| Value::Bool(test(cmp_val(a, b)))),
     }
+}
+
+/// Exact decimal arithmetic for Float/Int operands, matching Oracle
+/// NUMBER semantics for decimal literals: `.06 + 0.01` must equal
+/// `0.07`, not the IEEE-754 value `0.06999999999999999`. Operands are
+/// converted through their shortest round-trip decimal text (Rust
+/// `Display` for f64) and combined with i128 mantissas; the result is
+/// parsed back to the nearest f64. Returns None on overflow, in which
+/// case the caller falls back to binary floating point.
+fn exact_decimal_bin(op: &str, l: &Value, r: &Value) -> Option<Value> {
+    let (la, lb) = (decimal_parts(l)?, decimal_parts(r)?);
+    let (mantissa, scale) = match op {
+        "+" => {
+            let scale = la.1.max(lb.1);
+            (checked_shift(la.0, scale - la.1)?.checked_add(checked_shift(lb.0, scale - lb.1)?)?, scale)
+        }
+        "-" => {
+            let scale = la.1.max(lb.1);
+            (checked_shift(la.0, scale - la.1)?.checked_sub(checked_shift(lb.0, scale - lb.1)?)?, scale)
+        }
+        "*" => (la.0.checked_mul(lb.0)?, la.1 + lb.1),
+        "/" => {
+            if lb.0 == 0 { return None; }
+            // 15 fractional digits, rounded to nearest.
+            let num_scale = lb.1 + 15;
+            let num = checked_shift(la.0, num_scale.checked_sub(la.1)?)?;
+            let half = lb.0.unsigned_abs() / 2;
+            let q = num.checked_div(lb.0)?;
+            let rem = num.checked_rem(lb.0)?;
+            let rounded = if rem.unsigned_abs() > half || (rem.unsigned_abs() == half && q % 2 != 0) {
+                q.checked_add(if (num < 0) != (lb.0 < 0) { -1 } else { 1 })?
+            } else { q };
+            (rounded, 15)
+        }
+        _ => return None,
+    };
+    Some(Value::Float(decimal_to_float(mantissa, scale)?))
+}
+
+/// Parse a Value into (signed mantissa, fractional digit count).
+fn decimal_parts(value: &Value) -> Option<(i128, u32)> {
+    let text = match value {
+        Value::Int(n) => n.to_string(),
+        Value::Float(f) if f.is_finite() => format!("{}", f),
+        _ => return None,
+    };
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.trim_start_matches('+')),
+    };
+    let (whole, frac) = match digits.split_once('.') {
+        Some((w, f)) => (w, f),
+        None => (digits, ""),
+    };
+    if (whole.is_empty() && frac.is_empty()) || !whole.chars().all(|c| c.is_ascii_digit())
+        || !frac.chars().all(|c| c.is_ascii_digit()) || whole.len() + frac.len() > 36 {
+        return None;
+    }
+    let mantissa: i128 = format!("{}{}", whole, frac).parse().ok()?;
+    Some((if negative { -mantissa } else { mantissa }, frac.len() as u32))
+}
+
+fn checked_shift(mantissa: i128, places: u32) -> Option<i128> {
+    let mut value = mantissa;
+    for _ in 0..places { value = value.checked_mul(10)?; }
+    Some(value)
+}
+
+fn decimal_to_float(mantissa: i128, scale: u32) -> Option<f64> {
+    let digits = mantissa.unsigned_abs().to_string();
+    let text = if scale == 0 {
+        format!("{}{}", if mantissa < 0 { "-" } else { "" }, digits)
+    } else {
+        let padded = format!("{:0>width$}", digits, width = (scale as usize) + 1);
+        let split = padded.len() - scale as usize;
+        format!("{}{}.{}", if mantissa < 0 { "-" } else { "" }, &padded[..split], &padded[split..])
+    };
+    text.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+/// DATE +/- INTERVAL (sentinel text) or DATE +/- integer days.
+/// Dates are ISO `YYYY-MM-DD` text; arithmetic is calendar-exact.
+fn shift_date_operand(op: &str, l: &Value, r: &Value) -> Option<Value> {
+    let (date_text, interval, sign) = match (l, r) {
+        (Value::Text(d), Value::Text(i)) => (d.as_str(), ast::parse_interval_sentinel(i)?, if op == "-" { -1 } else { 1 }),
+        (Value::Text(i), Value::Text(d)) if op == "+" => (d.as_str(), ast::parse_interval_sentinel(i)?, 1),
+        (Value::Text(d), Value::Int(days)) => {
+            let (y, m, dd) = parse_ymd(d)?;
+            return Some(Value::Text(format_iso_date(add_days(y, m, dd, if op == "-" { -*days } else { *days }))));
+        }
+        _ => return None,
+    };
+    let (year, month, day) = parse_ymd(date_text)?;
+    let amount = interval.1.checked_mul(sign)?;
+    let shifted = match interval.0.as_str() {
+        "DAY" | "DAYS" => add_days(year, month, day, amount),
+        "YEAR" | "YEARS" => add_months(year, month, day, amount * 12),
+        "MONTH" | "MONTHS" => add_months(year, month, day, amount),
+        _ => return None,
+    };
+    Some(Value::Text(format_iso_date(shifted)))
+}
+
+fn format_iso_date((year, month, day): (i64, u32, u32)) -> String {
+    format!("{:04}-{:02}-{:02}", year, month, day)
+}
+
+fn add_months(year: i64, month: u32, day: u32, months: i64) -> (i64, u32, u32) {
+    let total = year * 12 + i64::from(month - 1) + months;
+    let new_year = total.div_euclid(12);
+    let new_month = (total.rem_euclid(12) + 1) as u32;
+    (new_year, new_month, day.min(days_in_month(new_year, new_month)))
+}
+
+fn add_days(year: i64, month: u32, day: u32, days: i64) -> (i64, u32, u32) {
+    civil_from_days(days_from_civil(year, month, day) + days)
 }
 
 fn arg_text(args: &[Value], f: impl Fn(&str) -> String) -> Value {
@@ -874,6 +994,9 @@ pub fn truthy_group_expr(e: &Expr, rows: &[Vec<Value>], cols: &[Column], tables:
 /// the general typed native ABI, including NULL and nonfinite numeric exits.
 pub fn eval(expr: &Expr, row: &RowCtx) -> Value {
     if let Expr::Lit(value) = expr { return value.clone(); }
+    if let Expr::Interval { value, unit } = expr {
+        return ast::interval_sentinel(unit, *value);
+    }
     if let Some(value) = crate::codegen::eval_jit(expr, row) { return value; }
     TypedCode::cached(expr).sql(row,&mut Vec::new(),None,None)
 }
@@ -1438,15 +1561,18 @@ fn exec_native(stmt: &Statement, store: &mut Store) -> String {
             if let Err(e) = store.finish_statement() { return storage_error(e); }
             format!("Table {} created", name)
         },
-        Statement::CreateView(name, query) => {
+        Statement::CreateView(name, columns, query) => {
             if store.db.table(name).is_some() { return format!("ORA-00955: name is already used by an existing table ({})", name); }
             store.db.views.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
             store.db.views.push((name.clone(), (**query).clone()));
+            store.db.view_columns.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+            if !columns.is_empty() { store.db.view_columns.push((name.clone(), columns.clone())); }
             format!("View {} created", name)
         },
         Statement::DropView(name) => {
             let before = store.db.views.len();
             store.db.views.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+            store.db.view_columns.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
             if store.db.views.len() < before { "View dropped".to_string() } else { "ORA-04043: object does not exist".to_string() }
         },
         Statement::Savepoint(name) => { store.savepoint(name); format!("Savepoint {} created", name) },
@@ -2842,6 +2968,64 @@ mod tests {
         // Malformed DATE literal is rejected at parse time.
         let out = crate::sql::run_sql_with("SELECT DATE '2024-13-40' FROM DUAL", &mut st);
         assert!(out.contains("ORA-01847"), "bad date literal: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn tpch_decimal_bounds_and_intervals() {
+        // Q6 gate: .06 + 0.01 must equal 0.07 exactly (Oracle NUMBER
+        // semantics), not the IEEE-754 value 0.06999999999999999.
+        let root = "work/test-tpch-decimal-intervals";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        let out = crate::sql::run_sql_with(
+            "SELECT 0.07 = .06 + 0.01 AS eq, 0.07 BETWEEN .06 - 0.01 AND .06 + 0.01 AS in_range FROM DUAL", &mut st);
+        assert!(out.contains("true | true"), "decimal bound: {}", out);
+        // Q1/Q6 date-interval arithmetic, incl. month-end clamping.
+        let out = crate::sql::run_sql_with(
+            "SELECT DATE '1998-12-01' - INTERVAL '90' DAY (3) AS d1, DATE '1994-01-01' + INTERVAL '1' YEAR AS d2, DATE '1998-01-31' + INTERVAL '1' MONTH AS d3 FROM DUAL", &mut st);
+        assert!(out.contains("1998-09-02") && out.contains("1995-01-01") && out.contains("1998-02-28"), "interval: {}", out);
+        // Q22 SUBSTRING(x FROM a FOR b) standard form.
+        let out = crate::sql::run_sql_with(
+            "SELECT SUBSTRING('12345' FROM 1 FOR 2) AS p, SUBSTRING('abcdef' FROM 3) AS q FROM DUAL", &mut st);
+        assert!(out.contains("12") && out.contains("cdef"), "substring: {}", out);
+        // Q6-shaped three-row gate over a DECIMAL column.
+        crate::sql::run_sql_with("CREATE TABLE discounts (discount DECIMAL(15,2))", &mut st);
+        for v in ["0.05", "0.06", "0.07"] {
+            crate::sql::run_sql_with(&format!("INSERT INTO discounts VALUES ({})", v), &mut st);
+        }
+        let out = crate::sql::run_sql_with(
+            "SELECT COUNT(*) FROM discounts WHERE discount BETWEEN .06 - 0.01 AND .06 + 0.01", &mut st);
+        assert!(out.contains("3"), "discount between: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn tpch_comma_join_equality_probe() {
+        // Q3 shape: comma join with the equality in WHERE. The probe
+        // extracted from WHERE must join on custkey (not Cartesian),
+        // and the local segment/date filters must apply.
+        let root = "work/test-tpch-comma-join";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        crate::sql::run_sql_with("CREATE TABLE cust (custkey INT, mktsegment VARCHAR2(10), acctbal DECIMAL(15,2), phone VARCHAR2(15))", &mut st);
+        crate::sql::run_sql_with("CREATE TABLE ord (orderkey INT, custkey INT, orderdate DATE, priority VARCHAR2(10))", &mut st);
+        for row in [
+            "INSERT INTO cust VALUES (1, 'BUILDING', 100.00, '13-1')",
+            "INSERT INTO cust VALUES (2, 'HOUSEHOLD', 200.00, '13-2')",
+            "INSERT INTO cust VALUES (3, 'BUILDING', 300.00, '13-3')",
+            "INSERT INTO ord VALUES (10, 1, DATE '1994-03-01', '1-URGENT')",
+            "INSERT INTO ord VALUES (11, 1, DATE '1995-06-01', '2-HIGH')",
+            "INSERT INTO ord VALUES (12, 2, DATE '1994-05-01', '1-URGENT')",
+            "INSERT INTO ord VALUES (13, 99, DATE '1994-05-01', '1-URGENT')",
+        ] { crate::sql::run_sql_with(row, &mut st); }
+        let out = crate::sql::run_sql_with(
+            "SELECT COUNT(*) FROM cust, ord WHERE cust.custkey = ord.custkey AND cust.mktsegment = 'BUILDING' AND ord.orderdate >= DATE '1994-01-01' AND ord.orderdate < DATE '1995-01-01'", &mut st);
+        assert!(out.contains("1"), "comma join probe: {}", out);
+        // Reversed equality operand order must probe identically.
+        let out = crate::sql::run_sql_with(
+            "SELECT COUNT(*) FROM cust, ord WHERE ord.custkey = cust.custkey AND cust.mktsegment = 'BUILDING'", &mut st);
+        assert!(out.contains("2"), "reversed probe: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
 

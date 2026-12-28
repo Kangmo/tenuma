@@ -152,6 +152,6 @@ pub(super) fn bind_projection(expr: &mut super::ast::Expr, aliases: &[(String, S
                 bind(key);
             }
         }
-        Lit(_) | Bind(_) | Subquery(_) | Exists(_) => {}
+        Lit(_) | Bind(_) | Subquery(_) | Exists(_) | Interval { .. } => {}
     }
 }

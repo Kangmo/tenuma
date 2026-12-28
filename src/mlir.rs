@@ -91,6 +91,59 @@ pub(crate) fn build_base(store: &Store, tables: &[String], joins: &[JoinSpec]) -
     build_projected_base(store, tables, joins, None, None)
 }
 
+/// Extract one cross-table equality probe from top-level `AND` conjuncts
+/// of a WHERE expression: a qualified `left_col = right_col` where the
+/// left side resolves in the accumulated schema and the right side in the
+/// table being joined. Returns (left column index, right table column
+/// index). Only plain column references with matching owners qualify;
+/// the full WHERE still runs afterwards, so this only prunes candidates.
+fn extract_cross_equality(
+    where_expr: &Expr,
+    col_defs: &[Column],
+    tabs: &[String],
+    right_cols: &[Column],
+    right_table: &str,
+) -> Option<(usize, usize)> {
+    let mut conjuncts = Vec::new();
+    let mut stack = vec![where_expr];
+    while let Some(expr) = stack.pop() {
+        if let Expr::Bin { op, left, right } = expr {
+            if op == "and" {
+                stack.push(left);
+                stack.push(right);
+                continue;
+            }
+        }
+        conjuncts.push(expr);
+    }
+    let resolve_left = |expr: &Expr| -> Option<usize> {
+        let Expr::Col(name) = expr else { return None };
+        let reference = sqlmod::column_ref::ColumnRef::parse(name);
+        let owner = reference.owner?;
+        col_defs.iter().zip(tabs.iter())
+            .position(|(c, t)| t.eq_ignore_ascii_case(owner) && reference.matches(&c.name))
+    };
+    let resolve_right = |expr: &Expr| -> Option<usize> {
+        let Expr::Col(name) = expr else { return None };
+        let reference = sqlmod::column_ref::ColumnRef::parse(name);
+        if !reference.owner?.eq_ignore_ascii_case(right_table) {
+            return None;
+        }
+        right_cols.iter().position(|c| reference.matches(&c.name))
+    };
+    for conjunct in conjuncts {
+        let Expr::Bin { op, left, right } = conjunct else { continue };
+        if op != "=" { continue; }
+        if let (Some(a), Some(b)) = (resolve_left(left), resolve_right(right)) {
+            return Some((a, b));
+        }
+        if let (Some(a), Some(b)) = (resolve_right(left), resolve_left(right)) {
+            return Some((b, a));
+        }
+    }
+    None
+}
+
 fn build_projected_base(
     store: &Store, tables: &[String], joins: &[JoinSpec],
     required: Option<&std::collections::HashSet<String>>,
@@ -147,6 +200,19 @@ fn build_projected_base(
             natural_pairs
         } else {
             lhs_idx.zip(rhs_idx).into_iter().collect()
+        };
+        // Comma (CROSS) joins carry no ON predicate. Recover an equality
+        // probe from top-level WHERE conjuncts (e.g. c_custkey =
+        // o_custkey) so the hash index applies instead of a Cartesian
+        // materialization. The full WHERE still runs afterwards, so a
+        // probe can only restrict candidates, never change semantics.
+        let pairs = if pairs.is_empty() && spec.kind == "CROSS" && spec.on_expr.is_none() {
+            early.and_then(|where_expr| {
+                extract_cross_equality(where_expr, &col_defs, &tabs, &rt.cols, &rhs_name)
+                    .map(|pair| vec![pair])
+            }).unwrap_or(pairs)
+        } else {
+            pairs
         };
         let probe = pairs.first().copied().or_else(|| {
             join::equality(spec.on_expr.as_ref()?, &combined_defs, &combined_tabs, left_w)
@@ -554,7 +620,7 @@ fn general_rows(
                         })
                     } else { None };
                     let early = where_expr.as_ref().filter(|_| sample.is_none()
-                        && joins.iter().all(|join| join.kind == "INNER")
+                        && joins.iter().all(|join| join.kind == "INNER" || join.kind == "CROSS")
                         && required.as_ref().is_some_and(|names| !names.contains("ROWNUM")));
                     build_projected_base(store, tables, joins, required.as_ref(), early)?
                 };

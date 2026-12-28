@@ -167,6 +167,24 @@ pub enum Expr {
     /// partition (Oracle's default for ROWS/RANGE UNBOUNDED PRECEDING rows
     /// is approximated by whole-partition for this subset).
     Window { func: String, args: Vec<Expr>, partition_by: Vec<Expr>, order_by: Vec<(Expr, bool)> },
+    /// `INTERVAL '90' DAY (3)` — a date interval. Evaluates to an
+    /// internal sentinel text handled by `eval_bin` when combined
+    /// with a DATE value (see `interval_sentinel`).
+    Interval { value: i64, unit: String },
+}
+
+/// Internal sentinel text representing an unevaluated interval, e.g.
+/// `\u{1}INTERVAL:DAY:90`. Only `eval_bin` interprets it (combined with
+/// a DATE text value); it never reaches result formatting.
+pub fn interval_sentinel(unit: &str, value: i64) -> Value {
+    Value::Text(format!("\u{1}INTERVAL:{}:{}", unit, value))
+}
+
+/// Parse an interval sentinel produced by `interval_sentinel`.
+pub fn parse_interval_sentinel(text: &str) -> Option<(String, i64)> {
+    let rest = text.strip_prefix("\u{1}INTERVAL:")?;
+    let (unit, value) = rest.split_once(':')?;
+    Some((unit.to_string(), value.parse().ok()?))
 }
 
 impl fmt::Display for Value {
@@ -214,6 +232,7 @@ impl fmt::Display for Expr {
                 out.push(')');
                 write!(f, "{}", out)
             }
+            Expr::Interval { value, unit } => write!(f, "INTERVAL '{}' {}", value, unit),
         }
     }
 }
@@ -278,7 +297,9 @@ pub enum Statement {
     ModifyColumn(String, String, ColTy),
     Truncate(String),
     /// `CREATE VIEW name AS SELECT ...` (session-scoped definition).
-    CreateView(String, Box<Statement>),
+    /// `CREATE VIEW name [(col, ...)] AS query` — the optional column
+    /// list renames the view's columns positionally.
+    CreateView(String, Vec<String>, Box<Statement>),
     DropView(String),
     Savepoint(String),
     RollbackTo(String),
@@ -365,7 +386,8 @@ pub enum Statement {
         /// Derived tables / CTEs materialized before this query runs:
         /// (name, defining query). Includes FROM `(SELECT ...) alias` and
         /// `WITH name AS (...)`.
-        derived: Vec<(String, Box<Statement>)>,
+        /// Derived relations: (alias, query, positional column renames).
+        derived: Vec<(String, Box<Statement>, Vec<String>)>,
     },
     /// Compound query: `left <op> [ALL] right` (UNION / INTERSECT / MINUS / EXCEPT).
     Compound { op: String, all: bool, left: Box<Statement>, right: Box<Statement>,

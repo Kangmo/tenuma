@@ -144,9 +144,10 @@ impl Parser {
                 if self.eat_kw("DATABASE") { let name = self.ident(); Statement::CreateDatabase(name) }
                 else if self.eat_kw("VIEW") {
                     let name = self.ident();
+                    let columns = self.parse_optional_column_list();
                     self.eat_kw("AS");
                     let query = if self.eat_kw("WITH") { self.parse_with() } else { self.parse_select_query() };
-                    Statement::CreateView(name, Box::new(query))
+                    Statement::CreateView(name, columns, Box::new(query))
                 }
                 else if self.eat_kw("TABLE") {
                     let name = self.ident();
@@ -801,15 +802,15 @@ impl Parser {
         if self.eat_kw("RECURSIVE") {
             self.err.get_or_insert_with(|| "ORA-03235: recursive CTEs are not supported in this clone".to_string());
         }
-        let mut derived: Vec<(String, Box<Statement>)> = Vec::new();
+        let mut derived: Vec<(String, Box<Statement>, Vec<String>)> = Vec::new();
         loop {
             let name = self.ident();
-            if self.at_punct('(') { self.skip_parens(); } // optional column list
+            let columns = self.parse_optional_column_list();
             self.eat_kw("AS");
             self.eat_punct('(');
             let query = self.parse_select_query();
             self.eat_punct(')');
-            derived.push((name, Box::new(query)));
+            derived.push((name, Box::new(query), columns));
             if !self.eat_punct(',') { break; }
         }
         match self.parse_select_query() {
@@ -978,7 +979,7 @@ impl Parser {
         // ---- FROM ----
         let mut tables: Vec<String> = Vec::new();
         let mut joins: Vec<JoinSpec> = Vec::new();
-        let mut derived: Vec<(String, Box<Statement>)> = Vec::new();
+        let mut derived: Vec<(String, Box<Statement>, Vec<String>)> = Vec::new();
         let into_targets = if self.eat_kw("INTO") {
             let mut targets = Vec::new();
             loop { targets.push(self.ident()); if !self.eat_punct(',') { break; } }
@@ -987,7 +988,7 @@ impl Parser {
         let mut sample: Option<(i64, Option<i64>)> = None;
         if self.eat_kw("FROM") {
             let (t0, a0, d0) = self.parse_table_source();
-            if let Some((alias, query)) = d0 { derived.push((alias.clone(), Box::new(query))); tables.push(alias); }
+            if let Some((alias, query, columns)) = d0 { derived.push((alias.clone(), Box::new(query), columns)); tables.push(alias); }
             else if !t0.is_empty() {
                 if let Some(a) = a0 { self.aliases.push((a, t0.clone())); }
                 tables.push(t0);
@@ -1007,8 +1008,8 @@ impl Parser {
             loop {
                 if self.eat_punct(',') {
                     let (t, a, d) = self.parse_table_source();
-                    if let Some((alias, query)) = d {
-                        derived.push((alias.clone(), Box::new(query)));
+                    if let Some((alias, query, columns)) = d {
+                        derived.push((alias.clone(), Box::new(query), columns));
                         tables.push(alias.clone());
                         joins.push(JoinSpec { kind: "CROSS".into(), lhs_table: String::new(), lhs_col: String::new(), rhs_table: alias, rhs_col: String::new(), on_expr: None });
                         continue;
@@ -1031,8 +1032,8 @@ impl Parser {
                     else if self.eat_kw("JOIN") { "INNER".to_string() }
                     else { break };
                 let (rt, a, d) = self.parse_table_source();
-                if let Some((alias, query)) = d {
-                    derived.push((alias.clone(), Box::new(query)));
+                if let Some((alias, query, columns)) = d {
+                    derived.push((alias.clone(), Box::new(query), columns));
                     tables.push(alias.clone());
                     joins.push(JoinSpec { kind, lhs_table: String::new(), lhs_col: String::new(), rhs_table: alias, rhs_col: String::new(), on_expr: None });
                     continue;
@@ -1174,7 +1175,7 @@ impl Parser {
 
     /// A FROM source: plain table (name, optional alias) or a derived table
     /// `(SELECT ...) alias` — returns the derived query in the third slot.
-    fn parse_table_source(&mut self) -> (String, Option<String>, Option<(String, Statement)>) {
+    fn parse_table_source(&mut self) -> (String, Option<String>, Option<(String, Statement, Vec<String>)>) {
         self.eat_kw("LATERAL");
         if self.is_kw("TABLE") {
             self.next();
@@ -1187,7 +1188,8 @@ impl Parser {
             };
             self.eat_punct(')');
             let alias = if self.eat_kw("AS") { self.ident() } else { self.ident() };
-            return (alias.clone(), None, Some((alias, query)));
+            let columns = self.parse_optional_column_list();
+            return (alias.clone(), None, Some((alias, query, columns)));
         }
         if self.at_punct('(') && matches!(self.peek_at(1), Tok::Ident(s) if s == "SELECT") {
             self.next(); // (
@@ -1197,10 +1199,27 @@ impl Parser {
             if alias.is_empty() {
                 self.err.get_or_insert_with(|| "ORA-00918: missing alias for derived table".to_string());
             }
-            return (alias.clone(), None, Some((alias, query)));
+            let columns = self.parse_optional_column_list();
+            return (alias.clone(), None, Some((alias, query, columns)));
         }
         let (name, alias) = self.table_ref();
         (name, alias, None)
+    }
+
+    /// Optional positional column-alias list `(c1, c2, ...)` after a
+    /// derived-table alias, CTE name, or view name.
+    fn parse_optional_column_list(&mut self) -> Vec<String> {
+        if !self.at_punct('(') { return Vec::new(); }
+        self.next();
+        let mut columns = Vec::new();
+        while !self.at_punct(')') {
+            let name = self.ident();
+            if name.is_empty() { break; }
+            columns.push(name);
+            if !self.eat_punct(',') { break; }
+        }
+        self.eat_punct(')');
+        columns
     }
 
     /// table name + optional alias (AS e | e).
@@ -1420,6 +1439,34 @@ impl Parser {
                     let inner = self.condition();
                     self.eat_punct(')');
                     return Expr::Call { name: "EXTRACT".into(), args: vec![Expr::Lit(Value::Text(part)), inner], distinct: false };
+                }
+                // INTERVAL '90' DAY (3) / INTERVAL '1' YEAR — date
+                // interval; the optional precision is accepted and
+                // ignored (TPC-H uses (3) for DAY intervals).
+                if s == "INTERVAL" && matches!(self.peek(), Tok::Str(_)) {
+                    if let Tok::Str(v) = self.next() {
+                        let value: i64 = v.trim().parse().unwrap_or(0);
+                        let unit = match self.next() {
+                            Tok::Ident(u) => u.to_uppercase(), _ => String::new(),
+                        };
+                        if self.at_punct('(') { // precision, e.g. (3)
+                            self.next();
+                            if let Tok::Number(_) = self.next() {}
+                            self.eat_punct(')');
+                        }
+                        return Expr::Interval { value, unit };
+                    }
+                }
+                // SUBSTRING(x FROM a FOR b) — SQL standard form.
+                if s == "SUBSTRING" && self.at_punct('(') {
+                    self.next();
+                    let source = self.condition();
+                    self.eat_kw("FROM");
+                    let start = self.condition();
+                    let mut args = vec![source, start];
+                    if self.eat_kw("FOR") { args.push(self.condition()); }
+                    self.eat_punct(')');
+                    return Expr::Call { name: "SUBSTR".into(), args, distinct: false };
                 }
                 if self.at_punct('(') {
                     self.next();

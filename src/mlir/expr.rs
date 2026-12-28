@@ -104,6 +104,7 @@ fn lower_into(expr: &Expr, instrs: &mut Vec<Instr>) -> usize {
     };
     match expr {
         Expr::Lit(value) => push(instrs, Instr::Const(value.clone())),
+        Expr::Interval { value, unit } => push(instrs, Instr::Const(crate::sql::ast::interval_sentinel(unit, *value))),
         Expr::Col(name) => push(instrs, Instr::Col(name.clone())),
         Expr::Bin { op, left, right } => {
             let left = lower_into(left, instrs);
