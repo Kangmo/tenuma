@@ -562,22 +562,192 @@ fn resolve_subqueries_row(expr: &Expr, store: &mut Store, outer: &sqlmod::RowCtx
     resolve_subqueries(&decorrelate_expr(expr, store, outer)?, store)
 }
 
+thread_local! {
+    static CORRELATED_INDEXES: std::cell::RefCell<std::collections::HashMap<String, (Vec<Column>, std::collections::HashMap<String, Vec<usize>>)>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Indexed fast path for single-table correlated subqueries
+/// (`EXISTS`, `IN`, scalar) whose correlation is equality on inner
+/// columns. Builds a hash index over the inner table once (cached,
+/// cleared on any non-read statement) and probes per outer row
+/// instead of rescanning the inner table. Returns the inner column
+/// definitions, candidate row indices, residual conjuncts, and the
+/// table name, or None when the shape does not qualify.
+fn indexed_candidates(
+    query: &Statement,
+    store: &Store,
+    outer: &sqlmod::RowCtx,
+) -> Option<(Vec<Column>, Vec<usize>, Vec<Expr>, String)> {
+    let Statement::Select { tables, joins, where_expr, group_by, having, order, limit, distinct, derived, connect_by, pivot, model_rules, .. } = query else {
+        return None;
+    };
+    if tables.len() != 1 || !joins.is_empty() || !derived.is_empty() || !group_by.is_empty()
+        || having.is_some() || !order.is_empty() || limit.is_some() || *distinct
+        || connect_by.is_some() || pivot.is_some() || !model_rules.is_empty() {
+        return None;
+    }
+    let table_name = &tables[0];
+    let table = store.db.table(table_name)?;
+    let where_expr = where_expr.as_ref()?;
+    let mut conjuncts = Vec::new();
+    let mut stack = vec![where_expr];
+    while let Some(expr) = stack.pop() {
+        if let Expr::Bin { op, left, right } = expr {
+            if op == "and" {
+                stack.push(left.as_ref());
+                stack.push(right.as_ref());
+                continue;
+            }
+        }
+        conjuncts.push(expr);
+    }
+    let matches_inner = |expr: &Expr| -> Option<usize> {
+        let Expr::Col(name) = expr else { return None };
+        let reference = sqlmod::column_ref::ColumnRef::parse(name);
+        let hits: Vec<usize> = table.cols.iter().enumerate()
+            .filter(|(_, c)| reference.matches(&c.name)).map(|(i, _)| i).collect();
+        (hits.len() == 1).then_some(hits[0])
+    };
+    let is_outer_col = |expr: &Expr| -> bool {
+        let Expr::Col(name) = expr else { return false };
+        let reference = sqlmod::column_ref::ColumnRef::parse(name);
+        outer.cols.iter().any(|c| reference.matches(&c.name))
+            && !table.cols.iter().any(|c| reference.matches(&c.name))
+    };
+    let mut keys: Vec<(usize, Expr)> = Vec::new();
+    let mut residual: Vec<Expr> = Vec::new();
+    for conjunct in &conjuncts {
+        let Expr::Bin { op, left, right } = conjunct else { return None };
+        if op == "=" {
+            if let (Some(idx), true) = (matches_inner(left), is_outer_col(right)) {
+                keys.push((idx, right.as_ref().clone()));
+                continue;
+            }
+            if let (Some(idx), true) = (matches_inner(right), is_outer_col(left)) {
+                keys.push((idx, left.as_ref().clone()));
+                continue;
+            }
+        }
+        if conjunct_contains_outer_ref(conjunct, outer, &table.cols) {
+            return None;
+        }
+        residual.push((*conjunct).clone());
+    }
+    if keys.is_empty() { return None; }
+    let cache_key = format!("{}|{}", table_name, keys.iter().map(|(i, _)| i.to_string()).collect::<Vec<_>>().join(","));
+    if !CORRELATED_INDEXES.with(|cache| cache.borrow().contains_key(&cache_key)) {
+        let mut index: std::collections::HashMap<String, Vec<usize>> = std::collections::HashMap::new();
+        for (row_index, row) in table.rows.iter().enumerate() {
+            let key_values: Vec<Value> = keys.iter().map(|(idx, _)| row.get(*idx).cloned().unwrap_or(Value::Null)).collect();
+            if key_values.iter().any(Value::is_null) { continue; }
+            index.entry(format!("{key_values:?}")).or_default().push(row_index);
+        }
+        CORRELATED_INDEXES.with(|cache| {
+            cache.borrow_mut().insert(cache_key.clone(), (table.cols.clone(), index));
+        });
+    }
+    let wanted: Vec<Value> = keys.iter().map(|(_, outer_expr)| sqlmod::eval(outer_expr, outer)).collect();
+    if wanted.iter().any(Value::is_null) {
+        return Some((table.cols.clone(), Vec::new(), residual, table_name.clone()));
+    }
+    let (cols, candidates) = CORRELATED_INDEXES.with(|cache| {
+        let entry = cache.borrow().get(&cache_key).cloned()?;
+        let candidates = entry.1.get(&format!("{wanted:?}")).cloned().unwrap_or_default();
+        Some((entry.0, candidates))
+    })?;
+    Some((cols, candidates, residual, table_name.clone()))
+}
+
+fn conjunct_contains_outer_ref(expr: &Expr, outer: &sqlmod::RowCtx, inner_cols: &[Column]) -> bool {
+    match expr {
+        Expr::Col(name) => {
+            let reference = sqlmod::column_ref::ColumnRef::parse(name);
+            outer.cols.iter().any(|c| reference.matches(&c.name))
+                && !inner_cols.iter().any(|c| reference.matches(&c.name))
+        }
+        Expr::Bin { left, right, .. } => conjunct_contains_outer_ref(left, outer, inner_cols)
+            || conjunct_contains_outer_ref(right, outer, inner_cols),
+        Expr::Un { inner, .. } => conjunct_contains_outer_ref(inner, outer, inner_cols),
+        Expr::Call { args, .. } => args.iter().any(|a| conjunct_contains_outer_ref(a, outer, inner_cols)),
+        Expr::Case { base, whens, else_ } => base.as_ref().is_some_and(|b| conjunct_contains_outer_ref(b, outer, inner_cols))
+            || whens.iter().any(|(w, r)| conjunct_contains_outer_ref(w, outer, inner_cols) || conjunct_contains_outer_ref(r, outer, inner_cols))
+            || else_.as_ref().is_some_and(|e| conjunct_contains_outer_ref(e, outer, inner_cols)),
+        Expr::Cast { expr, .. } => conjunct_contains_outer_ref(expr, outer, inner_cols),
+        Expr::In { expr, list, .. } => conjunct_contains_outer_ref(expr, outer, inner_cols)
+            || list.iter().any(|a| conjunct_contains_outer_ref(a, outer, inner_cols)),
+        Expr::Like { expr, pattern, escape, .. } => conjunct_contains_outer_ref(expr, outer, inner_cols)
+            || conjunct_contains_outer_ref(pattern, outer, inner_cols)
+            || escape.as_ref().is_some_and(|e| conjunct_contains_outer_ref(e, outer, inner_cols)),
+        Expr::Between { expr, lo, hi, .. } => conjunct_contains_outer_ref(expr, outer, inner_cols)
+            || conjunct_contains_outer_ref(lo, outer, inner_cols) || conjunct_contains_outer_ref(hi, outer, inner_cols),
+        Expr::IsNull { expr, .. } => conjunct_contains_outer_ref(expr, outer, inner_cols),
+        Expr::DistinctFrom { left, right, .. } => conjunct_contains_outer_ref(left, outer, inner_cols)
+            || conjunct_contains_outer_ref(right, outer, inner_cols),
+        _ => false,
+    }
+}
+
 /// Walk an expression, decorrelating scalar aggregate subqueries where
 /// possible and substituting outer references in the rest.
 fn decorrelate_expr(expr: &Expr, store: &mut Store, outer: &sqlmod::RowCtx) -> Result<Expr, String> {
     match expr {
         Expr::Subquery(query) => {
+            if let Some((cols, candidates, residual, table_name)) = indexed_candidates(query, store, outer) {
+                let Statement::Select { select_exprs, .. } = query.as_ref() else { return Ok(expr.clone()) };
+                if select_exprs.len() != 1 { return Ok(expr.clone()); }
+                let table = store.db.table(&table_name).unwrap();
+                let mut found = Vec::new();
+                for index in candidates {
+                    let row = &table.rows[index];
+                    let ctx = sqlmod::RowCtx::new(&cols, row, std::slice::from_ref(&table_name));
+                    if residual.iter().all(|c| sqlmod::truthy(sqlmod::eval(c, &ctx))) {
+                        found.push(sqlmod::eval(&select_exprs[0], &ctx));
+                    }
+                }
+                return match found.len() {
+                    0 => Ok(Expr::Lit(Value::Null)),
+                    1 => Ok(Expr::Lit(found.into_iter().next().unwrap())),
+                    _ => Err("ORA-01427: single-row subquery returns more than one row".to_string()),
+                };
+            }
             if let Some(value) = decorrelate_scalar_aggregate(query, store, outer)? {
                 return Ok(Expr::Lit(value));
             }
             Ok(Expr::Subquery(Box::new(substitute_outer_in_stmt(query, outer, store))))
         }
-        Expr::InSubquery { expr, subquery, negated } => Ok(Expr::InSubquery {
-            expr: Box::new(decorrelate_expr(expr, store, outer)?),
-            subquery: Box::new(substitute_outer_in_stmt(subquery, outer, store)),
-            negated: *negated,
-        }),
-        Expr::Exists(query) => Ok(Expr::Exists(Box::new(substitute_outer_in_stmt(query, outer, store)))),
+        Expr::InSubquery { expr, subquery, negated } => {
+            if let Some((cols, candidates, residual, table_name)) = indexed_candidates(subquery, store, outer) {
+                let Statement::Select { select_exprs, .. } = subquery.as_ref() else { return Ok(expr.as_ref().clone()) };
+                if select_exprs.len() == 1 {
+                    let table = store.db.table(&table_name).unwrap();
+                    let mut values = Vec::new();
+                    for index in candidates {
+                        let ctx = sqlmod::RowCtx::new(&cols, &table.rows[index], std::slice::from_ref(&table_name));
+                        if residual.iter().all(|c| sqlmod::truthy(sqlmod::eval(c, &ctx))) {
+                            values.push(Expr::Lit(sqlmod::eval(&select_exprs[0], &ctx)));
+                        }
+                    }
+                    return Ok(Expr::In { expr: Box::new(decorrelate_expr(expr, store, outer)?), list: values, negated: *negated });
+                }
+            }
+            Ok(Expr::InSubquery {
+                expr: Box::new(decorrelate_expr(expr, store, outer)?),
+                subquery: Box::new(substitute_outer_in_stmt(subquery, outer, store)),
+                negated: *negated,
+            })
+        }
+        Expr::Exists(query) => {
+            if let Some((cols, candidates, residual, table_name)) = indexed_candidates(query, store, outer) {
+                let table = store.db.table(&table_name).unwrap();
+                let found = candidates.iter().any(|index| {
+                    let ctx = sqlmod::RowCtx::new(&cols, &table.rows[*index], std::slice::from_ref(&table_name));
+                    residual.iter().all(|c| sqlmod::truthy(sqlmod::eval(c, &ctx)))
+                });
+                return Ok(Expr::Lit(Value::Bool(found)));
+            }
+            Ok(Expr::Exists(Box::new(substitute_outer_in_stmt(query, outer, store))))
+        }
         Expr::Quantified { op, left, subquery, all } => Ok(Expr::Quantified {
             op: op.clone(),
             left: Box::new(decorrelate_expr(left, store, outer)?),
@@ -645,6 +815,7 @@ thread_local! {
 /// statement, so later queries re-derive them from current data.
 pub(crate) fn clear_decorrelated_groups() {
     DECORRELATED_GROUPS.with(|cache| cache.borrow_mut().clear());
+    CORRELATED_INDEXES.with(|cache| cache.borrow_mut().clear());
 }
 
 /// Decorrelate a scalar aggregate subquery whose only outer references
