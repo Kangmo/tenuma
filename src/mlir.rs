@@ -519,7 +519,129 @@ fn contains_subquery_node(expr: &Expr) -> bool {
 /// resolver folds the result. Unqualified outer references are not
 /// substituted (inner scope wins); TPC-H correlates by qualified name.
 fn resolve_subqueries_row(expr: &Expr, store: &mut Store, outer: &sqlmod::RowCtx) -> Result<Expr, String> {
+    if let Expr::Subquery(query) = expr {
+        if let Some(value) = decorrelate_scalar_aggregate(query, store, outer)? {
+            return Ok(Expr::Lit(value));
+        }
+    }
     resolve_subqueries(&substitute_outer_in_expr(expr, outer), store)
+}
+
+thread_local! {
+    static DECORRELATED_GROUPS: std::cell::RefCell<std::collections::HashMap<String, Vec<(Vec<Value>, Value)>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Drop cached decorrelated aggregate groups after any non-read
+/// statement, so later queries re-derive them from current data.
+pub(crate) fn clear_decorrelated_groups() {
+    DECORRELATED_GROUPS.with(|cache| cache.borrow_mut().clear());
+}
+
+/// Decorrelate a scalar aggregate subquery whose only outer references
+/// are equality conjuncts `inner_col = outer_col` (Q2's MIN
+/// ps_supplycost). The inner query is rewritten once into a grouped
+/// aggregate over the correlated columns, cached, and probed per
+/// outer row. Returns None when the shape does not match.
+fn decorrelate_scalar_aggregate(
+    query: &Statement,
+    store: &mut Store,
+    outer: &sqlmod::RowCtx,
+) -> Result<Option<Value>, String> {
+    let Statement::Select { tables, joins, select_exprs, where_expr, group_by, having, order, limit, distinct, derived, .. } = query else {
+        return Ok(None);
+    };
+    if !group_by.is_empty() || having.is_some() || !order.is_empty() || limit.is_some()
+        || *distinct || !derived.is_empty() || select_exprs.len() != 1 {
+        return Ok(None);
+    }
+    let Expr::Call { name, args, distinct: agg_distinct } = &select_exprs[0] else {
+        return Ok(None);
+    };
+    if !matches!(name.as_str(), "MIN" | "MAX" | "SUM" | "AVG" | "COUNT") || args.len() != 1 {
+        return Ok(None);
+    }
+    let Some(where_expr) = where_expr else { return Ok(None) };
+    let mut conjuncts = Vec::new();
+    let mut stack = vec![where_expr];
+    while let Some(expr) = stack.pop() {
+        if let Expr::Bin { op, left, right } = expr {
+            if op == "and" {
+                stack.push(left.as_ref());
+                stack.push(right.as_ref());
+                continue;
+            }
+        }
+        conjuncts.push(expr);
+    }
+    let inner_tables: Vec<String> = tables.iter().chain(joins.iter().map(|j| &j.rhs_table)).cloned().collect();
+    let is_outer_ref = |expr: &Expr| -> bool {
+        let Expr::Col(name) = expr else { return false };
+        match sqlmod::column_ref::ColumnRef::parse(name).owner {
+            Some(owner) => outer.tables.iter().any(|t| t.eq_ignore_ascii_case(owner))
+                && !inner_tables.iter().any(|t| t.eq_ignore_ascii_case(owner)),
+            None => false,
+        }
+    };
+    let mut keys: Vec<(Expr, Expr)> = Vec::new(); // (inner col, outer col)
+    let mut residual: Vec<Expr> = Vec::new();
+    for conjunct in conjuncts {
+        let Expr::Bin { op, left, right } = conjunct else { return Ok(None) };
+        if op == "=" && is_outer_ref(left.as_ref()) && matches!(right.as_ref(), Expr::Col(_)) {
+            keys.push((right.as_ref().clone(), left.as_ref().clone()));
+        } else if op == "=" && is_outer_ref(right.as_ref()) && matches!(left.as_ref(), Expr::Col(_)) {
+            keys.push((left.as_ref().clone(), right.as_ref().clone()));
+        } else if contains_subquery_node(conjunct) {
+            return Ok(None);
+        } else {
+            residual.push(conjunct.clone());
+        }
+    }
+    if keys.is_empty() { return Ok(None); }
+    let grouped = Statement::Select {
+        tables: tables.clone(),
+        joins: joins.clone(),
+        cols: keys.iter().enumerate().map(|(i, _)| format!("__KEY_{i}")).chain(std::iter::once("__AGG".to_string())).collect(),
+        select_exprs: keys.iter().map(|(inner, _)| inner.clone()).chain(std::iter::once(select_exprs[0].clone())).collect(),
+        where_expr: match residual.len() {
+            0 => None,
+            1 => Some(residual.into_iter().next().unwrap()),
+            _ => Some(residual.into_iter().reduce(|a, b| Expr::Bin { op: "and".into(), left: Box::new(a), right: Box::new(b) }).unwrap()),
+        },
+        group_by: keys.iter().map(|(inner, _)| inner.clone()).collect(),
+        having: None,
+        order: Vec::new(),
+        limit: None,
+        distinct: false,
+        for_update: false,
+        derived: Vec::new(),
+        offset: None,
+        fetch_with_ties: false,
+        grouping_sets: Vec::new(),
+        fetch_percent: false,
+        sample: None,
+        connect_by: None,
+        connect_start: None,
+        connect_nocycle: false,
+        pivot: None,
+        model_rules: Vec::new(),
+    };
+    let cache_key = format!("{grouped:?}");
+    if !DECORRELATED_GROUPS.with(|cache| cache.borrow().contains_key(&cache_key)) {
+        let (_cols, rows) = select_rows(store, &grouped)?;
+        let groups: Vec<(Vec<Value>, Value)> = rows.iter().filter_map(|row| {
+            let (key, agg) = row.split_at(row.len().checked_sub(1)?);
+            Some((key.to_vec(), agg.first()?.clone()))
+        }).collect();
+        DECORRELATED_GROUPS.with(|cache| { cache.borrow_mut().insert(cache_key.clone(), groups); });
+    }
+    let wanted: Vec<Value> = keys.iter().map(|(_, outer_expr)| sqlmod::eval(outer_expr, outer)).collect();
+    if wanted.iter().any(Value::is_null) { return Ok(Some(Value::Null)); }
+    let groups = DECORRELATED_GROUPS.with(|cache| cache.borrow().get(&cache_key).cloned());
+    let value = groups.and_then(|groups| groups.into_iter().find(|(key, _)| {
+        key.len() == wanted.len() && key.iter().zip(&wanted).all(|(a, b)| sqlmod::cmp_val(a, b).is_eq())
+    }).map(|(_, agg)| agg));
+    Ok(Some(value.unwrap_or(Value::Null)))
 }
 
 fn substitute_outer_in_expr(expr: &Expr, outer: &sqlmod::RowCtx) -> Expr {

@@ -1512,6 +1512,9 @@ fn storage_error(error: std::io::Error) -> String {
 
 pub fn exec_stmt(stmt: &Statement, store: &mut Store) -> String {
     if let Err(error) = store.check_persistence() { return storage_error(error); }
+    if !matches!(stmt, Statement::Select { .. } | Statement::Compound { .. }) {
+        crate::mlir::clear_decorrelated_groups();
+    }
     if constraints::needs_snapshot(stmt, store) {
         return constraints::checked_write(stmt, store);
     }
@@ -3085,6 +3088,36 @@ mod tests {
         let out = crate::sql::run_sql_with(
             "SELECT COUNT(*) FROM a, b, c WHERE a.id = c.aid AND b.id = c.bid", &mut st);
         assert!(out.contains("2"), "reordered join count: {}", out);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn tpch_decorrelated_scalar_min() {
+        // Q2 shape: scalar MIN subquery correlated on equality keys.
+        // Must use the grouped precomputation, not per-row rescans.
+        let root = "work/test-tpch-decorrelated-min";
+        let _ = std::fs::remove_dir_all(root);
+        let mut st = store_at(root);
+        for ddl in [
+            "CREATE TABLE p (partkey INT, size INT)",
+            "CREATE TABLE ps (partkey INT, suppkey INT, cost DECIMAL(15,2))",
+            "CREATE TABLE s (suppkey INT, nationkey INT)",
+            "CREATE TABLE n (nationkey INT, name VARCHAR2(10))",
+        ] { crate::sql::run_sql_with(ddl, &mut st); }
+        for row in [
+            "INSERT INTO n VALUES (1, 'GERMANY')",
+            "INSERT INTO n VALUES (2, 'FRANCE')",
+            "INSERT INTO p VALUES (10, 15)",
+            "INSERT INTO p VALUES (20, 15)",
+            "INSERT INTO ps VALUES (10, 100, 5.00)",
+            "INSERT INTO ps VALUES (10, 200, 3.00)",
+            "INSERT INTO ps VALUES (20, 100, 7.00)",
+            "INSERT INTO s VALUES (100, 1)",
+            "INSERT INTO s VALUES (200, 2)",
+        ] { crate::sql::run_sql_with(row, &mut st); }
+        let out = crate::sql::run_sql_with(
+            "SELECT p.partkey, ps.suppkey, ps.cost FROM p, ps WHERE p.partkey = ps.partkey AND p.size = 15 AND ps.cost = (SELECT MIN(ps.cost) FROM ps, s, n WHERE ps.partkey = p.partkey AND ps.suppkey = s.suppkey AND s.nationkey = n.nationkey AND n.name = 'GERMANY') ORDER BY p.partkey", &mut st);
+        assert!(out.contains("2 rows selected") && out.contains("10.000000") && out.contains("20.000000") && out.contains("5.000000") && out.contains("7.000000"), "decorrelated MIN: {}", out);
         let _ = std::fs::remove_dir_all(root);
     }
 
